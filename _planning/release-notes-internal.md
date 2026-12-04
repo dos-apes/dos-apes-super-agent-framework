@@ -94,3 +94,16 @@ were deliberately left on the old namespace — entry 11 is a rule *about* the
 `allendosapes` account, and rewriting it would invert it into advice that
 destroys the redirect. Any future URL sweep must treat the hazard log as
 archival.
+
+## 3.7.0 prep 2026-12-04
+
+Prepared on `release/3.7.0-prep`, branched from main at `da84b63`.
+
+- Channel: publishes under `latest`.
+- npm showed `latest` at 3.6.0 and no `beta` dist-tag at prep time, so the
+  old beta-first convention is not in effect for this release.
+- Full `npm test`: 430 passed / 0 failed, local run.
+- L8 not run.
+- No CI workflow runs the suite (M-0010).
+- The CLAUDE.md branch-retention rule ("Merged mission branches stay on
+  origin until 3.6.0 ships") is stale and awaits a maintainer ruling.
