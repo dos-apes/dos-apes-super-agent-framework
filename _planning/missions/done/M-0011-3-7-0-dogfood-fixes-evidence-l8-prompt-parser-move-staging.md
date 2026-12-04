@@ -2,7 +2,7 @@
 id: M-0011
 schema_version: 2
 title: "3.7.0 dogfood fixes: evidence, L8 prompt, parser, move staging"
-state: review
+state: done
 created: 2026-12-04
 updated: 2026-12-04
 workspace:
@@ -28,43 +28,43 @@ before it passes.
 
 ## Acceptance
 
-- [ ] AC-1: evidence-packet.js computeDiff(): exclude the generator's own
+- [x] AC-1: evidence-packet.js computeDiff(): exclude the generator's own
       evidence output directory from both diff and --stat. Derive the
       pathspec from the planning dir the script already resolves, not a
       hardcoded ".planning". Test: generate twice with no change in between,
       assert byte-identical diff.patch.
-- [ ] AC-2: mission-tracker.js _checkCodexCompletionGate(): both refusal
+- [x] AC-2: mission-tracker.js _checkCodexCompletionGate(): both refusal
       messages use mission.frontmatter.id. Test asserts the message starts
       with the id.
-- [ ] AC-3: codex-review.js buildPrompt(): every placeholder uses a function
+- [x] AC-3: codex-review.js buildPrompt(): every placeholder uses a function
       replacement so "$&", "$$", "$1" in a diff or mission text stay literal.
       Substitute only the real insertion site: escape the placeholders in
       the documentation table of templates/codex-review-prompt.md so they
       are not targets. Tests: a diff containing "$$" and "$&" round-trips
       exactly; the diff appears once in the built prompt.
-- [ ] AC-4: codex-review.js main(): with --mission, an unresolvable mission
+- [x] AC-4: codex-review.js main(): with --mission, an unresolvable mission
       id exits 2, and an empty diff exits 2 for any mission state except
       done and canceled. Without --mission the silent skip is unchanged.
-- [ ] AC-5: Move VERDICT_TO_LAST_VERDICT into lib/mission-schema.js, export
+- [x] AC-5: Move VERDICT_TO_LAST_VERDICT into lib/mission-schema.js, export
       it, and import it in codex-review.js. No behaviour change; keep the
       existing export from codex-review.js as a re-export.
-- [ ] AC-6: M-0009 as filed in _planning/missions/todo: the parser strips
+- [x] AC-6: M-0009 as filed in _planning/missions/todo: the parser strips
       inline comments from unquoted scalars (space, two spaces, or tab
       before "#"; a "#" inside quotes is preserved), and the completion gate
       treats any non-boolean codex.required as a validation error, never as
       false.
-- [ ] AC-7: mission-tracker.js moveMissionState(): after rewriting state: in
+- [x] AC-7: mission-tracker.js moveMissionState(): after rewriting state: in
       the frontmatter, git add the mission file when inside a git repo, so
       index path and index content agree. Test: after move,
       `git show :<new path>` contains the new state.
-- [ ] R1: buildPrompt (codex-review.js): one pass over the template with a
+- [x] R1: buildPrompt (codex-review.js): one pass over the template with a
       single regex matching all four placeholders. Fill only the FIRST
       occurrence of each; leave later occurrences as literal text. Values
       stay verbatim (function replacement). Tests: (a) using the pre-M-0011
       template text (unescaped doc table), the diff appears exactly once;
       (b) a mission context containing the literal {{DIFF}} is not
       substituted. Keep the escaped table.
-- [ ] R2: evidence-packet.js: exclude this mission's evidence directory in
+- [x] R2: evidence-packet.js: exclude this mission's evidence directory in
       every lane, not only review/ - a top-anchored glob exclude of
       <planning-rel>/*/<id>/evidence/** . Test: generate, commit, move the
       companion dir to doing/, generate again; diff.patch must not contain
@@ -82,3 +82,10 @@ before it passes.
 ## Workpad
 
 <!-- Append timestamped entries; do not delete prior entries. -->
+
+2026-12-04 Reviewer confirmation (CPO review, Claude Desktop; approved
+by Allen). Source and template diffs read against main at gate 1;
+buildPrompt and the evidence exclude re-read at gate 2. Test files
+were not read by the reviewer; red-then-green evidence is the
+builder's report. npm test 430 passed / 0 failed, local run; no CI
+runs the suite (M-0010). L8 not run. Merged as da84b63 via PR #28.

@@ -6,6 +6,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.0] — 2026-12-04
+
+The **governance and dogfood-fix release**. Three missions ship together:
+M-0007 (the `codex.required` completion gate, with human adjudication), M-0008
+(the L8 default reviewer moves to `gpt-6.1-sol` at `high`), and M-0011 (fixes
+found by dogfooding 3.6.0: evidence packets, L8 prompt assembly, the
+frontmatter parser, and mission-move staging). M-0011 also lands the parser and
+gate scope of M-0009; the rest of M-0009 stays open.
+
+**Published under `latest`.** This release goes out on the `latest` dist-tag.
+
+**Two behaviour changes consumers will notice.** `review → done` now enforces
+`codex.required`: a mission that declares it cannot reach `done` without an
+`accepted` review or a valid human adjudication, and a non-boolean value
+refuses the transition instead of being read as "not required".
+`codex-review.js` now exits 2 when `--mission` names a mission that cannot be
+resolved, or when the diff is empty and the mission is not `done` or
+`canceled`; without `--mission`, an empty diff still skips with exit 0.
+
+**Measured on this release.** Full `npm test`: 430 passed / 0 failed, local
+run. No CI workflow runs the suite yet (M-0010).
+
 ### Fixed — M-0011: 3.7.0 dogfood fixes (evidence, L8 prompt, parser, move staging)
 
 - **AC-1: evidence packets are stable across regeneration.**
