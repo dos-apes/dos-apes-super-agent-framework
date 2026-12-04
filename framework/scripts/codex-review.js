@@ -12,8 +12,12 @@
 //   2. Verify Codex readiness (cache-first, falls back to scripts/codex-check.js).
 //      Failures here skip rather than fail (fail-open).
 //   3. Compute diff vs --base (overrides config.diff_base, default 'main').
-//      Empty diff → skip "no changes".
-//   4. Load mission frontmatter/body (optional, tolerant of missing files).
+//      Empty diff without --mission → skip "no changes" (exit 0). With
+//      --mission: an unresolvable mission exits 2, and an empty diff exits 2
+//      unless the mission is done or canceled, which skip "no changes".
+//   4. Load mission frontmatter/body when --mission is given; a mission that
+//      cannot be resolved exits 2 (see step 3). Without --mission, no
+//      mission is loaded and the review runs standalone.
 //   5. Substitute placeholders into the prompt template, invoke Codex with
 //      --output-schema and --output-last-message.
 //   6. Parse the JSON, validate top-level keys, filter findings against
@@ -25,6 +29,8 @@
 // Exit codes:
 //   0  review completed (any verdict) OR skipped (skipped:true in stdout)
 //   1  script error (config, invocation, schema parse failure)
+//   2  --mission given and either the mission cannot be resolved, or the
+//      diff is empty while the mission is not done/canceled
 //
 // Cross-platform note: the prompt is passed positionally when it fits the
 // resolved binary's argv ceiling. When it doesn't (typically on Windows where
@@ -41,6 +47,9 @@ const { execFileSync, spawnSync } = require("child_process");
 
 const { MissionTracker } = require("../lib/mission-tracker.js");
 const parser = require("../lib/mission-parser.js");
+// Defined in mission-schema beside CODEX_VERDICTS; re-exported below for
+// existing consumers of codex-review.js (M-0011 AC-5).
+const { VERDICT_TO_LAST_VERDICT } = require("../lib/mission-schema.js");
 const { loadCodexConfig } = require("./codex-config.js");
 
 // ─── Paths ──────────────────────────────────────────────────────────────────
@@ -71,6 +80,8 @@ const CHECK_SCRIPT = path.join(PROJECT_ROOT, "scripts", "codex-check.js");
 const LOG_VERIFICATION = path.join(PROJECT_ROOT, "scripts", "log-verification.js");
 
 const IS_WINDOWS = process.platform === "win32";
+// Mission states in which an empty diff under --mission is expected.
+const TERMINAL_MISSION_STATES = Object.freeze(["done", "canceled"]);
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 // No `enabled` key here by design (M-0005): enablement comes only from a
@@ -371,12 +382,33 @@ function findLegacyMissionFile(missionsRoot, missionId) {
 
 // ─── Prompt building ────────────────────────────────────────────────────────
 
+// M-0011 AC-3 / R1. Three properties, all load-bearing:
+//   - Function replacement, never a string: a string replacement expands
+//     `$&`, `$$`, `$1`, `` $` `` and `$'`, and diffs and mission text
+//     routinely contain them. The function form inserts the value verbatim.
+//   - One pass over the template with one regex: inserted values are never
+//     rescanned, so a mission text or diff containing `{{DIFF}}` stays
+//     literal instead of receiving the diff.
+//   - Only the FIRST occurrence of each placeholder is filled; later ones
+//     stay literal. Templates installed before M-0011 repeat every
+//     placeholder in a documentation table after the real insertion sites,
+//     and the installer never overwrites an existing template — this keeps
+//     the diff out of that table on existing installs too.
+const PLACEHOLDER_RE = /\{\{(MISSION_CONTEXT|ACCEPTANCE_CRITERIA|DIFF_STATS|DIFF)\}\}/g;
+
 function buildPrompt(template, vars) {
-  return template
-    .replace(/\{\{MISSION_CONTEXT\}\}/g, vars.mission_context || "")
-    .replace(/\{\{ACCEPTANCE_CRITERIA\}\}/g, vars.acceptance_criteria || "")
-    .replace(/\{\{DIFF_STATS\}\}/g, vars.diff_stats || "")
-    .replace(/\{\{DIFF\}\}/g, vars.diff || "");
+  const values = {
+    MISSION_CONTEXT: vars.mission_context || "",
+    ACCEPTANCE_CRITERIA: vars.acceptance_criteria || "",
+    DIFF_STATS: vars.diff_stats || "",
+    DIFF: vars.diff || "",
+  };
+  const filled = new Set();
+  return template.replace(PLACEHOLDER_RE, (match, name) => {
+    if (filled.has(name)) return match;
+    filled.add(name);
+    return values[name];
+  });
 }
 
 // ─── Glob filter ────────────────────────────────────────────────────────────
@@ -577,12 +609,6 @@ function logMissionVerification(missionId, review, outputPath) {
 // should follow the same shape: small dedicated try/catch, one stderr line
 // on failure, no rethrow.
 
-const VERDICT_TO_LAST_VERDICT = Object.freeze({
-  accept: "accepted",
-  revise: "findings-reported",
-  reject: "findings-reported",
-});
-
 function countUnresolvedFindings(findings) {
   if (!Array.isArray(findings)) return 0;
   let count = 0;
@@ -662,6 +688,16 @@ function main() {
   const mission = args.mission
     ? loadMission(args.mission)
     : { context: "", acceptance: "", state: null, frontmatter: null };
+
+  // An explicit --mission that resolves to nothing is a caller error, not a
+  // standalone review: continuing would diff HEAD and record no L8 entry
+  // against the mission the caller named (M-0011 AC-4).
+  if (args.mission && !mission.state) {
+    warn(`mission ${args.mission} could not be resolved under .planning/missions/ — `
+       + `refusing to review without the mission the caller named`);
+    process.exit(2);
+  }
+
   const branch = mission.frontmatter?.workspace?.branch || "HEAD";
   // branch already defaults to "HEAD" above, so the single range form is
   // correct from main checkout, worktree, and CI alike.
@@ -676,12 +712,14 @@ function main() {
   }
 
   if (!diff.text.trim()) {
-    // Belt-and-suspenders: a mission in doing/ with an empty diff is a hard
-    // error, not a silent skip. The misconfiguration (stale branch, wrong
-    // base, branch not reachable) needs to surface — /apes-build was
-    // treating it as success and advancing missions with no L8 record.
-    if (args.mission && mission.state === "doing") {
-      warn(`mission ${args.mission} is in doing/ but the diff vs ${base} is empty — `
+    // An explicit --mission with an empty diff is a hard error, not a silent
+    // skip, in every state except the terminal ones (done, canceled), whose
+    // branch has legitimately been merged. The misconfiguration (stale
+    // branch, wrong base, branch not reachable) needs to surface —
+    // /apes-build was treating it as success and advancing missions with no
+    // L8 record. Originally doing/ only; widened by M-0011 AC-4.
+    if (args.mission && !TERMINAL_MISSION_STATES.includes(mission.state)) {
+      warn(`mission ${args.mission} is in ${mission.state}/ but the diff vs ${base} is empty — `
          + `check the mission's branch is reachable and up to date`);
       process.exit(2);
     }
@@ -738,6 +776,7 @@ function main() {
 module.exports = {
   recordCodexReview,
   countUnresolvedFindings,
+  buildPrompt,
   VERDICT_TO_LAST_VERDICT,
   DEFAULT_CONFIG,
 };

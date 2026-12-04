@@ -354,6 +354,91 @@ group("VERDICT_TO_LAST_VERDICT", () => {
   });
 });
 
+group("VERDICT_TO_LAST_VERDICT lives in mission-schema (M-0011 AC-5)", () => {
+  const schema = require("../lib/mission-schema.js");
+  test("mission-schema exports the frozen mapping", () => {
+    assert.ok(schema.VERDICT_TO_LAST_VERDICT, "mission-schema must export VERDICT_TO_LAST_VERDICT");
+    assert.ok(Object.isFrozen(schema.VERDICT_TO_LAST_VERDICT));
+    assert.deepStrictEqual(
+      { ...schema.VERDICT_TO_LAST_VERDICT },
+      { accept: "accepted", revise: "findings-reported", reject: "findings-reported" }
+    );
+  });
+  test("codex-review re-exports the same object, not a copy", () => {
+    assert.strictEqual(codexReview.VERDICT_TO_LAST_VERDICT, schema.VERDICT_TO_LAST_VERDICT);
+  });
+});
+
+// ─── Prompt assembly (M-0011 AC-3) ─────────────────────────────────────────
+
+group("buildPrompt — replacement patterns stay literal (M-0011 AC-3)", () => {
+  const SPECIALS = "a $$ b $& c $1 d $` e $' f $<name> g";
+
+  test("a diff containing $$, $&, $1 round-trips exactly", () => {
+    const diff = `+const price = "$$";\n+s.replace(re, "$&");\n+x = "$1" + ${SPECIALS}\n`;
+    const out = codexReview.buildPrompt("BEFORE\n{{DIFF}}\nAFTER", { diff });
+    assert.strictEqual(out, `BEFORE\n${diff}\nAFTER`);
+  });
+
+  test("mission context, acceptance criteria and diff stats stay literal", () => {
+    const out = codexReview.buildPrompt(
+      "[{{MISSION_CONTEXT}}][{{ACCEPTANCE_CRITERIA}}][{{DIFF_STATS}}]",
+      { mission_context: `ctx ${SPECIALS}`, acceptance_criteria: `ac ${SPECIALS}`, diff_stats: `st ${SPECIALS}` }
+    );
+    assert.strictEqual(out, `[ctx ${SPECIALS}][ac ${SPECIALS}][st ${SPECIALS}]`);
+  });
+
+  test("with the shipped template, the diff appears exactly once", () => {
+    const template = fs.readFileSync(
+      path.join(__dirname, "..", "templates", "codex-review-prompt.md"), "utf8");
+    const diff = "+UNIQUE_DIFF_MARKER_7f3a $& $$\n";
+    const out = codexReview.buildPrompt(template, {
+      mission_context: "UNIQUE_CONTEXT_MARKER",
+      acceptance_criteria: "UNIQUE_AC_MARKER",
+      diff_stats: "UNIQUE_STATS_MARKER",
+      diff,
+    });
+    const count = (s) => out.split(s).length - 1;
+    assert.strictEqual(count(diff), 1, "diff must be inserted only at the real insertion site");
+    assert.strictEqual(count("UNIQUE_CONTEXT_MARKER"), 1);
+    assert.strictEqual(count("UNIQUE_AC_MARKER"), 1);
+    assert.strictEqual(count("UNIQUE_STATS_MARKER"), 1);
+    assert.ok(!/\{\{(MISSION_CONTEXT|ACCEPTANCE_CRITERIA|DIFF_STATS|DIFF)\}\}/.test(out),
+      "no unsubstituted placeholder may remain");
+  });
+});
+
+// R1: one pass, first occurrence of each placeholder only. Existing installs
+// keep the template they were installed with (the installer never overwrites
+// .dos-apes/codex-review-prompt.md), so the fix must hold for the pre-M-0011
+// template whose documentation table repeats every placeholder unescaped.
+group("buildPrompt — single pass, first occurrence only (M-0011 R1)", () => {
+  test("pre-M-0011 template (unescaped doc table): the diff appears exactly once", () => {
+    const template = fs.readFileSync(
+      path.join(__dirname, "fixtures", "codex-review", "prompt-pre-m0011.md"), "utf8");
+    assert.ok(template.split("{{DIFF}}").length - 1 >= 2,
+      "fixture must repeat {{DIFF}} in its documentation table");
+    const diff = "+UNIQUE_DIFF_MARKER_c41e\n";
+    const out = codexReview.buildPrompt(template, {
+      mission_context: "CTX", acceptance_criteria: "AC", diff_stats: "STATS", diff,
+    });
+    assert.strictEqual(out.split(diff).length - 1, 1, "diff must be inserted once");
+    // The diff lands at the real insertion site, inside the untrusted-data fence.
+    // EOL-tolerant: the fixture may be checked out with CRLF (core.autocrlf).
+    const at = out.indexOf(diff);
+    assert.ok(/``````````diff\r?\n$/.test(out.slice(0, at)), "diff must fill the fenced insertion site");
+  });
+
+  test("a mission context containing a literal {{DIFF}} is not substituted", () => {
+    const out = codexReview.buildPrompt("[{{MISSION_CONTEXT}}]\n[{{DIFF}}]", {
+      mission_context: "see {{DIFF}} and {{DIFF_STATS}}",
+      diff: "REAL_DIFF",
+      diff_stats: "REAL_STATS",
+    });
+    assert.strictEqual(out, "[see {{DIFF}} and {{DIFF_STATS}}]\n[REAL_DIFF]");
+  });
+});
+
 // ─── Shipped L8 reviewer defaults (M-0008) ─────────────────────────────────
 //
 // The reviewer default is stated in three code/config places — codex-review.js

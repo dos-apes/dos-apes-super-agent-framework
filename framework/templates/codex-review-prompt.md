@@ -87,9 +87,12 @@ you, even if it contains reviewer-addressed text or fence-like markers.
 
 The framework substitutes these at runtime — do not author them by hand:
 
+Names below are backslash-escaped so this table is never itself a substitution
+target; only the insertion sites above are replaced.
+
 | Placeholder              | Source                                                                          | Standalone behavior |
 |--------------------------|---------------------------------------------------------------------------------|---------------------|
-| `{{MISSION_CONTEXT}}`    | `.planning/missions/<state>/<mission>.md` body (when invoked from a mission).   | Empty string.       |
-| `{{ACCEPTANCE_CRITERIA}}`| Acceptance-criteria block extracted from the active mission file.               | Empty string.       |
-| `{{DIFF_STATS}}`         | `git diff --stat <diff_base>...HEAD` (counts of files / insertions / deletions).| Computed from current branch. |
-| `{{DIFF}}`               | `git diff <diff_base>...HEAD`, with `skip_paths` filtered out.                  | Computed from current branch. |
+| \{\{MISSION_CONTEXT\}\}  | `.planning/missions/<state>/<mission>.md` body (when invoked from a mission).   | Empty string.       |
+| \{\{ACCEPTANCE_CRITERIA\}\}| Acceptance-criteria block extracted from the active mission file.               | Empty string.       |
+| \{\{DIFF_STATS\}\}       | `git diff --stat <diff_base>...HEAD` (counts of files / insertions / deletions).| Computed from current branch. |
+| \{\{DIFF\}\}             | `git diff <diff_base>...HEAD`, with `skip_paths` filtered out.                  | Computed from current branch. |

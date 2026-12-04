@@ -228,6 +228,19 @@ function stageFrameworkScripts(root) {
   }
 }
 
+// Move the fixture's mission file from doing/ to <state>/ and rewrite its
+// `state:` field so MissionTracker sees a consistent record.
+function relocateMission(proj, state) {
+  const dir = path.join(proj.root, ".planning", "missions", state);
+  fs.mkdirSync(dir, { recursive: true });
+  const moved = path.join(dir, path.basename(proj.missionPath));
+  fs.renameSync(proj.missionPath, moved);
+  const text = fs.readFileSync(moved, "utf8").replace("state: doing", `state: ${state}`);
+  fs.writeFileSync(moved, text);
+  proj.missionPath = moved;
+  return moved;
+}
+
 function runReview({ cwd, missionId, stubDir, outPath }) {
   const env = { ...process.env, PATH: stubDir + path.delimiter + process.env.PATH };
   // Use the real framework script — its findProjectRoot resolves PROJECT_ROOT
@@ -348,36 +361,81 @@ group("Doing-guard: empty diff in a doing/ mission is a hard error (exit 2)", ()
     );
   });
 
-  test("mission in another state (todo) with empty diff still skips cleanly (exit 0)", () => {
+  // M-0011 AC-4 inverted the former "todo + empty diff skips cleanly" case:
+  // an explicit --mission with nothing to review is a misconfiguration in
+  // every state except the terminal ones.
+  for (const state of ["todo", "review"]) {
+    test(`mission in ${state}/ with empty diff is a hard error (exit 2)`, () => {
+      const stubDir = installCodexStub();
+      const proj = makeProject({ missionBranch: "main", withWorktree: false });
+      relocateMission(proj, state);
+
+      const outPath = path.join(proj.root, "out.json");
+      const res = runReview({ cwd: proj.root, missionId: proj.missionId, stubDir, outPath });
+
+      assert.strictEqual(
+        res.status, 2,
+        `${state}/ mission with empty diff should exit 2; got ${res.status}\nstderr: ${res.stderr}\nstdout: ${res.stdout}`
+      );
+      assert(
+        new RegExp(`is in ${state}/ but the diff vs main is empty`).test(res.stderr),
+        `expected empty-diff warning naming ${state}/; got: ${res.stderr}`
+      );
+      assert(!fs.existsSync(outPath), "exit-2 path must not write a review.json");
+    });
+  }
+
+  for (const state of ["done", "canceled"]) {
+    test(`mission in ${state}/ with empty diff still skips cleanly (exit 0)`, () => {
+      const stubDir = installCodexStub();
+      const proj = makeProject({ missionBranch: "main", withWorktree: false });
+      relocateMission(proj, state);
+
+      const outPath = path.join(proj.root, "out.json");
+      const res = runReview({ cwd: proj.root, missionId: proj.missionId, stubDir, outPath });
+
+      assert.strictEqual(
+        res.status, 0,
+        `${state}/ mission with empty diff should skip cleanly; got exit ${res.status}\nstderr: ${res.stderr}`
+      );
+      assert(
+        /"skipped"\s*:\s*true/.test(res.stdout),
+        `expected skipped:true in stdout; got: ${res.stdout}`
+      );
+    });
+  }
+});
+
+group("Unresolvable --mission and no-mission skip (M-0011 AC-4)", () => {
+  test("--mission naming a mission that does not exist exits 2", () => {
+    const stubDir = installCodexStub();
+    // Non-empty diff, so only the unresolvable id can cause the failure.
+    const proj = makeProject({ missionBranch: "feat/m-0099", withWorktree: false });
+
+    const outPath = path.join(proj.root, "out.json");
+    const res = runReview({ cwd: proj.root, missionId: "M-0404", stubDir, outPath });
+
+    assert.strictEqual(
+      res.status, 2,
+      `unresolvable mission should exit 2; got ${res.status}\nstderr: ${res.stderr}\nstdout: ${res.stdout}`
+    );
+    assert(/M-0404/.test(res.stderr), `stderr must name the mission id; got: ${res.stderr}`);
+    assert(!fs.existsSync(outPath), "exit-2 path must not write a review.json");
+  });
+
+  test("without --mission, an empty diff still skips silently (exit 0)", () => {
     const stubDir = installCodexStub();
     const proj = makeProject({ missionBranch: "main", withWorktree: false });
 
-    // Relocate mission file from doing/ to todo/ — the guard only fires
-    // when the mission is actively being worked on.
-    const todoDir = path.join(proj.root, ".planning", "missions", "todo");
-    fs.mkdirSync(todoDir, { recursive: true });
-    const moved = path.join(todoDir, path.basename(proj.missionPath));
-    fs.renameSync(proj.missionPath, moved);
-    // Update state field in frontmatter so MissionTracker validates it.
-    const text = fs.readFileSync(moved, "utf8").replace("state: doing", "state: todo");
-    fs.writeFileSync(moved, text);
-
-    const outPath = path.join(proj.root, "out.json");
-    const res = runReview({
-      cwd: proj.root,
-      missionId: proj.missionId,
-      stubDir,
-      outPath,
-    });
-
-    assert.strictEqual(
-      res.status, 0,
-      `todo/ mission with empty diff should skip cleanly; got exit ${res.status}\nstderr: ${res.stderr}`
+    const env = { ...process.env, PATH: stubDir + path.delimiter + process.env.PATH };
+    const res = spawnSync(
+      process.execPath,
+      [REVIEW_SCRIPT, "--base", "main", "--out", path.join(proj.root, "out.json")],
+      { cwd: proj.root, env, encoding: "utf8" }
     );
-    assert(
-      /"skipped"\s*:\s*true/.test(res.stdout),
-      `expected skipped:true in stdout; got: ${res.stdout}`
-    );
+    assert.strictEqual(res.status, 0, `expected exit 0; got ${res.status}\nstderr: ${res.stderr}`);
+    assert(/"skipped"\s*:\s*true/.test(res.stdout), `expected skipped:true; got: ${res.stdout}`);
+    assert(/no changes/.test(res.stdout), `expected "no changes" reason; got: ${res.stdout}`);
   });
 });
 

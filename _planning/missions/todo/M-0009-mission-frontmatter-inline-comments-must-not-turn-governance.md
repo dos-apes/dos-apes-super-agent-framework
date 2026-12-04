@@ -139,3 +139,5 @@ would parse as the string `"true  # …"`, and the gate would let it reach
 ## Workpad
 
 _Filed 2026-10-05 from the M-0008 closeout findings (PR #26). Not started._
+
+2026-12-04: parser and gate fixes landed in M-0011; remaining scope is its AC-7, AC-8, the AC-1 wording, and non-object codex values.

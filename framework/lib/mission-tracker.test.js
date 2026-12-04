@@ -1388,6 +1388,153 @@ test("a hand-written adjudication cannot bypass the setter's guards", () => {
   });
 });
 
+// ─── M-0011: dogfood fixes (gate message id, fail-closed required, staging) ──
+
+group("M-0011 AC-2: completion-gate refusals name the mission id", () => {
+  test("verdict refusal message starts with the mission id", () => {
+    const { root } = makeTempTree();
+    seedMission(root, "review", "M-0042", {
+      codex: { required: true, last_verdict: "findings-reported", unresolved_findings: 2 },
+    });
+    const r = new MissionTracker({ root }).canTransition("M-0042", "done");
+    assert.strictEqual(r.allowed, false);
+    assert.ok(r.reason.startsWith("M-0042: "), `reason must start with the id; got: ${r.reason}`);
+  });
+
+  test("invalid-adjudication refusal message starts with the mission id", () => {
+    const { root } = makeTempTree();
+    // Seed the file directly: an adjudication that fails schema validation
+    // (no actor) cannot be written through the tracker.
+    const fm = {
+      id: "M-0043",
+      title: "Bad adjudication",
+      state: "review",
+      created: "2026-05-01",
+      updated: "2026-05-01",
+      codex: { required: true, last_verdict: "partial-success", unresolved_findings: 1 },
+      human_adjudication: { at: "2026-08-24T04:00:00Z" },
+    };
+    fs.writeFileSync(
+      path.join(root, "review", "M-0043-bad-adjudication.md"),
+      `---\n${parser.serializeFrontmatter(fm)}\n---\n\n## Workpad\n`,
+    );
+    const r = new MissionTracker({ root }).canTransition("M-0043", "done");
+    assert.strictEqual(r.allowed, false);
+    assert.match(r.reason, /human_adjudication is present but invalid/);
+    assert.ok(r.reason.startsWith("M-0043: "), `reason must start with the id; got: ${r.reason}`);
+  });
+});
+
+group("M-0011 AC-6 (M-0009): non-boolean codex.required fails closed", () => {
+  const BAD_VALUES = [
+    ["string \"true\"", "true"],
+    ["string \"true  # x\"", "true  # x"],
+    ["string \"false # x\"", "false # x"],
+    ["number 1", 1],
+    ["null", null],
+  ];
+  for (const [label, value] of BAD_VALUES) {
+    test(`codex.required = ${label} → done is REFUSED, reason names field and value`, () => {
+      const { root } = makeTempTree();
+      seedMission(root, "review", "M-0001", {
+        codex: { required: value, last_verdict: "findings-reported", unresolved_findings: 1 },
+      });
+      const r = new MissionTracker({ root }).canTransition("M-0001", "done");
+      assert.strictEqual(r.allowed, false, `must fail closed for ${label}`);
+      assert.match(r.reason, /codex\.required/);
+      assert.ok(
+        r.reason.includes(JSON.stringify(value)),
+        `reason must name the value ${JSON.stringify(value)}; got: ${r.reason}`,
+      );
+      assert.ok(r.reason.startsWith("M-0001: "), `reason must start with the id; got: ${r.reason}`);
+    });
+  }
+
+  test("non-boolean codex.required refuses done even with an accepted verdict", () => {
+    const { root } = makeTempTree();
+    seedMission(root, "review", "M-0001", {
+      codex: { required: "true  # x", last_verdict: "accepted", unresolved_findings: 0 },
+    });
+    const r = new MissionTracker({ root }).canTransition("M-0001", "done");
+    assert.strictEqual(r.allowed, false);
+  });
+
+  test("codex block without a required field still skips the gate", () => {
+    const { root } = makeTempTree();
+    seedMission(root, "review", "M-0001", {
+      codex: { last_verdict: "findings-reported", unresolved_findings: 3 },
+    });
+    assert.strictEqual(
+      new MissionTracker({ root }).canTransition("M-0001", "done").allowed,
+      true,
+    );
+  });
+
+  test("on-disk `required: true  # reason` (M-0006 shape) is gated, not skipped", () => {
+    const { root } = makeTempTree();
+    fs.writeFileSync(
+      path.join(root, "review", "M-0006-commented.md"),
+      [
+        "---",
+        "id: M-0006",
+        "title: Commented required",
+        "state: review",
+        "created: 2026-05-01",
+        "updated: 2026-05-01",
+        "codex:",
+        "  required: true  # touches user-owned settings files",
+        "  last_verdict: findings-reported",
+        "---",
+        "",
+        "## Workpad",
+        "",
+      ].join("\n"),
+    );
+    const r = new MissionTracker({ root }).canTransition("M-0006", "done");
+    assert.strictEqual(r.allowed, false, "commented required:true must not bypass the gate");
+    assert.match(r.reason, /findings-reported/);
+  });
+});
+
+group("M-0011 AC-7: moveMissionState stages the rewritten mission file", () => {
+  test("after a git move, the index holds the new path WITH the new state", () => {
+    const { root, repoRoot } = makeTempTree({ git: true });
+    seedMission(root, "todo", "M-0001", { title: "Index content" });
+    execFileSync("git", ["add", "-A"], { cwd: repoRoot });
+    execFileSync("git", ["commit", "-q", "-m", "seed"], { cwd: repoRoot });
+
+    const t = new MissionTracker({ root });
+    const newPath = t.moveMissionState("M-0001", "doing");
+    const rel = path.relative(repoRoot, newPath).split(path.sep).join("/");
+
+    const indexed = execFileSync("git", ["show", `:${rel}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.match(indexed, /^state: doing$/m, `index content must carry the new state; got:\n${indexed}`);
+
+    // Index and worktree agree: nothing left unstaged for the mission file.
+    const unstaged = execFileSync("git", ["diff", "--name-only", "--", rel], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.strictEqual(unstaged.trim(), "", `mission file has unstaged changes: ${unstaged}`);
+  });
+
+  test("an untracked mission file is moved but not newly staged", () => {
+    const { root, repoRoot } = makeTempTree({ git: true });
+    seedMission(root, "todo", "M-0001", { title: "Untracked" });
+    const t = new MissionTracker({ root });
+    const newPath = t.moveMissionState("M-0001", "doing");
+    const rel = path.relative(repoRoot, newPath).split(path.sep).join("/");
+    const listed = execFileSync("git", ["ls-files", "--", rel], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.strictEqual(listed.trim(), "", "untracked mission must stay untracked");
+  });
+});
+
 // ─── Cleanup + summary ────────────────────────────────────────────────────
 
 for (const c of cleanups) {

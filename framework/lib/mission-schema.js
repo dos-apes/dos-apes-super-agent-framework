@@ -8,6 +8,7 @@
 //   STATES                   — frozen array of valid state names
 //   LEVEL_IDS                — frozen array of valid verification level IDs
 //   CODEX_VERDICTS           — frozen array of valid codex.last_verdict values
+//   VERDICT_TO_LAST_VERDICT  — frozen map: single-shot verdict → last_verdict
 //   validateFrontmatter(fm)  → { valid, errors }
 //   migrateFrontmatter(fm)   → migrated frontmatter (idempotent; v1 → v2)
 //
@@ -63,6 +64,15 @@ const CODEX_VERDICTS = Object.freeze([
 // is not the same as finished-with-acceptable-residue, and adjudication is only
 // for the second.
 const ADJUDICABLE_VERDICT = "partial-success";
+
+// Single-shot reviewer verdict (codex-review.js output) → codex.last_verdict.
+// Lives here, beside CODEX_VERDICTS, so the mapping and the enumeration it
+// targets cannot drift apart (M-0011 AC-5). codex-review.js re-exports it.
+const VERDICT_TO_LAST_VERDICT = Object.freeze({
+  accept: "accepted",
+  revise: "findings-reported",
+  reject: "findings-reported",
+});
 
 const REQUIRED_FIELDS = Object.freeze([
   "id",
@@ -515,6 +525,7 @@ module.exports = {
   LEVEL_IDS,
   CODEX_VERDICTS,
   ADJUDICABLE_VERDICT,
+  VERDICT_TO_LAST_VERDICT,
   validateFrontmatter,
   migrateFrontmatter,
 };

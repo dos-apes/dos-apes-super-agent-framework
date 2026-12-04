@@ -428,6 +428,108 @@ group("appendBodySection", () => {
   });
 });
 
+// ─── M-0011 AC-6 (M-0009): inline comments on scalar lines ─────────────────
+
+group("inline comments on scalar lines (M-0009)", () => {
+  const fmOf = (...lines) =>
+    parseFrontmatter(["---", ...lines, "---", ""].join("\n")).frontmatter;
+
+  const BOOL_CASES = [
+    ["required: true # x", true],
+    ["required: true  # x", true],
+    ["required: true\t# x", true],
+    ["required: false # x", false],
+    ["required: false  # x", false],
+    ["required: false\t# x", false],
+  ];
+  for (const [line, expected] of BOOL_CASES) {
+    test(`nested ${JSON.stringify(line)} parses to boolean ${expected}`, () => {
+      const fm = fmOf("codex:", `  ${line}`);
+      assert.strictEqual(fm.codex.required, expected);
+    });
+  }
+
+  test("known record pattern `required: true  # …` (M-0001/M-0006)", () => {
+    const fm = fmOf("codex:", "  required: true  # touches user-owned settings files");
+    assert.strictEqual(fm.codex.required, true);
+  });
+
+  test("known record pattern `required: false # …` (M-0007)", () => {
+    const fm = fmOf("codex:", "  required: false # no L8 for a docs-only change");
+    assert.strictEqual(fm.codex.required, false);
+  });
+
+  test("known record pattern `required: false  # …` (M-0003/M-0005)", () => {
+    const fm = fmOf("codex:", "  required: false  # body-hygiene only");
+    assert.strictEqual(fm.codex.required, false);
+  });
+
+  test("known record pattern `depends_on: [M-0001]  # …` (M-0002/M-0006) never yields a string with #", () => {
+    let fm = null;
+    let err = null;
+    try {
+      fm = fmOf("depends_on: [M-0001]  # needs M-0001's tooling");
+    } catch (e) {
+      err = e;
+    }
+    if (err) {
+      assert.match(err.message, /unsupported YAML feature/);
+    } else {
+      assert.ok(
+        !JSON.stringify(fm.depends_on).includes("#"),
+        `depends_on carried the comment: ${JSON.stringify(fm.depends_on)}`,
+      );
+    }
+  });
+
+  test("top-level, integer and plain-string scalars drop the comment", () => {
+    const fm = fmOf(
+      "id: M-0001  # the id",
+      "priority: 2 # high",
+      "title: Plain title\t# trailing",
+    );
+    assert.strictEqual(fm.id, "M-0001");
+    assert.strictEqual(fm.priority, 2);
+    assert.strictEqual(fm.title, "Plain title");
+  });
+
+  test("list items drop the comment", () => {
+    const fm = fmOf("labels:", "  - bugfix  # why", "  - l8 # why");
+    assert.deepStrictEqual(fm.labels, ["bugfix", "l8"]);
+  });
+
+  test("empty flow container with a trailing comment parses", () => {
+    const fm = fmOf("depends_on: []  # none yet");
+    assert.deepStrictEqual(fm.depends_on, []);
+  });
+
+  test("a key whose only value is a comment opens a block", () => {
+    const fm = fmOf("codex:  # L8 settings", "  required: true");
+    assert.deepStrictEqual(fm.codex, { required: true });
+  });
+
+  test("`#` inside double quotes is preserved; comment after the quote is dropped", () => {
+    const fm = fmOf('title: "Fix # handling"  # note');
+    assert.strictEqual(fm.title, "Fix # handling");
+  });
+
+  test("`#` inside single quotes is preserved", () => {
+    const fm = fmOf("title: 'a # b'\t# note");
+    assert.strictEqual(fm.title, "a # b");
+  });
+
+  test("`#` without preceding whitespace is part of the value", () => {
+    const fm = fmOf("ref: issue#42");
+    assert.strictEqual(fm.ref, "issue#42");
+  });
+
+  test("quoted value containing ` #` round-trips serialize → parse unchanged", () => {
+    const original = { title: "Handle the ` #` case # and more", note: "a #b" };
+    const text = `---\n${serializeFrontmatter(original)}\n---\n`;
+    assert.deepStrictEqual(parseFrontmatter(text).frontmatter, original);
+  });
+});
+
 // ─── Summary ────────────────────────────────────────────────────────────────
 
 if (failed > 0) {
