@@ -55,6 +55,9 @@ test-cli.ps1
 # Planning state (project-specific, not framework)
 .planning/
 
+# Mission worktrees (git worktrees managed by mission-worktree.js)
+.worktrees/
+
 # npm pack artifacts
 *.tgz
 

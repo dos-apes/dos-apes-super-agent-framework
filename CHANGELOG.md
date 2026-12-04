@@ -6,6 +6,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — M-0011: 3.7.0 dogfood fixes (evidence, L8 prompt, parser, move staging)
+
+- **AC-1: evidence packets are stable across regeneration.**
+  `evidence-packet.js` excluded nothing from its diff, so once a packet was
+  committed on the mission branch every later `generate` folded the previous
+  packet (its own `diff.patch` included) into the new one. `computeDiff()` now
+  excludes this mission's evidence directory in every lane, not only
+  `review/`, from both `git diff` and `git diff --stat`: one top-anchored glob
+  exclude, `<planning-rel>/*/<id>/evidence/**`. The packet moves with the
+  mission's companion directory, so an earlier packet can sit under `doing/`
+  or any other lane. The planning path is derived from the directory the
+  script already resolves (not a hardcoded `.planning`), and the exclude holds
+  whatever directory the script runs from. New `evidence-packet.test.js`:
+  generate, commit the packet, and generate again, and `diff.patch` and
+  `diff-stats.txt` are byte-identical. Generate, commit, move the companion
+  directory to `doing/`, and generate again, and the earlier packet is
+  absent from both.
+- **AC-2: completion-gate refusals name the mission.** Both `review → done`
+  refusal messages in `MissionTracker._checkCodexCompletionGate` printed
+  `undefined:` because the located record has no `id`; they now use
+  `frontmatter.id`.
+- **AC-3: the L8 prompt inserts text verbatim, once, at the real insertion
+  site.** `codex-review.js` `buildPrompt()` used chained string
+  replacements. `$&`, `$$`, `$1` (and `` $` ``, `$'`) in a diff or mission
+  text were expanded instead of copied. Each placeholder was replaced
+  everywhere, so the diff was also pasted into the template's
+  placeholder-reference table. Text already inserted was scanned again, so a
+  mission text containing `{{DIFF}}` received the diff. It now makes one pass
+  with a single regex. Only the first occurrence of each placeholder is
+  filled, later occurrences stay literal, and values are inserted verbatim
+  through a function replacement. **This reaches existing installs without a
+  template change.** The installer never overwrites
+  `.dos-apes/codex-review-prompt.md`, and in the template those installs
+  already have, the real insertion sites come before the documentation table,
+  so the table is left alone. The shipped template also escapes the names in
+  that table, so new installs carry no second target at all. `buildPrompt` is
+  now exported for tests, which run against both the current template and a
+  pinned copy of the pre-M-0011 one.
+- **AC-4: `codex-review.js --mission` fails loudly on misconfiguration.** An
+  unresolvable mission id exits 2, and an empty diff exits 2 for every mission
+  state except `done` and `canceled`. The empty-diff check previously fired
+  for `doing` only. Without `--mission`, an empty diff still skips silently
+  (exit 0). The cwd-equivalence test that asserted a `todo` mission with an
+  empty diff skips cleanly now asserts exit 2.
+- **AC-5: `VERDICT_TO_LAST_VERDICT` lives in `lib/mission-schema.js`** beside
+  `CODEX_VERDICTS`, which it maps onto. `codex-review.js` imports it and
+  re-exports the same object. No behaviour change.
+- **AC-6 (M-0009): inline comments no longer corrupt frontmatter values, and a
+  malformed `codex.required` fails closed.** The mission parser strips a YAML
+  comment (`#` after a space, two spaces or a tab, outside quotes) from scalar
+  and list-item lines before parsing, so `required: true  # reason` is the
+  boolean `true`, not the string `"true  # reason"`. A `#` inside quotes, or
+  with no whitespace before it, is preserved. The `review → done` gate now
+  treats any present, non-boolean `codex.required` (a string, number or `null`)
+  as a validation error and refuses, instead of reading it as "not required".
+  Flow-style sequences such as `depends_on: [M-0001]  # …` are still refused.
+- **AC-7: a mission move stages the rewritten file.** `moveMissionState()`
+  `git mv`-ed the mission file (staging the old content) and then rewrote its
+  `state:` field in the working tree only. A commit could therefore ship the new
+  path carrying the old state (CLAUDE.md hazard #9). A git-moved mission file is
+  now `git add`-ed after the rewrite, so the index path and the index content
+  agree. An untracked mission file stays untracked.
+
 ### Changed — M-0008: L8 default reviewer is `gpt-6.1-sol` at `high`
 
 - **New installations now default the L8 reviewer to `gpt-6.1-sol`** with

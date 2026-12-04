@@ -135,7 +135,17 @@ function pickMainRef() {
   return null;
 }
 
-function computeDiff(branch) {
+// `excludeGlob` names this mission's evidence directory in every lane,
+// repo-root-relative with forward slashes. The packet is normally committed
+// on the mission branch, so without the exclusion every regeneration folds
+// the previous packet (diff.patch included) into the new diff and the packet
+// is never stable (M-0011 AC-1). The packet travels with the companion
+// directory when the mission changes lane, so an earlier packet can sit
+// under any <state>/<id>/evidence/, not only review/ (M-0011 R2). `top`
+// anchors the pathspec at the repository root regardless of cwd; `glob`
+// makes `*` match one path segment and `**` everything beneath.
+function computeDiff(branch, excludeGlob) {
+  const pathspec = excludeGlob ? ["--", `:(top,exclude,glob)${excludeGlob}`] : [];
   const branchExists = gitTry(["rev-parse", "--verify", "--quiet", branch]).ok;
   if (!branchExists) {
     return { error: `branch "${branch}" not found locally` };
@@ -149,8 +159,8 @@ function computeDiff(branch) {
     return { error: `git merge-base failed: ${mb.stderr}` };
   }
   const base = mb.stdout.trim();
-  const stat = gitTry(["diff", "--stat", `${base}...${branch}`]);
-  const patch = gitTry(["diff", `${base}...${branch}`]);
+  const stat = gitTry(["diff", "--stat", `${base}...${branch}`, ...pathspec]);
+  const patch = gitTry(["diff", `${base}...${branch}`, ...pathspec]);
   return {
     base,
     branch,
@@ -343,9 +353,15 @@ function cmdGenerate(id) {
     fail(`missing required passing verification level${missing.length > 1 ? "s" : ""}: ${list}`);
   }
 
-  // Compute diff against main.
+  // Output destination — always under review/, regardless of current state.
+  // Derived from the planning dir the tracker resolved, so the diff exclusion
+  // below is anchored where this run actually writes.
+  const outDir = path.join(tracker.root, "review", id, "evidence");
+  const planningRel = path.relative(root, tracker.root).split(path.sep).join("/");
+
+  // Compute diff against main, excluding this mission's packet in any lane.
   const branch = meta.branch || defaultBranch(id);
-  const diff = computeDiff(branch);
+  const diff = computeDiff(branch, `${planningRel}/*/${id}/evidence/**`);
 
   // Acceptance status from workpad checkboxes.
   const accStatus = acceptanceStatus(meta.body, meta.acceptance);
@@ -356,9 +372,6 @@ function cmdGenerate(id) {
   // Locate per-mission directory (may live under any state).
   const perMissionDir = path.join(root, ".planning", "missions", mission.state, id);
   const screenshotsSrc = path.join(perMissionDir, "screenshots");
-
-  // Output destination — always under review/, regardless of current state.
-  const outDir = path.join(root, ".planning", "missions", "review", id, "evidence");
 
   // Idempotent: wipe and recreate.
   fs.rmSync(outDir, { recursive: true, force: true });

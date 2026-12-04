@@ -48,7 +48,7 @@ function parseFrontmatter(text) {
     return { frontmatter: {}, body: text };
   }
 
-  const fmLines = lines.slice(fmStart, fmEnd);
+  const fmLines = lines.slice(fmStart, fmEnd).map(stripInlineComment);
   const bodyLines = lines.slice(fmEnd + 1);
   // Drop a single leading blank line from the body for cosmetic consistency
   // with how mission files are conventionally laid out.
@@ -56,6 +56,68 @@ function parseFrontmatter(text) {
 
   const frontmatter = parseMap(fmLines, 0, 0).result;
   return { frontmatter, body: bodyLines.join("\n") };
+}
+
+// ─── Inline comments ────────────────────────────────────────────────────────
+//
+// M-0009 / M-0011 AC-6. A YAML comment is `#` preceded by whitespace (space or
+// tab) and outside quotes. The parser used to skip only whole-line comments,
+// so `required: true  # reason` came back as the STRING "true  # reason" and a
+// boolean governance field silently stopped being a boolean.
+//
+// Strip, not refuse: inline comments are valid YAML, every existing mission
+// record that uses them means the plain value, and refusing would make those
+// records unreadable. Stripping happens on the raw line BEFORE the
+// unsupported-feature checks, so `key: []  # none` is still the allowed empty
+// container and `key: [a]  # x` is still refused as flow style.
+//
+// Quoted values keep any `#` inside the quotes; a comment after the closing
+// quote is dropped. `#` with no whitespace before it (`issue#42`) is data.
+
+function stripInlineComment(line) {
+  if (/^\s*#/.test(line)) return line; // whole-line comment: isSkippable()
+
+  const keyLine = line.match(/^( *[A-Za-z_][A-Za-z0-9_]*\s*:)([ \t]*)(.*)$/);
+  if (keyLine) {
+    const [, prefix, ws, rest] = keyLine;
+    return prefix + ws + stripValueComment(rest, ws.length > 0);
+  }
+  const listLine = line.match(/^( +-[ \t]+)(.*)$/);
+  if (listLine) {
+    return listLine[1] + stripValueComment(listLine[2], true);
+  }
+  return line;
+}
+
+// `rest` is the value text after `key:`/`- ` and its whitespace.
+function stripValueComment(rest, precededByWhitespace) {
+  if (rest === "") return rest;
+  if (rest[0] === "#") return precededByWhitespace ? "" : rest;
+
+  const close = closingQuoteIndex(rest);
+  if (close !== -1) {
+    const tail = rest.slice(close + 1);
+    if (/^[ \t]*(#.*)?$/.test(tail)) return rest.slice(0, close + 1);
+    // Text after the closing quote that is not a comment: not a quoted
+    // scalar after all — fall through to plain-scalar handling.
+  }
+
+  const at = rest.search(/[ \t]#/);
+  return at === -1 ? rest : rest.slice(0, at).trimEnd();
+}
+
+// Index of the quote closing a value that opens with `"` or `'`, or -1.
+function closingQuoteIndex(s) {
+  const q = s[0];
+  if (q !== '"' && q !== "'") return -1;
+  for (let i = 1; i < s.length; i++) {
+    if (q === '"' && s[i] === "\\") { i++; continue; }
+    if (s[i] === q) {
+      if (q === "'" && s[i + 1] === "'") { i++; continue; } // '' escape
+      return i;
+    }
+  }
+  return -1;
 }
 
 // ─── Reject unsupported YAML features ───────────────────────────────────────

@@ -67,7 +67,9 @@
 //     fs.renameSync otherwise. The companion per-mission directory
 //     (`<root>/<state>/<id>/`) is moved alongside the .md file when present so
 //     verification logs follow the mission. The frontmatter `state` and
-//     `updated` fields are bumped to match the new directory in the same call.
+//     `updated` fields are bumped to match the new directory in the same call,
+//     and a git-moved mission file is re-staged after that rewrite so the
+//     index never pairs the new path with the old state.
 //   - The library mutates the working tree but never creates commits, branches,
 //     tags, or worktrees. Commit boundaries are the caller's decision.
 //   - Zero npm dependencies. Pure Node built-ins.
@@ -344,8 +346,31 @@ class MissionTracker {
   _checkCodexCompletionGate(mission, targetState) {
     if (targetState !== "done") return null;
 
+    // The located record is { state, path, frontmatter, body } — it has no
+    // `id`, so the refusal must name the mission from its frontmatter
+    // (M-0011 AC-2; was printing "undefined:").
+    const id = mission.frontmatter && mission.frontmatter.id;
+
     const codex = mission.frontmatter && mission.frontmatter.codex;
-    if (!codex || codex.required !== true) return null;
+    if (!codex) return null;
+
+    // Fail closed on a malformed governance field (M-0009 / M-0011 AC-6).
+    // Only an absent field or a boolean may decide whether the gate applies;
+    // a string such as "true  # reason", a number or null must never be read
+    // as "not required".
+    if (
+      Object.prototype.hasOwnProperty.call(codex, "required") &&
+      typeof codex.required !== "boolean"
+    ) {
+      return {
+        allowed: false,
+        reason:
+          `${id}: codex.required must be a boolean, got ${JSON.stringify(codex.required)} — ` +
+          `refusing → done until the field is corrected (a malformed governance field fails closed).`,
+      };
+    }
+
+    if (codex.required !== true) return null;
     if (codex.last_verdict === "accepted") return null;
 
     const adj = mission.frontmatter.human_adjudication;
@@ -355,7 +380,7 @@ class MissionTracker {
       return {
         allowed: false,
         reason:
-          `${mission.id}: human_adjudication is present but invalid — ` +
+          `${id}: human_adjudication is present but invalid — ` +
           validation.errors.join("; "),
       };
     }
@@ -364,7 +389,7 @@ class MissionTracker {
     return {
       allowed: false,
       reason:
-        `${mission.id}: codex.required is true and the reviewer verdict is "${verdict}", not "accepted". ` +
+        `${id}: codex.required is true and the reviewer verdict is "${verdict}", not "accepted". ` +
         `Either obtain an accepted review, or record a human adjudication ` +
         `(human_adjudication) accepting the disclosed residual findings. ` +
         `Do not rewrite last_verdict — the reviewer's conclusion is a separate fact from the human's disposition.`,
@@ -637,6 +662,30 @@ class MissionTracker {
       throw new Error(
         `moveMissionState: failed — all completed steps rolled back. Cause: ${msg}`,
       );
+    }
+
+    // M-0011 AC-7: `git mv` staged the rename with the OLD content; the
+    // `state:` rewrite above is a working-tree edit. Stage it so the index
+    // path and index content agree — otherwise a commit ships the new path
+    // carrying the old state (CLAUDE.md hazard #9). Only a file that was
+    // tracked (moved by git mv) is staged; an untracked mission stays
+    // untracked. Runs after the move completed, so a failure here reports
+    // the exact remedy instead of rolling back a finished move.
+    if (gitRoot && done.length && done[0].how === "git-mv") {
+      try {
+        execFileSync("git", ["-C", gitRoot, "add", "--", destFile], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        const msg =
+          err && err.stderr
+            ? String(err.stderr).trim()
+            : (err && err.message) || String(err);
+        throw new Error(
+          `moveMissionState: moved ${id} to ${targetState} but could not stage the ` +
+            `rewritten file (${msg}) — the index still holds the old state; run: git add -- ${destFile}`,
+        );
+      }
     }
     return destFile;
   }
