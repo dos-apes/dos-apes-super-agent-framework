@@ -23,7 +23,10 @@
 //   readHeadSha(headInfo)                → sha | null
 //   resolveReviewTarget({ missionId, invokingRoot, projectRoot, warn })
 //        → { mission, mission_source, head, head_source, cwd, rev,
-//            required_flag, merged_as }
+//            head_sha, head_ref, required_flag, merged_as,
+//            root_workspace_missing }
+//   fixCheckoutMismatch({ fixTarget, target })
+//        → null | { found, expected }
 //   resolveFixCwd({ missionId, invokingRoot, projectRoot, warn })
 //        → { cwd, fix_cwd_source }
 //   preferInvoking(relPath, invokingRoot, projectRoot)  → absolute path
@@ -337,6 +340,19 @@ function resolveReviewHead({ mission, invokingRoot, projectRoot, warn = () => {}
   };
 }
 
+// The branch a checkout has checked out, or null when it is detached.
+function attachedBranch(cwd) {
+  const res = git(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]);
+  return res.ok && res.stdout ? res.stdout : null;
+}
+
+// The ref a resolved head names: the branch for a workspace-branch head, else
+// the branch its checkout is on, or "HEAD" when that checkout is detached.
+function headRef(headInfo) {
+  if (headInfo.head_source === "workspace-branch") return headInfo.head;
+  return attachedBranch(headInfo.cwd) || "HEAD";
+}
+
 // The commit the head points at right now, or null.
 function readHeadSha(headInfo) {
   if (!headInfo) return null;
@@ -432,17 +448,36 @@ function resolveFixCwd({ missionId, invokingRoot, projectRoot, warn = () => {} }
   return { cwd: check.abs, fix_cwd_source: "mission-worktree" };
 }
 
+// Before the fixer runs in a mission worktree: is that worktree checked out
+// on the reviewed branch? Returns null when it is (or when the question does
+// not arise: the fixer is not in a mission worktree, or the head is that
+// worktree's own HEAD), else { found, expected } — found is null when the
+// worktree is detached.
+function fixCheckoutMismatch({ fixTarget, target }) {
+  if (!fixTarget || fixTarget.fix_cwd_source !== "mission-worktree") return null;
+  if (!target || target.head_source !== "workspace-branch") return null;
+  const found = attachedBranch(fixTarget.cwd);
+  return found === target.head ? null : { found, expected: target.head };
+}
+
 function resolveReviewTarget({ missionId, invokingRoot, projectRoot, warn = () => {} }) {
   const found = findMission({ id: missionId, invokingRoot, projectRoot, warn });
   const rootCopy = rootCopyOf({ found, projectRoot });
 
   const headMission = missionForHead(found.mission, rootCopy, warn);
   const head = resolveReviewHead({ mission: headMission, invokingRoot, projectRoot, warn });
+  const rootWs = rootCopy && rootCopy.frontmatter ? rootCopy.frontmatter.workspace : null;
   return {
     ...found,
     ...head,
+    head_sha: readHeadSha(head),
+    head_ref: headRef(head),
     required_flag: strictestRequiredFlag(found.mission, rootCopy),
     merged_as: mergedAs(found.mission, rootCopy),
+    // The main checkout has its own copy of the mission and that copy
+    // declares no workspace: the head above then rests on the branch's own
+    // declaration. A required review refuses on this (T1).
+    root_workspace_missing: Boolean(rootCopy) && !(rootWs && typeof rootWs === "object" && !Array.isArray(rootWs)),
   };
 }
 
@@ -531,6 +566,7 @@ module.exports = {
   readHeadSha,
   resolveReviewTarget,
   resolveFixCwd,
+  fixCheckoutMismatch,
   rootCopyOf,
   strictestRequiredFlag,
   requiredInAnyCopy,

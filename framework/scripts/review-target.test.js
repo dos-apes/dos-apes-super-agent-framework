@@ -699,6 +699,36 @@ group("B4 — the loop's fixer-progress check reads the resolved head", () => {
     assert.strictEqual(res.json.fix_cwd_source, "mission-worktree");
   });
 
+  // T2: the mission's worktree must be on the reviewed branch.
+  function wrongBranchLoop(prepare) {
+    const proj = loopProject();
+    prepare(proj);
+    const claude = installFakeClaude();
+    const before = h.git(proj.wt, "rev-parse", "HEAD");
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [claude.dir],
+      env: { ...claude.env, FAKE_CLAUDE_COMMIT_IN: "@cwd", FAKE_REVIEWER_RESPONSE: HIGH_FINDING },
+    });
+    assert.deepStrictEqual(h.readLog(claude.log), [], "the fixer was run");
+    assert.strictEqual(h.git(proj.wt, "rev-parse", "HEAD"), before, "the worktree was changed");
+    assert.strictEqual(res.json.state, "no-progress", h.describe(res));
+    assert.strictEqual(res.json.iteration, 1);
+    return res;
+  }
+
+  test("T2: the mission worktree is on another branch — the fixer is not run; both branches are named", () => {
+    const res = wrongBranchLoop((proj) => h.git(proj.wt, "checkout", "-q", "-b", "feat/elsewhere"));
+    assert.ok(res.json.message.includes("feat/elsewhere"), res.json.message);
+    assert.ok(res.json.message.includes(BRANCH), res.json.message);
+  });
+
+  test("T2: the mission worktree is detached — the fixer is not run", () => {
+    const res = wrongBranchLoop((proj) => h.git(proj.wt, "checkout", "-q", "--detach"));
+    assert.ok(/detached/.test(res.json.message), res.json.message);
+    assert.ok(res.json.message.includes(BRANCH), res.json.message);
+  });
+
   test("S3: no worktree for the mission — the fixer runs in the invoking checkout", () => {
     const proj = makeWt({ missionAt: "root", worktree: false });
     stageFramework(proj.root);
@@ -946,6 +976,107 @@ group("S2 — a required review's base is the integration branch only", () => {
     const free = review(proj, proj.wt, { noMission: true, base: "feat/decoy" });
     assert.strictEqual(free.status, 0, h.describe(free));
     assert.strictEqual(free.record.base_source, "flag");
+  });
+});
+
+// ─── T1 ─────────────────────────────────────────────────────────────────────
+
+group("T1 — a required review's branch comes only from the main checkout's copy", () => {
+  const ALL = ["codex-review-config.json", "codex-review-prompt.md", "codex-review-schema.json"];
+  const REQUIRED = ["codex:", "  required: true"];
+  const dropWorkspace = (file) => fs.writeFileSync(file,
+    fs.readFileSync(file, "utf8").replace(/workspace:\n  branch: .*\n  worktree: .*\n/, ""));
+
+  function assertWorkspaceRefused(res) {
+    assert.strictEqual(res.status, 1, h.describe(res));
+    assert.strictEqual(res.json.refused, "workspace", h.describe(res));
+    assert.ok(/workspace/.test(res.json.message) && /main checkout/.test(res.json.message), res.json.message);
+    assert.deepStrictEqual(res.calls, [], "the reviewer was called");
+    assert.strictEqual(res.record, null);
+  }
+
+  test("the main checkout's copy has no workspace block: refused, saying it must be declared there", () => {
+    const proj = makeWt({ missionAt: "both", extra: REQUIRED, trackAtBase: ALL });
+    dropWorkspace(proj.rootMission);
+    assert.ok(!/workspace:/.test(fs.readFileSync(proj.rootMission, "utf8")));
+    assertWorkspaceRefused(review(proj, proj.wt));
+  });
+
+  test("the worktree's copy cannot supply a decoy branch in its place", () => {
+    const proj = makeWt({ missionAt: "both", extra: REQUIRED, trackAtBase: ALL });
+    dropWorkspace(proj.rootMission);
+    h.git(proj.root, "branch", "feat/decoy", proj.baseSha);
+    fs.writeFileSync(proj.wtMission,
+      fs.readFileSync(proj.wtMission, "utf8").replace(`branch: ${BRANCH}`, "branch: feat/decoy"));
+    assertWorkspaceRefused(review(proj, proj.wt));
+  });
+
+  test("required only in the main checkout's copy, which has no workspace: refused", () => {
+    const proj = makeWt({ missionAt: "both", trackAtBase: ALL });
+    dropWorkspace(proj.rootMission);
+    fs.writeFileSync(proj.rootMission,
+      fs.readFileSync(proj.rootMission, "utf8").replace("\n---\n\n", "\ncodex:\n  required: true\n---\n\n"));
+    assertWorkspaceRefused(review(proj, proj.wt));
+  });
+
+  test("the main checkout's copy declares the workspace: its branch is reviewed", () => {
+    const proj = makeWt({ missionAt: "both", extra: REQUIRED, trackAtBase: ALL });
+    h.git(proj.root, "branch", "feat/decoy", proj.baseSha);
+    fs.writeFileSync(proj.wtMission,
+      fs.readFileSync(proj.wtMission, "utf8").replace(`branch: ${BRANCH}`, "branch: feat/decoy"));
+    const res = review(proj, proj.wt);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.head_ref, BRANCH);
+    assert.ok(res.sent.includes("BRANCH_CHANGE_MARK"));
+  });
+
+  test("a worktree-only required mission is unchanged", () => {
+    const proj = makeWt({ missionAt: "worktree", extra: REQUIRED, trackAtBase: ALL });
+    const res = review(proj, proj.wt);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.head_source, "workspace-branch");
+  });
+
+  test("a mission that does not require L8 is unchanged", () => {
+    const proj = makeWt({ missionAt: "both" });
+    dropWorkspace(proj.rootMission);
+    const res = review(proj, proj.wt);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.head_source, "workspace-branch");
+  });
+});
+
+// ─── T3 ─────────────────────────────────────────────────────────────────────
+
+group("T3 — every review record carries head_sha and head_ref", () => {
+  test("a mission review: the branch and its commit, on the record, the envelope and the L8 log", () => {
+    const proj = makeWt({ missionAt: "both" });
+    const res = review(proj, proj.root);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    for (const where of [res.record, res.json]) {
+      assert.strictEqual(where.head_sha, proj.branchSha);
+      assert.strictEqual(where.head_ref, BRANCH);
+    }
+    const entry = readJsonl(proj.rootLog).filter((e) => e.details && e.details.head_source).pop();
+    assert.ok(entry, "no L8 entry in the verification log");
+    assert.strictEqual(entry.details.head_sha, proj.branchSha);
+    assert.strictEqual(entry.details.head_ref, BRANCH);
+  });
+
+  test("no mission, from a worktree: that checkout's branch and commit", () => {
+    const proj = makeWt({ missionAt: "none" });
+    const res = review(proj, proj.wt, { noMission: true });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.head_sha, proj.branchSha);
+    assert.strictEqual(res.record.head_ref, BRANCH);
+  });
+
+  test("a detached checkout: head_ref is HEAD, head_sha the commit", () => {
+    const proj = makeWt({ missionAt: "none", worktree: "detached" });
+    const res = review(proj, proj.wt, { noMission: true });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.head_sha, proj.branchSha);
+    assert.strictEqual(res.record.head_ref, "HEAD");
   });
 });
 

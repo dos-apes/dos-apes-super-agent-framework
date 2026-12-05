@@ -27,7 +27,10 @@
 //      A mission that requires L8 (codex.required true or non-boolean, in
 //      any copy) has no working-tree fallback: its reviewer settings, prompt
 //      and schema must all be tracked at the base revision, or the run is
-//      refused (exit 1, "required_base") naming what is missing. Its base
+//      refused (exit 1, "required_base") naming what is missing. When the
+//      main checkout has its own copy of the mission, the reviewed branch
+//      comes only from that copy's workspace block; without one the run is
+//      refused (exit 1, "workspace"). Its base
 //      is the integration branch only (project config, else "main", local
 //      then origin): diff_base is ignored and a --base naming any other
 //      commit is refused (exit 1, "base").
@@ -922,6 +925,8 @@ function logMissionVerification(mission, review, outputPath) {
     base_sha: review.base_sha,
     mission_source: review.mission_source,
     head_source: review.head_source,
+    head_sha: review.head_sha,
+    head_ref: review.head_ref,
     prompt_chars: review.prompt_chars,
   };
 
@@ -1063,7 +1068,7 @@ function main() {
     projectRoot: PROJECT_ROOT,
     warn,
   });
-  const { mission_source, head_source } = target;
+  const { mission_source, head_source, head_sha, head_ref } = target;
   const mission = missionContext(target.mission);
 
   const branch = target.head;
@@ -1081,6 +1086,16 @@ function main() {
   // the project root's: a branch cannot drop codex.required from its own copy.
   const requiredFlag = target.required_flag;
   const missionRequiresL8 = requiredFlag !== undefined && requiredFlag !== null && requiredFlag !== false;
+
+  // A required review's branch comes only from the main checkout's copy of
+  // the mission (T1). When that copy declares no workspace, the head would
+  // rest on the reviewed branch's own declaration: refuse.
+  if (missionRequiresL8 && target.root_workspace_missing) {
+    return refuse("workspace",
+      `mission ${args.mission} requires L8 (codex.required) and the main checkout's copy of it declares no `
+      + "workspace block, so the branch to review would be chosen by the branch under review. Declare "
+      + "workspace.branch in the main checkout's copy of the mission, then run the review again");
+  }
 
   // The base of a required review is the integration branch only (S2): the
   // reviewer config's diff_base is ignored, and --base is accepted only when
@@ -1291,6 +1306,8 @@ function main() {
     base_sha,
     mission_source,
     head_source,
+    head_sha,
+    head_ref,
     prompt_chars: prompt.length,
   });
 

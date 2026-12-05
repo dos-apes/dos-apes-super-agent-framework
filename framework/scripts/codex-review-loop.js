@@ -24,7 +24,9 @@
 // The fix step runs in the checkout whose HEAD is under review: the mission's
 // declared worktree when that path is a worktree root, else the checkout the
 // loop was started in. Every terminal payload says which
-// (fix_cwd_source: "mission-worktree" | "invoking-checkout").
+// (fix_cwd_source: "mission-worktree" | "invoking-checkout"). A mission
+// worktree that is not checked out on the reviewed branch is not touched:
+// the loop ends no-progress, naming the branch found and the one expected.
 //
 // Six terminal states (written to stdout as JSON and — when .dos-apes/
 // already exists — to .dos-apes/codex-reviews/result.json):
@@ -782,6 +784,32 @@ function main() {
         open_findings: filtered,
         last_packet: packetPath,
         message: `Hit iteration cap (${maxIterations}) with ${filtered.length} loop-eligible finding(s) still open.`,
+        reviews: reviewPaths,
+      });
+    }
+
+    // The mission's worktree must be on the reviewed branch, or the fix
+    // would land on other work and never reach the review (T2).
+    const mismatch = reviewTarget.fixCheckoutMismatch({
+      fixTarget,
+      target: reviewTarget.resolveReviewTarget({
+        missionId: args.mission || null, invokingRoot: INVOKING_ROOT, projectRoot: PROJECT_ROOT,
+      }),
+    });
+    if (mismatch) {
+      return terminal({
+        state: "no-progress",
+        iteration,
+        max_iterations: maxIterations,
+        mission: args.mission || null,
+        verdict: review.verdict,
+        confidence: review.confidence,
+        summary: review.summary,
+        findings_count: filtered.length,
+        open_findings: filtered,
+        last_packet: packetPath,
+        message: `Fix step not run: the mission worktree is ${mismatch.found ? `on branch ${mismatch.found}` : "detached (on no branch)"}, `
+          + `but the review is of branch ${mismatch.expected}. Check out ${mismatch.expected} there and run the loop again.`,
         reviews: reviewPaths,
       });
     }
