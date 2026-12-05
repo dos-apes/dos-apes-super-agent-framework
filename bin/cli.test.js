@@ -330,8 +330,12 @@ group("unpatchWindowsHooks", () => {
   test("customizeSettings output contains no run-hook.cmd on any platform", () => {
     const out = customizeSettings({}, REAL_FRAMEWORK_DIR);
     assert.ok(!out.includes("run-hook.cmd"), "hook commands must ship in bash form");
-    assert.ok(out.includes("bash scripts/guard-forbidden-commands.sh"));
-    assert.ok(out.includes("bash scripts/guard-main-branch.sh"));
+    // M-0015 A3: the two guards go through the hook runner; the other hooks
+    // keep the plain bash form.
+    assert.ok(out.includes("node scripts/run-hook.js --blocking scripts/guard-forbidden-commands.sh"));
+    assert.ok(out.includes("node scripts/run-hook.js --blocking scripts/guard-main-branch.sh"));
+    assert.ok(!out.includes("bash scripts/guard-"), "no guard is launched through a bare `bash`");
+    assert.ok(out.includes("bash scripts/hook-typecheck.sh"));
   });
 });
 
@@ -381,6 +385,7 @@ group("packaging (npm pack --dry-run --json)", () => {
       "bin/cli.js",
       "framework/scripts/guard-forbidden-commands.sh",
       "framework/scripts/guard-main-branch.sh",
+      "framework/scripts/run-hook.js",
       "framework/settings.json",
       "framework/settings.README.md",
     ]) {

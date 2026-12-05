@@ -1,7 +1,8 @@
 "use strict";
 //
 // guard-main-branch.test.js — fixture tests for the PreToolUse Edit/Write
-// guard (M-0004 AC-1). Drives the real script through bash with hook-shaped
+// guard (M-0004 AC-1). Drives the real script through bash (the one
+// run-hook.js resolves, M-0015 A4) with hook-shaped
 // stdin JSON against real git fixtures (primary checkout on main + a linked
 // worktree on a mission branch) and asserts on exit codes: 2 = blocked,
 // 0 = allowed.
@@ -21,12 +22,15 @@ const { spawnSync, execFileSync } = require("child_process");
 
 const SCRIPT = path.join(__dirname, "guard-main-branch.sh");
 
-// Bail gracefully where bash is unavailable (the guard itself only ever runs
-// under bash / Git Bash, so there is nothing to test on such a machine).
-const probe = spawnSync("bash", ["--version"], { encoding: "utf8" });
-if (probe.error) {
-  process.stdout.write("bash not found on PATH — guard tests skipped\n");
-  process.exit(0);
+// The bash the tests drive the guard with is the one the hook runner would
+// pick (run-hook.js: Git for Windows' bash first on Windows, and only a bash
+// that really runs). With no working bash the suite fails — once, here, on
+// one line. It never skips: a guard that cannot run is not a passing guard.
+const { findBash } = require("./run-hook.js");
+const BASH = findBash();
+if (!BASH.path) {
+  process.stderr.write(`guard-main-branch: FAILED — no working POSIX bash (${BASH.reason}); no test was run\n`);
+  process.exit(1);
 }
 
 let passed = 0;
@@ -47,7 +51,7 @@ function test(name, fn) {
 
 // runGuard(cwd, stdin) → exit code (null → treated as failure)
 function runGuard(cwd, stdin) {
-  const r = spawnSync("bash", [SCRIPT], {
+  const r = spawnSync(BASH.path, [SCRIPT], {
     cwd,
     input: stdin,
     encoding: "utf8",

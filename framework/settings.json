@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash scripts/guard-main-branch.sh",
+            "command": "node scripts/run-hook.js --blocking scripts/guard-main-branch.sh",
             "timeout": 5
           }
         ]
@@ -35,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash scripts/guard-forbidden-commands.sh",
+            "command": "node scripts/run-hook.js --blocking scripts/guard-forbidden-commands.sh",
             "timeout": 10
           }
         ]
