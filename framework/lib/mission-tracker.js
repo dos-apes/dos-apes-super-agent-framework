@@ -1090,10 +1090,12 @@ class MissionTracker {
   //
   // Refused unless ALL hold:
   //   1. the declared branch resolves;
-  //   2. the candidate is contained in the integration branch;
+  //   2. the candidate is contained in the integration branch, and its tree
+  //      differs from its first parent's;
   //   3. the branch carries a tree change from its fork point;
   //   4. replaying the branch tip onto the candidate's first parent
-  //      (git merge-tree --write-tree) reproduces the candidate's tree exactly;
+  //      (git merge-tree --write-tree) changes that parent's tree and
+  //      reproduces the candidate's tree exactly;
   //   5. no other mission already records that commit.
   // If the replay cannot be run, the merge is refused.
   //
@@ -1102,6 +1104,42 @@ class MissionTracker {
   // while proving nothing about the candidate. Patch equivalence is not asked
   // either. The proof is the tree.
   recordMerge(id, options = {}) {
+    try {
+      return this._recordMergeVerified(id, options);
+    } catch (err) {
+      // The usual reason right after merging on the host: the local
+      // integration branch has not been pulled yet (F8).
+      const hint = this._staleIntegrationHint();
+      if (hint && err && typeof err.message === "string" && !err.message.includes(hint)) {
+        err.message += hint;
+      }
+      throw err;
+    }
+  }
+
+  // " — origin/<branch> is ahead …: pull first" when the local integration
+  // branch exists and is strictly behind origin's; else "". Never throws.
+  _staleIntegrationHint() {
+    try {
+      const gitRoot = this._gitRoot();
+      if (!gitRoot) return "";
+      const branch = projectConfig.getIntegrationBranch(this._projectRoot(gitRoot));
+      const read = (ref) => {
+        const r = this._git(gitRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+        return r.ok ? r.stdout.trim() : "";
+      };
+      const local = read(`refs/heads/${branch}`);
+      const remote = read(`refs/remotes/origin/${branch}`);
+      if (!local || !remote || local === remote) return "";
+      if (!this._git(gitRoot, ["merge-base", "--is-ancestor", local, remote]).ok) return "";
+      return ` — origin/${branch} is ahead of the local ${branch}: pull it first ` +
+        `(git pull on ${branch}, or git fetch origin ${branch}:${branch} from another branch), then run record-merge again`;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  _recordMergeVerified(id, options = {}) {
     if (options === null || typeof options !== "object" || Array.isArray(options)) {
       throw new Error("recordMerge: options must be an object");
     }
@@ -1194,6 +1232,21 @@ class MissionTracker {
       );
     }
 
+    // A candidate with its first parent's tree brings nothing in: it cannot
+    // be the merge of anything, and it would match a replay that changes
+    // nothing (an empty commit made after the real merge).
+    const parentTree = rev(`${parent}^{tree}`);
+    const candidateOwnTree = rev(`${candidate}^{tree}`);
+    if (!parentTree || !candidateOwnTree) {
+      throw new Error("recordMerge: could not read the trees to compare — refusing");
+    }
+    if (candidateOwnTree === parentTree) {
+      throw new Error(
+        `recordMerge: commit ${candidateLabel} on ${where} has the same tree as its first parent — ` +
+          `it brings nothing in, so it is not the merge of "${branch}". Name the merge commit with --commit <sha>`,
+      );
+    }
+
     // 3. The branch carries a tree change from its fork point (the point
     //    where it left the history the candidate was built on).
     const fork = this._git(gitRoot, ["merge-base", branchTip, parent]);
@@ -1231,6 +1284,13 @@ class MissionTracker {
       throw new Error(
         "recordMerge: the replay (git merge-tree --write-tree) could not be run — refusing to record a merge " +
           `that was not verified${replay.stderr ? `: ${replay.stderr.trim().split(/\r?\n/)[0]}` : ""} (needs git 2.38 or newer)`,
+      );
+    }
+    if (replayTree === parentTree) {
+      throw new Error(
+        `recordMerge: replaying "${branch}" onto the parent of ${candidateLabel} changes nothing — ` +
+          `that parent on ${where} already holds the whole branch, so the merge is an earlier commit. ` +
+          "Name it with --commit <sha>",
       );
     }
     if (replayTree !== candidateTree) {

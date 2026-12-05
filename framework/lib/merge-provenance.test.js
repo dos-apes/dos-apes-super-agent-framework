@@ -450,6 +450,76 @@ group("C2 — record-merge verifies the merge by content", () => {
     assert.strictEqual(mergeBlock(repo), undefined);
   });
 
+  // F3: a candidate that brings in nothing can match the replay by accident.
+  test("refused: an empty commit after the real squash; the squash named with --commit is accepted", () => {
+    const repo = makeRepo();
+    const sq = squash(repo.root, repo.branch);
+    git(repo.root, "commit", "-q", "--allow-empty", "-m", "empty, unrelated");
+    const empty = git(repo.root, "rev-parse", "HEAD");
+    assert.notStrictEqual(empty, sq);
+    assert.throws(() => repo.tracker.recordMerge(repo.id), /same tree as its first parent/);
+    assert.throws(() => repo.tracker.recordMerge(repo.id, { commit: empty }), /same tree as its first parent/);
+    assert.strictEqual(mergeBlock(repo), undefined);
+    repo.tracker.recordMerge(repo.id, { commit: sq });
+    assert.strictEqual(mergeBlock(repo).commit, sq);
+  });
+
+  test("refused: a later commit whose parent already holds the whole branch (the replay changes nothing)", () => {
+    const repo = makeRepo();
+    squash(repo.root, repo.branch);
+    commit(repo.root, "later.txt", "later\n", "later work");
+    assert.throws(() => repo.tracker.recordMerge(repo.id), /changes nothing/);
+    assert.strictEqual(mergeBlock(repo), undefined);
+  });
+
+  // F8: a stale local integration branch is the usual reason for a refusal
+  // right after merging on the host.
+  function withOrigin(repo) {
+    const origin = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "merge-prov-origin-")));
+    cleanups.push(() => { try { fs.rmSync(origin, { recursive: true, force: true }); } catch (_) {} });
+    git(origin, "init", "-q", "--bare", "--initial-branch=main");
+    git(repo.root, "remote", "add", "origin", origin);
+    return origin;
+  }
+
+  test("a refusal says to pull first when origin/<branch> is ahead of the local integration branch", () => {
+    const repo = makeRepo();
+    withOrigin(repo);
+    const sq = squash(repo.root, repo.branch);
+    git(repo.root, "push", "-q", "origin", "main");
+    git(repo.root, "reset", "-q", "--hard", "HEAD~1"); // local main is now behind origin/main
+    let message = "";
+    try { repo.tracker.recordMerge(repo.id, { commit: sq }); } catch (err) { message = err.message; }
+    assert.ok(/not contained in/.test(message), message);
+    assert.ok(/origin\/main is ahead of the local main/.test(message) && /pull/i.test(message), message);
+    let tipMessage = "";
+    try { repo.tracker.recordMerge(repo.id); } catch (err) { tipMessage = err.message; }
+    assert.ok(/pull/i.test(tipMessage), tipMessage);
+    assert.strictEqual(mergeBlock(repo), undefined);
+
+    const res = cli(repo, "record-merge", repo.id, "--commit", sq);
+    assert.strictEqual(res.status, 3, show(res));
+    assert.ok(/pull/i.test(res.stderr), res.stderr);
+
+    // After the pull the same command records the merge.
+    git(repo.root, "merge", "-q", "--ff-only", "origin/main");
+    repo.tracker.recordMerge(repo.id, { commit: sq });
+    assert.strictEqual(mergeBlock(repo).commit, sq);
+  });
+
+  test("no pull hint when origin is not ahead (level, or no origin at all)", () => {
+    for (const pushed of [true, false]) {
+      const repo = makeRepo();
+      if (pushed) withOrigin(repo);
+      commit(repo.root, "other.txt", "unrelated\n", "unrelated work");
+      if (pushed) git(repo.root, "push", "-q", "origin", "main");
+      let message = "";
+      try { repo.tracker.recordMerge(repo.id); } catch (err) { message = err.message; }
+      assert.ok(/does not reproduce/.test(message), message);
+      assert.ok(!/pull/i.test(message), message);
+    }
+  });
+
   test("recording the same merge twice for the same mission is allowed", () => {
     const repo = makeRepo();
     const sq = squash(repo.root, repo.branch);
