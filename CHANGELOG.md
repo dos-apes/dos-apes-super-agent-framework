@@ -97,7 +97,7 @@ A new install gets the new lines.
   this repository's CI, not one of the `framework/ci/` workflows installed
   into user projects.
 - **First run of the suite on Linux.** It exposed no defect: 861 passed /
-  0 failed on Linux, 865 / 0 on Windows (four tests are Windows-only, one
+  0 failed on Linux, 865 / 0 on Windows (five tests are Windows-only, one
   is POSIX-only). The `engines` field is unchanged and Node 18 and 20 are
   not tested.
 

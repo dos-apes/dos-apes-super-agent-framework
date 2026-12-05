@@ -97,3 +97,6 @@ Delivered inside M-0015 (Part B), on that mission's branch and PR #33, not on th
 - AC-3: no Codex CLI on either runner. First time the suite ran on Linux: it exposed no defect, and no code or harness change was needed.
 - AC-6: CLAUDE.md Commands now names `npm test` and the workflow. README does not describe verification of the Framework itself (its CI section is about the shipped `framework/ci/` workflows), so it was left alone.
 - Open for the maintainer: AC-4 (negative control on a throwaway branch) and the second half of AC-5 (whether the check becomes required in the `Main` ruleset).
+
+### 2026-12-05 22:29
+Correction to the entry above: the Windows jobs run five Windows-only tests, not four (865 - 5 + 1 = 861). The totals are as stated.
