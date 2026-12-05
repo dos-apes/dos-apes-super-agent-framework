@@ -1175,26 +1175,32 @@ function main() {
   // An adapter that passes the schema by path (codex --output-schema) needs a
   // file. A base-revision schema exists only in git, so it is written to a
   // temporary copy for the duration of the call; a working-tree schema is
-  // handed over in place, as before.
+  // handed over in place, as before. The copy goes into a private directory
+  // from mkdtemp (unpredictable name, created exclusively) rather than a
+  // guessable file name in the shared temp directory, so nothing else can
+  // pre-create or swap the schema the reviewer and validator are bound to.
   let schemaPath = SCHEMA_PATH;
-  let tempSchemaPath = null;
+  let tempSchemaDir = null;
   if (contract.schemaFromBase) {
-    tempSchemaPath = path.join(os.tmpdir(), `codex-review-schema-${process.pid}.json`);
     try {
-      fs.writeFileSync(tempSchemaPath, schemaText);
+      tempSchemaDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-review-schema-"));
+      schemaPath = path.join(tempSchemaDir, "schema.json");
+      fs.writeFileSync(schemaPath, schemaText, { flag: "wx", mode: 0o600 });
     } catch (err) {
-      warn(`could not write the base schema to ${tempSchemaPath}: ${err.message}`);
+      warn(`could not write the base schema to a temporary file: ${err.message}`);
+      if (tempSchemaDir) {
+        try { fs.rmSync(tempSchemaDir, { recursive: true, force: true }); } catch (_) { /* best-effort */ }
+      }
       process.exit(1);
     }
-    schemaPath = tempSchemaPath;
   }
 
   let review;
   try {
     review = invokeReviewer({ adapter, settings, prompt, schema, schemaPath, forbidDowngrade });
   } finally {
-    if (tempSchemaPath) {
-      try { fs.unlinkSync(tempSchemaPath); } catch (_) { /* already gone */ }
+    if (tempSchemaDir) {
+      try { fs.rmSync(tempSchemaDir, { recursive: true, force: true }); } catch (_) { /* best-effort */ }
     }
   }
   if (!review.ok) {

@@ -14,6 +14,7 @@
 
 const assert = require("assert");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const h = require("./fixtures/codex-review/harness.js");
@@ -119,6 +120,13 @@ group("C2 — the prompt template and schema come from the base revision", () =>
       path.resolve(handed), path.resolve(proj.dosApes, "codex-review-schema.json"),
       "the working-tree schema must not be the one handed over");
     assert.ok(!fs.existsSync(handed), "the temporary schema copy must be removed after the run");
+    // A private directory of its own, not a predictable name in the shared
+    // temp directory — and the directory goes too.
+    const holder = path.dirname(path.resolve(handed));
+    assert.notStrictEqual(
+      holder.toLowerCase(), path.resolve(os.tmpdir()).toLowerCase(),
+      "the schema copy must not sit directly in the shared temp directory");
+    assert.ok(!fs.existsSync(holder), "the private directory must be removed after the run");
     assert.strictEqual(res.record.contract_source, "base");
   });
 
