@@ -11,6 +11,13 @@ This is NOT an application — it's a collection of markdown files, shell script
 ## Commands
 
 ```bash
+# Run the Framework's own test suite (zero dependencies, no install step).
+# CI runs the same command on every pull request to main and every push to
+# main: .github/workflows/test.yml, ubuntu-latest and windows-latest, Node 22
+# and 24. That workflow is this repository's own CI. It is not framework/ci/
+# (the workflows shipped to user projects) and it does not ship.
+npm test
+
 # Test the CLI locally
 node bin/cli.js --help
 node bin/cli.js --version

@@ -2,9 +2,9 @@
 id: M-0010
 schema_version: 2
 title: PR-triggered npm test CI for the Framework repository
-state: todo
+state: doing
 created: 2026-10-05
-updated: 2026-10-05
+updated: 2026-12-05
 priority: 2
 labels:
   - ci

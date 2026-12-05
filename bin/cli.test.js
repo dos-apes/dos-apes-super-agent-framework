@@ -375,6 +375,12 @@ group("packaging (npm pack --dry-run --json)", () => {
     assert.deepStrictEqual(leaked, []);
   });
 
+  test("nothing from .github/ ships (this repository's own CI is not framework/ci/ — M-0015 B2)", () => {
+    const leaked = shipped.filter((p) => p.startsWith(".github/"));
+    assert.deepStrictEqual(leaked, []);
+    assert.ok(shipped.some((p) => p.startsWith("framework/ci/")), "the shipped workflows are still there");
+  });
+
   test("no fixtures/ path ships (allowed-tools guard fixtures are repo-only)", () => {
     const leaked = shipped.filter((p) => p.includes("fixtures/"));
     assert.deepStrictEqual(leaked, [], `fixtures leaked into the tarball: ${leaked.join(", ")}`);
