@@ -29,6 +29,44 @@ object stops the run (exit 1) rather than falling back to the branch's copy.
 `enabled`, `diff_base`, `max_iterations` and `loop_on_severity` are always
 read from the working tree.
 
+## Where the prompt template and the schema are read from
+
+The prompt template (`.dos-apes/codex-review-prompt.md`) and the review
+schema (`.dos-apes/codex-review-schema.json`) are the review's contract: what
+the reviewer is asked, and what counts as a valid answer. Since 3.9.0 they
+follow the same rule as the settings. Each file is read as committed at the
+merge-base when it is tracked there, and from the working tree when it is
+not. A branch that rewrites a tracked template or loosens a tracked schema
+is still reviewed, and its reviewer's output still validated, with the
+base's copies.
+
+The two files are resolved one by one. Every review record says what
+happened in `contract_source`:
+
+| Value          | Meaning                                                    |
+|----------------|------------------------------------------------------------|
+| `base`         | Both files came from the base revision                     |
+| `working-tree` | Both files came from the working tree                      |
+| `mixed`        | One is tracked at the base and the other is not            |
+
+A schema tracked at the base that is not valid JSON stops the run (exit 1)
+rather than falling back to the branch's copy. A file that is in neither
+place also stops the run.
+
+To review with the working-tree copies on purpose, for example while you are
+changing the template itself, pass `--contract working-tree`:
+
+```bash
+node scripts/codex-review.js --base main --contract working-tree
+```
+
+The record then says `contract_source: "working-tree"`. The flag changes the
+contract only; the reviewer settings still come from the base. `--contract
+base` is the default written out. Any other value is refused (exit 1).
+
+A project that keeps both files out of git sees no change: they are read
+from the working tree, as before, and the record says so.
+
 Four of these values become command-line arguments, so `provider`, `model`,
 `reasoning_effort` and `sandbox` must each match `^[A-Za-z0-9._:-]+$`. Any
 other value refuses the run (exit 1) and names the field.
@@ -137,11 +175,13 @@ and printed to stdout. Beside the reviewer's own fields (`verdict`,
 | `model`           | The model it was asked for                                         |
 | `effort_used`     | The reasoning effort that actually ran, or `cli-default`           |
 | `settings_source` | `base` or `working-tree` — where the settings above came from      |
+| `contract_source` | `base`, `working-tree` or `mixed` — where the prompt template and the schema came from (3.9.0) |
 | `base_sha`        | The merge-base commit the diff and the settings were taken against |
 | `prompt_chars`    | Length of the prompt sent to the reviewer                          |
 
 The reviewer's output is validated the same way for every provider, against
-`.dos-apes/codex-review-schema.json`. Presence: the schema's required
+the review schema (`.dos-apes/codex-review-schema.json`, from the place
+`contract_source` names). Presence: the schema's required
 top-level keys, and its required keys on every finding and inside
 `line_range`. Values: for each property the schema declares, its `type`,
 `enum`, `minimum` and `maximum` — so a `severity` of `"HIGH"` or
@@ -189,6 +229,14 @@ directory are arguments) contains one of `& | < > ^ % ! ( )`.
   commit the settings are read from. `/apes-codex-review` passes
   `--base main`; do the same in any script or CI job that calls
   `codex-review.js` or `codex-review-loop.js` directly.
+- **`--contract working-tree` is the caller's decision, and it is recorded,
+  not gated.** Whoever runs `codex-review.js` can pass it, and the review
+  then uses the branch's own template and schema. Nothing refuses such a
+  review or keeps it from counting toward `codex.required`; the only trace
+  is `contract_source` on the record. When the base tracks the two files,
+  treat a record whose `contract_source` is not `base` as a review the
+  branch could have shaped. `codex-review-loop.js` does not forward the
+  flag, so the loop always uses the default.
 - **Copilot readiness proves the binary runs, nothing more.**
   `copilot --version` answering does not show that you are signed in or
   that your account can use the configured model. Either problem appears

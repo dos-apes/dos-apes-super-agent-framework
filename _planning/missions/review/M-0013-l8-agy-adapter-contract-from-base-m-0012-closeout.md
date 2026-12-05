@@ -2,7 +2,7 @@
 id: M-0013
 schema_version: 2
 title: L8 agy adapter, contract from base, M-0012 closeout
-state: doing
+state: review
 created: 2026-12-05
 updated: 2026-12-05
 workspace:
@@ -58,15 +58,15 @@ Each of C1 to C4 is its own commit.
       `--output-format json` exits 2 with "Error: --input-format stream-json
       requires --output-format stream-json". See the workpad and
       `_planning/M-0013-gate-report.md`.
-- [ ] C2: The prompt template and the review schema come from the base
+- [x] C2: The prompt template and the review schema come from the base
       revision (the merge-base, as for the reviewer settings) when they
       exist there, else from the working tree. New flag
       `--contract working-tree` forces the working tree. Every review record
       carries `contract_source`.
-- [ ] C3: CLAUDE.md retention rule: replace the "until 3.6.0 ships"
+- [x] C3: CLAUDE.md retention rule: replace the "until 3.6.0 ships"
       condition with: merged mission branches stay on origin; pruning is a
       maintainer decision.
-- [ ] C4: M-0012 closeout: tick H1-H6 and A1-A7; add the reviewer
+- [x] C4: M-0012 closeout: tick H1-H6 and A1-A7; add the reviewer
       confirmation workpad entry verbatim; move review -> done via
       MissionTracker.
 
@@ -86,3 +86,14 @@ Renaming codex, findings caps, slicing, dependency enforcement, forwarding
 ## Workpad
 
 <!-- Append timestamped entries; do not delete prior entries. -->
+
+### 2026-12-05 02:04
+**C2, C3 and C4 implemented; C1 skipped. Mission moved doing -> review.**
+
+- C1 skipped. `agy --help` (1.5.18) states that `--input-format stream-json` requires `--output-format stream-json`; a run with the arguments as specified exited 2 with that error. The mission forbids falling back to an argv prompt, so no adapter was written. A second probe showed stdin stream-json does combine with `--json-schema` when the output format is stream-json too (review in the last line's `result.structured_output`). That is a different invocation from the one specified and was left for a maintainer ruling.
+- C2: `codex-review.js` reads the prompt template and schema from the merge-base per file, else the working tree; `--contract working-tree`; `contract_source` on every record. `codex-review-contract.test.js`, 18 tests, 16 red on the unchanged runner.
+- C3: CLAUDE.md retention bullet. `claude-md-rules.test.js`, 4 tests, 2 red before.
+- C4: M-0012 workpad entry and review -> done through MissionTracker. `mission-closeout.test.js`, 4 tests, 4 red before. H1-H6 and A1-A7 were already ticked.
+- Release prep on this branch: package.json 3.9.0, CHANGELOG [3.9.0], ARCHITECTURE rows, config README, cross-model-review skill.
+- Smoke skipped: there is no agy provider to run.
+- Evidence and deviations: `_planning/M-0013-gate-report.md`.

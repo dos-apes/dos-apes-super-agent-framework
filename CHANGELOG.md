@@ -6,6 +6,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.9.0] — 2026-12-04
+
+The **review-contract release**. One mission ships: M-0013. The prompt
+template and the review schema that `codex-review.js` uses now come from the
+base revision, the same place 3.8.0 moved the reviewer settings to. M-0012 is
+closed out, and a retention rule in the repository's own CLAUDE.md is
+brought up to date.
+
+**Not in this release: the `agy` provider.** M-0013 also planned an
+Antigravity CLI adapter. It was not built. The installed CLI (agy 1.5.18)
+refuses the planned invocation: `--input-format stream-json` together with
+`--output-format json` exits 2 with "--input-format stream-json requires
+--output-format stream-json". The mission ruled out passing the prompt as an
+argument instead, so the adapter was skipped. The providers are still `codex`
+and `copilot`.
+
+**Behaviour changes consumers will notice.** Both are in `codex-review.js`; a
+project with L8 disabled sees neither, and so does a project that keeps the
+two files out of git.
+
+- **The prompt template and the schema come from the base revision.** When
+  `.dos-apes/codex-review-prompt.md` or `.dos-apes/codex-review-schema.json`
+  is tracked in git, it is read from the merge-base, not from the branch
+  under review. A branch that edits either file is still reviewed with its
+  base's copy; the edit takes effect for branches cut after it merges. Pass
+  `--contract working-tree` to review with the working-tree copies.
+- **A schema tracked at the base that is not valid JSON stops the run**
+  (exit 1), even when the working-tree copy is fine.
+
+**Measured on this release.** Full `npm test`: 582 passed / 0 failed, local
+run on Windows. No CI workflow runs the suite yet (M-0010).
+
+### Changed — M-0013 C2: review contract from the base revision
+
+- **The prompt template and the review schema are read from the merge-base
+  when tracked there, else from the working tree.** 3.8.0 took the reviewer
+  settings from the base so a branch could not choose its reviewer, but still
+  read these two files from the working tree, so a branch could rewrite what
+  its reviewer was asked and what the validator accepted. Each file is
+  resolved on its own: a base that tracks only one of them pins that one.
+- **New flag `--contract base|working-tree`** on `codex-review.js`.
+  `working-tree` forces the working tree for both files; `base` is the
+  default. Any other value, or no value, is refused (exit 1). The flag does
+  not affect where the reviewer settings come from. `codex-review-loop.js`
+  does not forward it.
+- **Every review record carries `contract_source`**: `base`, `working-tree`
+  or `mixed`. It is also on the stdout envelope and in the L8 entry of the
+  mission verification log.
+- **Codex receives a base-revision schema as a temporary copy.** Codex takes
+  the schema by path (`--output-schema`). A schema read from the base is
+  written to a private temporary directory for the call and removed
+  afterwards; a working-tree schema is passed in place, as before.
+- **`--contract working-tree` is recorded, not gated.** A review run with it
+  still counts toward `codex.required`. `contract_source` is the trace; see
+  "Known limits" in `codex-review-config.README.md`.
+
+### Changed — M-0013 C3: branch retention rule
+
+- CLAUDE.md said merged mission branches stay on origin "until 3.6.0 ships".
+  3.6.0 shipped. The rule now reads: merged mission branches stay on origin;
+  pruning is a maintainer decision.
+
+### Changed — M-0013 C4: M-0012 closeout
+
+- M-0012 moved `review → done` with the reviewer confirmation in its
+  workpad.
+
+### Not done — M-0013 C1: `agy` provider
+
+- Skipped for the reason given above. `agy --help` (1.5.18) documents the
+  restriction; a run with the planned arguments confirmed it. A second run
+  showed that stdin `stream-json` does work with `--json-schema` when the
+  output format is also `stream-json`, with the review in the last line's
+  `result.structured_output`. An adapter on those arguments is a possible
+  follow-up; it is a different invocation from the one M-0013 specified.
+
+### Tests — M-0013
+
+- `codex-review-contract.test.js` (new, 18 tests): source selection per
+  file, the validator following the selected schema, `--contract`, the
+  temporary schema copy, `contract_source` on the record.
+- `claude-md-rules.test.js` (new, 4 tests) and `mission-closeout.test.js`
+  (new, 4 tests) for C3 and C4.
+- The test harness can commit a prompt template and schema at the base, and
+  the fake reviewer logs the schema file it was handed.
+
 ## [3.8.0] — 2026-12-04
 
 The **L8 runner hardening and reviewer-provider release**. One mission ships:
