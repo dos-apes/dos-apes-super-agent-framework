@@ -2,7 +2,7 @@
 id: M-0012
 schema_version: 2
 title: L8 runner hardening, provider seam, Copilot CLI adapter
-state: review
+state: done
 created: 2026-12-05
 updated: 2026-12-05
 workspace:
@@ -118,3 +118,13 @@ prompt/schema source, dependency enforcement.
 - F2: the cwd-equivalence "Loop forwarding" test stages every module `codex-review.js` requires and asserts the guard's own outcome; shown red with the guard disabled.
 - F3: "Known limits" section in `codex-review-config.README.md`; CHANGELOG fix-pass block.
 - `npm test`: 549 passed / 0 failed. Evidence: addendum in `_planning/M-0012-gate-report.md`.
+
+### 2026-12-05 02:02
+2026-12-04 Reviewer confirmation (CPO review, Claude Desktop; approved
+by Allen). Gate report read in full. Read in the worktree: the
+shell-argument refusal, settings validation, base-revision resolver
+and validateReview. Test files not read by the reviewer. Real smoke:
+copilot / mai-code-2 / medium, verdict accept, one medium finding,
+fixed in the fix pass. CodeQL alert on quoteForCmd fixed before
+merge. npm test 556 passed / 0 failed, local, Windows only. The Codex
+path was exercised with a fake binary only. Merged as 5d76c4a, PR #30.
