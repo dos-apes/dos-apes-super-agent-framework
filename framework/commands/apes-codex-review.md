@@ -7,19 +7,29 @@ allowed-tools: Read, Edit, Grep, Glob, Bash(node scripts/codex-check.js:*), Bash
 
 **Run an external-model review of the current branch. Optionally enter a review-fix-review loop that addresses high/critical findings automatically.**
 
-This is **L8** of the verification pyramid — opt-in, off by default. The reviewer is the Codex CLI; the consumer protocol is documented in `.claude/skills/cross-model-review.md`. **Load that skill before acting on any findings produced by this command.**
+This is **L8** of the verification pyramid — opt-in, off by default. The reviewer is the Codex CLI by default, or the GitHub Copilot CLI when the config says `"provider": "copilot"`; the consumer protocol is documented in `.claude/skills/cross-model-review.md`. **Load that skill before acting on any findings produced by this command.**
 
 ## Prerequisites
 
 Before this command can do anything but report a skip:
 
-1. **Codex CLI installed** and on PATH. Verify with `codex --version`.
-2. **Authenticated.** Run `codex login` once per machine.
+1. **Reviewer CLI installed** and on PATH — the Codex CLI (`codex --version`) for provider `codex`, the GitHub Copilot CLI (`copilot --version`) for provider `copilot`.
+2. **Authenticated.** Run `codex login` once per machine (Codex), or sign in to the Copilot CLI (Copilot).
 3. **L8 enabled.** `.dos-apes/codex-review-config.json` must have `"enabled": true`. Use `/apes-codex-review --enable` to flip it.
-4. **Capability verified.** `node scripts/codex-check.js` must report `{"ok": true}`. The configured model has to honor `--output-schema`. Cached for 24 hours per model.
+4. **Readiness verified.** For `codex`, `node scripts/codex-check.js` must report `{"ok": true}`: the configured model has to honor `--output-schema`. For `copilot`, the binary has to answer `--version`. Cached for 24 hours per provider and model.
 5. **Inside a git repo** with a `main` (or other configured `diff_base`) branch ahead of which this branch has commits.
 
 If any prerequisite is missing, the underlying scripts fail open with a `skipped` result — they will not crash the session.
+
+## Reviewer provider
+
+The config key `provider` selects the reviewer CLI: `"codex"` (the default when the key is absent) or `"copilot"`. It is explicit — never inferred from the model name — and any other value refuses the run. `model` must be an ID the chosen provider serves. See `.dos-apes/codex-review-config.README.md` for the field reference.
+
+Three rules follow from how the runner treats these settings. Tell the user when one of them explains what they are seeing:
+
+- **Settings come from the base revision.** `provider`, `model`, `reasoning_effort`, `sandbox`, `timeout_seconds` and `skip_paths` are read from the config as committed at the merge-base with the diff base, not from the branch under review. Editing them on the branch does not change that branch's reviewer. When the config is not tracked in git, the working-tree copy is used. The review record says which in `settings_source`.
+- **The sandbox is read-only, always.** A config naming any other sandbox is refused, not ignored.
+- **Verdicts from different providers or models are not comparable within one mission.** Do not change `provider` or `model` partway through a mission, and do not treat an `accept` from one reviewer as resolving another reviewer's findings. Every review record carries `provider`, `model` and `effort_used`; if a mission's records disagree, say so.
 
 ## Subcommands
 
@@ -108,6 +118,7 @@ node scripts/codex-review.js --base main --mission M-0042
 After it returns:
 
 - If stdout is `{"skipped": true, "reason": "..."}` → tell the user the reason and stop. No further action.
+- If the script exits 1 with `{"error": true, "kind": "..."}` on stdout → the reviewer failed; no review was recorded. Report the `kind` (`launch_failed`, `timeout`, `terminated`, `input_too_large`, `nonzero_exit`, `invalid_output`) and the message, which states how long the reviewer ran. With `{"error": true, "refused": "<field>"}` a config value was refused — name the field. Do not retry with a different provider or model to get past a failure.
 - Otherwise → load `.claude/skills/cross-model-review.md` and surface the findings to the user using the format documented there. **Do not auto-fix in single-shot mode.**
 
 ### Example output (single-shot, clean)

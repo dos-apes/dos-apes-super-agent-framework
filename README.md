@@ -351,6 +351,7 @@ L8 is opt-in cross-model review. A second model (Codex CLI, default `gpt-6.1-sol
 - **Fails open.** Codex offline, unauthenticated, or rate-limited never fails the pyramid. The check returns a `skipped` JSON envelope and the surrounding command continues.
 - **Severity-gated loop.** The `--loop` form addresses only `high`/`critical` findings (configurable). `low`/`medium` findings are reported but never auto-fixed — left for human review by design.
 - **ChatGPT account auth.** No API key. `codex login` once per machine.
+- **Choice of reviewer CLI (3.8.0).** `"provider": "codex"` (default) or `"provider": "copilot"` (GitHub Copilot CLI) in the config — explicit, never inferred from the model name. Reviewer settings are read from the base revision, so a branch cannot pick its own reviewer, and every review record names the provider, model and effort that produced it. Verdicts from different providers or models are not comparable within one mission.
 
 The prompt template, schema, and config all live in `.dos-apes/` so users can customize per project. The consumer protocol — how to read findings, prioritize fixes, and decide when to stop the loop — lives in `cross-model-review.md`.
 
@@ -441,6 +442,7 @@ project-root/
 │   ├── evidence-packet.js       # Generate the proof-of-work bundle
 │   ├── codex-check.js           # L8 prerequisite check (CLI + auth + structured-output capability)
 │   ├── codex-review.js          # L8 single-shot review primitive
+│   ├── codex-providers.js       # L8 reviewer-CLI adapters (codex, copilot)
 │   └── codex-review-loop.js     # L8 review-fix-review loop driver
 ├── .planning/                   # Project state
 │   ├── PROJECT.md               # Vision, users, success criteria
@@ -454,11 +456,11 @@ project-root/
 │       ├── done/
 │       └── canceled/
 ├── .dos-apes/                   # L8 config + capability cache + review history (created on init)
-│   ├── codex-review-config.json      # enabled flag, model, severity gate, skip globs
+│   ├── codex-review-config.json      # enabled flag, provider, model, severity gate, skip globs
 │   ├── codex-review-config.README.md # field-by-field documentation
 │   ├── codex-review-prompt.md        # reviewer prompt template (placeholders for diff/mission)
 │   ├── codex-review-schema.json      # JSON schema Codex must conform to
-│   ├── codex-capabilities.json       # 24h-TTL cache: which model honors --output-schema
+│   ├── codex-capabilities.json       # 24h-TTL readiness cache, keyed by provider + model
 │   └── codex-reviews/                # per-iteration packets + result.json (audit trail)
 ├── docs/templates/              # PRD, ADR, ExecPlan, mission, architecture rules
 └── .github/workflows/           # CI workflow templates (optional)

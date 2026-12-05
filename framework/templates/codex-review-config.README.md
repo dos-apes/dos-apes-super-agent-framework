@@ -1,12 +1,37 @@
 # Codex Review Config (`.dos-apes/codex-review-config.json`)
 
-L8 (Codex external review) is opt-in. This file controls how the
-`/apes-codex-review` command invokes the Codex CLI. The defaults are
+L8 (external-model review) is opt-in. This file controls how the
+`/apes-codex-review` command invokes the reviewer CLI — the Codex CLI by
+default, or the GitHub Copilot CLI when `provider` says so. The defaults are
 conservative — disabled, structured-output-friendly model, capped iterations,
 high-severity-only loop gating.
 
 Flip `enabled` to `true` (or run `/apes-codex-review --enable`) once
-`node scripts/codex-check.js` reports `{ "ok": true }`.
+`node scripts/codex-check.js` reports `{ "ok": true }` (provider `codex`), or
+once `copilot --version` answers and you are signed in (provider `copilot`).
+
+## Where the reviewer settings are read from
+
+`provider`, `model`, `reasoning_effort`, `sandbox`, `timeout_seconds` and
+`skip_paths` decide who reviews a branch and how. They are **not** read from
+the branch under review: `codex-review.js` reads this file as it is committed
+at the merge-base of the diff base and the reviewed branch
+(`git show <merge-base>:.dos-apes/codex-review-config.json`). A branch that
+edits its own reviewer config is still reviewed with the settings its base
+had; the edit takes effect for branches cut after it merges.
+
+When this file is not tracked at the base — the common case for a project
+that keeps `.dos-apes/codex-review-config.json` out of git — the working-tree
+copy is used. Every review record says which happened in `settings_source`:
+`"base"` or `"working-tree"`. A tracked copy at the base that is not a JSON
+object stops the run (exit 1) rather than falling back to the branch's copy.
+
+`enabled`, `diff_base`, `max_iterations` and `loop_on_severity` are always
+read from the working tree.
+
+Four of these values become command-line arguments, so `provider`, `model`,
+`reasoning_effort` and `sandbox` must each match `^[A-Za-z0-9._:-]+$`. Any
+other value refuses the run (exit 1) and names the field.
 
 ## Fields
 
@@ -15,8 +40,36 @@ Master switch. When `false`, every entry point into L8 is a no-op. Toggle
 through `/apes-codex-review --enable` so the command can re-run the
 prerequisite check before flipping the flag.
 
+### `provider` *(`"codex" | "copilot"`, default `"codex"`)*
+Which reviewer CLI runs the review. `"codex"` is the OpenAI Codex CLI;
+`"copilot"` is the GitHub Copilot CLI. The key is explicit: it is never
+inferred from `model`, and it is matched exactly (`"Codex"` is not
+`"codex"`). Any other value refuses the run (exit 1). A config with no
+`provider` key means `"codex"`, so existing projects are unaffected.
+
+Set `model` to an ID the chosen provider serves — the default
+`"gpt-6.1-sol"` is a Codex model. With `"copilot"`:
+
+- The CLI is run as `copilot --model <model> --reasoning-effort <effort> -s
+  --no-custom-instructions --disable-builtin-mcps --no-auto-update
+  --no-ask-user --available-tools=`, with the prompt on stdin. No tools are
+  available to it, so it cannot touch the checkout.
+- Copilot has no `--output-schema`. The review schema is appended to the
+  prompt in a fenced `json` block, and the reply is parsed leniently (whole
+  output, then the first fenced block, then the first `{` to the last `}`).
+- The readiness check is `copilot --version`. It does not prove you are
+  signed in or that the model exists; those surface as a failed review.
+
+**Verdicts from different providers or models are not comparable within one
+mission.** An `accept` from one reviewer and a `revise` from another is not a
+regression or a fix — it is two different reviewers. Pick one provider and
+model for a mission and keep it until the mission is done; every review
+record carries `provider`, `model` and `effort_used` so a mixed history is
+visible.
+
 ### `model` *(string, default `"gpt-6.1-sol"`)*
-The Codex model the reviewer invokes. **Do not configure `gpt-5-codex`** —
+The model the reviewer invokes. The rest of this section is about the
+`codex` provider. **Do not configure `gpt-5-codex`** —
 that slug has a known issue where `--output-schema` is silently dropped, which
 breaks the structured findings parser the loop depends on. The prerequisite
 check (`scripts/codex-check.js`) verifies structured-output capability against
@@ -30,14 +83,23 @@ affects new installations only: the installer never overwrites an existing
 keeps it until you edit the file.
 
 ### `reasoning_effort` *(`"low" | "medium" | "high"`, default `"high"`)*
-Codex CLI reasoning depth. Defaults to `high` for code review even though the
+Reviewer reasoning depth. Defaults to `high` for code review even though the
 Codex CLI default is `medium` — review quality justifies the additional token
 cost. Drop to `medium` if you need faster iteration or lower spend.
 
+Every review record states the effort that actually ran in `effort_used`. If
+the installed Codex CLI genuinely rejects the effort setting, the review is
+retried once without it and recorded as `effort_used: "cli-default"` — unless
+the mission declares `codex.required: true`, in which case the run fails
+(exit 1) instead of reviewing at a weaker effort than configured. The Copilot
+provider is never retried.
+
 ### `sandbox` *(string, default `"read-only"`)*
-Codex sandbox policy for review runs. **Always `read-only`** — the reviewer
-must never modify files. The framework's review-fix loop hands findings back
-to Claude Code, which performs the edits under the existing hook stack.
+Sandbox policy for review runs. **Always `read-only`** — the reviewer must
+never modify files. This is enforced, not advisory: a config naming any other
+value refuses the run (exit 1). The framework's review-fix loop hands
+findings back to Claude Code, which performs the edits under the existing
+hook stack.
 
 ### `max_iterations` *(integer, default `3`)*
 Cap on the review → fix → review loop. Even if `loop_on_severity` keeps
@@ -54,8 +116,8 @@ Git ref the reviewer diffs against. Override per-branch when working off a
 release branch (e.g. `"release/2026-q2"`).
 
 ### `timeout_seconds` *(integer, default `300`)*
-Per-Codex-invocation timeout in seconds. Each iteration of the loop spawns a
-new Codex process bounded by this value. The prerequisite check uses its own
+Per-invocation timeout in seconds. Each iteration of the loop spawns a new
+reviewer process bounded by this value. The prerequisite check uses its own
 shorter internal timeouts.
 
 ### `skip_paths` *(array of glob strings)*
@@ -63,13 +125,55 @@ Glob patterns excluded from review. Defaults exclude common build outputs and
 worktree scratch space. Add language-specific generated directories (e.g.
 `"target/**"`, `".next/**"`, `"__pycache__/**"`) as needed.
 
+## Review records
+
+Each completed review is written to `.dos-apes/codex-reviews/` (or `--out`)
+and printed to stdout. Beside the reviewer's own fields (`verdict`,
+`confidence`, `summary`, `findings`) every record carries:
+
+| Field             | Meaning                                                            |
+|-------------------|--------------------------------------------------------------------|
+| `provider`        | The reviewer CLI that ran (`codex` or `copilot`)                   |
+| `model`           | The model it was asked for                                         |
+| `effort_used`     | The reasoning effort that actually ran, or `cli-default`           |
+| `settings_source` | `base` or `working-tree` — where the settings above came from      |
+| `base_sha`        | The merge-base commit the diff and the settings were taken against |
+| `prompt_chars`    | Length of the prompt sent to the reviewer                          |
+
+The reviewer's output is validated the same way for every provider: the
+schema's required top-level keys, a `verdict` of `accept`, `revise` or
+`reject`, `findings` as an array, and the schema's required keys on every
+finding. Output that fails is not retried and no record is written.
+
+## Failures
+
+A review that cannot complete exits 1 and prints one JSON line,
+`{ "error": true, "kind": "...", "message": "..." }`. The message states how
+long the reviewer actually ran.
+
+| `kind`            | Meaning                                                               |
+|-------------------|-----------------------------------------------------------------------|
+| `launch_failed`   | The reviewer binary is not on PATH or could not be started            |
+| `timeout`         | The reviewer ran past `timeout_seconds`                               |
+| `terminated`      | Killed without timing out — usually more than 64 MiB of output        |
+| `input_too_large` | The OS or the reviewer rejected the prompt as too long                |
+| `nonzero_exit`    | The reviewer ran and exited non-zero                                  |
+| `invalid_output`  | The reviewer exited 0 but its output is not a valid review            |
+
+A refused setting prints `{ "error": true, "refused": "<field>", ... }`
+instead. On Windows, a reviewer installed as a `.cmd` shim runs under
+`cmd.exe`; the run is refused if any argument (the schema path and the temp
+directory are arguments) contains one of `& | < > ^ % ! ( )`.
+
 ## Capability cache
 
-`scripts/codex-check.js` writes `.dos-apes/codex-capabilities.json` with the
-verified model, structured-output support, and timestamp. Subsequent runs
-within 24 hours skip the capability round-trip for the same model. Delete the
-cache file to force a re-verify, or change `model` (which invalidates the
-cache automatically).
+`.dos-apes/codex-capabilities.json` holds one entry: the provider, the model,
+and when it was verified. Subsequent runs within 24 hours skip the readiness
+check for the same provider **and** model. For `codex` the entry is written
+by `scripts/codex-check.js` after a structured-output round-trip; for
+`copilot` it is written after `copilot --version` answers. Delete the cache
+file to force a re-verify, or change `provider` or `model` (which invalidates
+the cache automatically).
 
 ## Exit codes (`scripts/codex-check.js`)
 
@@ -80,3 +184,4 @@ cache automatically).
 | 2    | Codex not authenticated (`codex exec` rejected the request) |
 | 3    | Configured model does not honor `--output-schema`           |
 | 4    | Network/timeout failure during verification                 |
+| 5    | Model is not a plain token (`^[A-Za-z0-9._:-]+$`); nothing run |

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// codex-review.js — single-shot Codex code review pass.
+// codex-review.js — single-shot L8 review pass by an external reviewer CLI.
 //
 // Usage:
 //   node scripts/codex-review.js --base <ref> [--mission <id>] [--out <path>]
@@ -9,34 +9,58 @@
 //   1. Load .dos-apes/codex-review-config.json via codex-config.js. L8 is
 //      opt-in: skip unless the config is a parsed object with enabled:true
 //      (absent/unparseable/invalid config all skip — absence is not consent).
-//   2. Verify Codex readiness (cache-first, falls back to scripts/codex-check.js).
-//      Failures here skip rather than fail (fail-open).
-//   3. Compute diff vs --base (overrides config.diff_base, default 'main').
-//      Empty diff without --mission → skip "no changes" (exit 0). With
-//      --mission: an unresolvable mission exits 2, and an empty diff exits 2
-//      unless the mission is done or canceled, which skip "no changes".
-//   4. Load mission frontmatter/body when --mission is given; a mission that
-//      cannot be resolved exits 2 (see step 3). Without --mission, no
-//      mission is loaded and the review runs standalone.
-//   5. Substitute placeholders into the prompt template, invoke Codex with
-//      --output-schema and --output-last-message.
-//   6. Parse the JSON, validate top-level keys, filter findings against
-//      config.skip_paths.
-//   7. Write the review to --out (or .dos-apes/codex-reviews/<stamp>.json),
-//      append an L8 entry to the mission verification log if applicable,
-//      print the review JSON to stdout.
+//   2. Load mission frontmatter/body when --mission is given. Without
+//      --mission, no mission is loaded and the review runs standalone.
+//   3. Resolve the reviewer settings (provider, model, reasoning_effort,
+//      sandbox, timeout_seconds, skip_paths) from the BASE revision: the
+//      config as committed at the merge-base of base and the reviewed branch,
+//      so a branch cannot choose its own reviewer. When the config is not
+//      tracked at the base, the working tree is used and the record says so
+//      (settings_source). The settings are validated before any use: an
+//      unsafe value, an unknown provider, or a sandbox other than read-only
+//      refuses the run.
+//   4. Verify readiness of that provider + model (cache-first; see the
+//      adapter's checkReady in codex-providers.js). Not ready → skip
+//      (fail-open).
+//   5. A --mission that cannot be resolved exits 2. Compute diff vs --base
+//      (overrides config.diff_base, default 'main'). Empty diff without
+//      --mission → skip "no changes" (exit 0). With --mission, an empty diff
+//      exits 2 unless the mission is done or canceled, which skip
+//      "no changes".
+//   6. Build the prompt, let the provider adapter prepare it, and invoke the
+//      reviewer with the prompt on stdin.
+//   7. Classify any failure (see FAILURE KINDS), let the adapter read the
+//      review, run the shared validator, filter findings against skip_paths.
+//   8. Write the review record to --out (or
+//      .dos-apes/codex-reviews/<stamp>.json), append an L8 entry to the
+//      mission verification log if applicable, print the record to stdout.
+//      The record carries provider, model, effort_used, settings_source,
+//      base_sha and prompt_chars beside the reviewer's own fields.
 //
 // Exit codes:
 //   0  review completed (any verdict) OR skipped (skipped:true in stdout)
-//   1  script error (config, invocation, schema parse failure)
+//   1  script error, refused settings, or reviewer failure. For the last two
+//      stdout carries one JSON line: { error:true, kind, message } for a
+//      reviewer failure, { error:true, refused:<field>, message } for a
+//      refusal.
 //   2  --mission given and either the mission cannot be resolved, or the
 //      diff is empty while the mission is not done/canceled
 //
-// Cross-platform note: the prompt is passed positionally when it fits the
-// resolved binary's argv ceiling. When it doesn't (typically on Windows where
-// `codex` is a `.cmd` shim wrapped by cmd.exe), we pass `-` and pipe the
-// prompt via spawnSync's `input` option. That uses Node's OS-level stdin
-// write — not shell piping — so it's uniform across PowerShell/cmd/bash.
+// FAILURE KINDS (the `kind` of a reviewer failure):
+//   launch_failed    the binary is not on PATH or could not be started
+//   timeout          spawnSync reported ETIMEDOUT — and only then
+//   terminated       killed by a signal without a timeout; most likely the
+//                    output exceeded maxBuffer (64 MiB)
+//   input_too_large  the OS or the reviewer rejected the input as too long
+//   nonzero_exit     the reviewer ran and exited non-zero
+//   invalid_output   the reviewer exited 0 but produced no valid review
+//
+// Cross-platform note: the prompt always goes on the reviewer's stdin, via
+// spawnSync's `input` option. That is Node's OS-level stdin write — not shell
+// piping — so it is uniform across PowerShell/cmd/bash, has no argv size
+// ceiling, and keeps diff text out of cmd.exe when the binary is a `.cmd`
+// shim. Arguments that would meet cmd.exe are refused if they carry a shell
+// metacharacter.
 
 "use strict";
 
@@ -51,6 +75,14 @@ const parser = require("../lib/mission-parser.js");
 // existing consumers of codex-review.js (M-0011 AC-5).
 const { VERDICT_TO_LAST_VERDICT } = require("../lib/mission-schema.js");
 const { loadCodexConfig } = require("./codex-config.js");
+const {
+  PROVIDER_NAMES,
+  DEFAULT_PROVIDER,
+  getProvider,
+  resolveBinary,
+  spawnBinary,
+  findShellUnsafeArg,
+} = require("./codex-providers.js");
 
 // ─── Paths ──────────────────────────────────────────────────────────────────
 
@@ -79,14 +111,31 @@ const REVIEWS_DIR = path.join(DOS_APES_DIR, "codex-reviews");
 const CHECK_SCRIPT = path.join(PROJECT_ROOT, "scripts", "codex-check.js");
 const LOG_VERIFICATION = path.join(PROJECT_ROOT, "scripts", "log-verification.js");
 
-const IS_WINDOWS = process.platform === "win32";
 // Mission states in which an empty diff under --mission is expected.
 const TERMINAL_MISSION_STATES = Object.freeze(["done", "canceled"]);
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CONFIG_REL_PATH = ".dos-apes/codex-review-config.json";
+const REVIEWER_MAX_BUFFER = 64 * 1024 * 1024;
+
+// Settings that flow into the reviewer's command line. Each must be a plain
+// token: they become argv entries, and on Windows a `.cmd` shim puts argv
+// through cmd.exe (M-0012 H2).
+const SAFE_SETTING_RE = /^[A-Za-z0-9._:-]+$/;
+const VALIDATED_SETTINGS = Object.freeze(["provider", "model", "reasoning_effort", "sandbox"]);
+// The settings that decide who reviews and how. Resolved from the base
+// revision as one block (M-0012 H6); `enabled`, `diff_base` and the loop keys
+// stay working-tree decisions.
+const REVIEWER_SETTING_KEYS = Object.freeze([
+  "provider", "model", "reasoning_effort", "sandbox", "timeout_seconds", "skip_paths",
+]);
+const REQUIRED_SANDBOX = "read-only";
+const REVIEW_VERDICTS = Object.freeze(["accept", "revise", "reject"]);
+// Used when the schema file declares no `required` list of its own.
+const DEFAULT_REQUIRED_KEYS = Object.freeze(["verdict", "confidence", "summary", "findings"]);
 
 // No `enabled` key here by design (M-0005): enablement comes only from a
 // strict enabled === true on the parsed config — see codex-config.js.
 const DEFAULT_CONFIG = {
+  provider: DEFAULT_PROVIDER,
   model: "gpt-6.1-sol",
   reasoning_effort: "high",
   sandbox: "read-only",
@@ -119,8 +168,8 @@ function printHelp() {
   process.stdout.write(
     "Usage: node scripts/codex-review.js --base <ref> [--mission <id>] [--out <path>]\n" +
     "\n" +
-    "Single-shot Codex review pass. Reads config from .dos-apes/.\n" +
-    "Skips silently when disabled, Codex unavailable, or diff is empty.\n"
+    "Single-shot L8 review pass. Reads config from .dos-apes/.\n" +
+    "Skips silently when disabled, the reviewer is unavailable, or the diff is empty.\n"
   );
 }
 
@@ -135,124 +184,16 @@ function warn(msg) {
   process.stderr.write(`codex-review: ${msg}\n`);
 }
 
-// ─── Codex readiness ────────────────────────────────────────────────────────
-
-function readCapabilityCache(model) {
-  try {
-    if (!fs.existsSync(CAPABILITIES_PATH)) return null;
-    const data = JSON.parse(fs.readFileSync(CAPABILITIES_PATH, "utf8"));
-    if (!data || data.model !== model) return null;
-    if (data.supports_output_schema !== true) return null;
-    const verified = Date.parse(data.verified_at);
-    if (!Number.isFinite(verified)) return null;
-    if (Date.now() - verified > CACHE_TTL_MS) return null;
-    return data;
-  } catch (_) {
-    return null;
-  }
+// A setting or argument the runner will not act on. Exit 1, field named.
+function refuse(field, message) {
+  warn(`refused (${field}): ${message}`);
+  return emit({ error: true, refused: field, message }, 1);
 }
 
-function checkCodexReady(config) {
-  const model = config.model || DEFAULT_CONFIG.model;
-
-  // Fast path — capability already verified within TTL.
-  if (readCapabilityCache(model)) return { ok: true };
-
-  // Slow path — delegate to codex-check.js.
-  if (!fs.existsSync(CHECK_SCRIPT)) {
-    return { ok: false, message: "scripts/codex-check.js not found — reinstall framework" };
-  }
-
-  const result = spawnSync(process.execPath, [CHECK_SCRIPT], {
-    encoding: "utf8",
-    timeout: 120_000,
-  });
-
-  if (result.error) {
-    return { ok: false, message: `codex-check failed: ${result.error.message}` };
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse((result.stdout || "").trim());
-  } catch (_) {
-    return { ok: false, message: "codex-check returned non-JSON output" };
-  }
-
-  if (!parsed || parsed.ok !== true) {
-    return { ok: false, message: parsed && parsed.message ? parsed.message : "codex-check reported not-ready" };
-  }
-  return { ok: true };
-}
-
-// ─── Codex binary resolution ────────────────────────────────────────────────
-
-// Resolve a concrete Codex executable so we can avoid cmd.exe (8K argv limit)
-// when a real .exe is on PATH. Falls back to letting spawnSync resolve the
-// name through PATHEXT via shell:true.
-function resolveCodexBinary() {
-  const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
-
-  if (!IS_WINDOWS) {
-    for (const dir of dirs) {
-      const candidate = path.join(dir, "codex");
-      if (fs.existsSync(candidate)) return { command: candidate, useShell: false };
-    }
-    return { command: "codex", useShell: false };
-  }
-
-  // Windows — prefer .exe over .cmd to maximize argv room.
-  const pathext = (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";");
-  const ranked = [...pathext].sort((a, b) => {
-    const score = (x) => (x.toUpperCase() === ".EXE" ? 0 : x.toUpperCase() === ".COM" ? 1 : 2);
-    return score(a) - score(b);
-  });
-
-  for (const dir of dirs) {
-    for (const ext of ranked) {
-      const candidate = path.join(dir, "codex" + ext.toLowerCase());
-      if (fs.existsSync(candidate)) {
-        const isShim = /\.(cmd|bat)$/i.test(candidate);
-        return { command: candidate, useShell: isShim };
-      }
-    }
-  }
-  return { command: "codex", useShell: true };
-}
-
-function quoteForCmd(arg) {
-  if (!IS_WINDOWS) return arg;
-  if (!/[\s"]/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '\\"')}"`;
-}
-
-function spawnCodex(args, opts) {
-  const { command, useShell } = resolveCodexBinary();
-
-  // When we route through cmd.exe (a .cmd shim), the Windows command-line
-  // length is capped near 8 KB — a 500-line diff easily exceeds that. Codex
-  // accepts `-` as the prompt to read from stdin. spawnSync's `input` option
-  // writes to the child's stdin via OS APIs with no shell involvement, so the
-  // PowerShell-vs-bash stdin-handling differences (which apply to shell-level
-  // piping) don't apply here. Stay positional when the prompt fits.
-  const promptArg = args[args.length - 1];
-  const argvBytes = args.reduce(
-    (sum, a) => sum + Buffer.byteLength(String(a), "utf8") + 1,
-    0
-  );
-  const ceiling = useShell ? 7000 : 30000;
-  const useStdin = argvBytes > ceiling && typeof promptArg === "string";
-
-  const argsToUse = useStdin ? [...args.slice(0, -1), "-"] : args;
-  const finalArgs = useShell ? argsToUse.map(quoteForCmd) : argsToUse;
-
-  return spawnSync(command, finalArgs, {
-    encoding: "utf8",
-    shell: useShell,
-    windowsHide: true,
-    input: useStdin ? promptArg : undefined,
-    ...opts,
-  });
+// A classified reviewer failure. Exit 1, machine-readable kind on stdout.
+function failReview(kind, message) {
+  warn(`[${kind}] ${message}`);
+  return emit({ error: true, kind, message }, 1);
 }
 
 // ─── Diff ───────────────────────────────────────────────────────────────────
@@ -454,91 +395,344 @@ function filterFindings(findings, skipPaths) {
   });
 }
 
-// ─── Codex invocation ───────────────────────────────────────────────────────
+// ─── Reviewer settings (M-0012 H2, H6, A1) ──────────────────────────────────
 
-function isReasoningEffortRejection(result) {
-  const blob = ((result.stderr || "") + " " + (result.stdout || "")).toLowerCase();
-  return /model_reasoning_effort/.test(blob) ||
-    /unknown\s+(config|option|key|flag|argument)/.test(blob) ||
-    /invalid\s+(config|key|option|argument)/.test(blob) ||
-    /unrecognized/.test(blob);
+function gitOut(args) {
+  return execFileSync("git", args, {
+    encoding: "utf8",
+    cwd: PROJECT_ROOT,
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 16 * 1024 * 1024,
+  });
 }
 
-function invokeCodex({ config, prompt }) {
-  const tmpFile = path.join(os.tmpdir(), `codex-review-${process.pid}.json`);
-  const timeoutMs = (Number(config.timeout_seconds) || 300) * 1000;
+// The reviewer config as committed at `sha`, or null when it is not tracked
+// there. Throws when it is tracked but is not a JSON object: the trusted copy
+// being broken is a reason to stop, not to fall back to the branch's copy.
+function readConfigAtRevision(sha) {
+  const spec = `${sha}:${CONFIG_REL_PATH}`;
+  const exists = spawnSync("git", ["cat-file", "-e", spec], {
+    cwd: PROJECT_ROOT, stdio: "ignore",
+  });
+  if (exists.status !== 0) return null;
 
-  const baseArgs = [
-    "exec",
-    "--sandbox", config.sandbox || DEFAULT_CONFIG.sandbox,
-    "--model", config.model || DEFAULT_CONFIG.model,
-    "--output-schema", SCHEMA_PATH,
-    "--output-last-message", tmpFile,
-    "--skip-git-repo-check",
-  ];
+  const text = gitOut(["show", spec]);
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${CONFIG_REL_PATH} at base ${sha.slice(0, 12)} is not parseable JSON: ${err.message}`);
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${CONFIG_REL_PATH} at base ${sha.slice(0, 12)} is not a JSON object`);
+  }
+  return parsed;
+}
 
-  const reasoningArgs = [
-    "-c", `model_reasoning_effort=${config.reasoning_effort || DEFAULT_CONFIG.reasoning_effort}`,
-  ];
+function pickReviewerSettings(source) {
+  const settings = {};
+  for (const key of REVIEWER_SETTING_KEYS) settings[key] = source[key];
+  return settings;
+}
+
+// Resolve who reviews and how. `workingConfig` is the already-loaded working
+// tree config (defaults merged). Returns { settings, settings_source,
+// base_sha }; throws on an unresolvable merge-base or a broken base config.
+function resolveReviewerSettings({ base, branch, workingConfig }) {
+  let baseSha;
+  try {
+    baseSha = gitOut(["merge-base", base, branch]).trim();
+  } catch (err) {
+    const e = new Error(`could not resolve the merge-base of ${base} and ${branch}: `
+      + ((err.stderr && String(err.stderr).trim()) || err.message));
+    e.code = "NO_MERGE_BASE";
+    throw e;
+  }
+
+  const atBase = readConfigAtRevision(baseSha);
+  return {
+    settings: pickReviewerSettings(atBase ? { ...DEFAULT_CONFIG, ...atBase } : workingConfig),
+    settings_source: atBase ? "base" : "working-tree",
+    base_sha: baseSha,
+  };
+}
+
+// Returns null when the settings are usable, else { field, message }.
+function validateReviewerSettings(settings, source) {
+  for (const field of VALIDATED_SETTINGS) {
+    const value = settings[field];
+    if (typeof value !== "string" || !SAFE_SETTING_RE.test(value)) {
+      return {
+        field,
+        message: `${field} must be a string matching ${SAFE_SETTING_RE} — got ${JSON.stringify(value)} `
+          + `(settings source: ${source})`,
+      };
+    }
+  }
+  // Explicit only: an exact, known key. Never inferred from the model name.
+  if (!getProvider(settings.provider)) {
+    return {
+      field: "provider",
+      message: `unknown provider ${JSON.stringify(settings.provider)} — known providers: `
+        + `${PROVIDER_NAMES.join(", ")} (settings source: ${source})`,
+    };
+  }
+  if (settings.sandbox !== REQUIRED_SANDBOX) {
+    return {
+      field: "sandbox",
+      message: `sandbox must be "${REQUIRED_SANDBOX}" — the reviewer never writes; got `
+        + `${JSON.stringify(settings.sandbox)} (settings source: ${source})`,
+    };
+  }
+  return null;
+}
+
+// ─── Failure classification (M-0012 H3) ─────────────────────────────────────
+
+const INPUT_TOO_LARGE_RE = new RegExp([
+  "context[_ ]length[_ ]exceeded",
+  "maximum context length",
+  "exceeds? the context window",
+  "(?:prompt|input) is too (?:long|large)",
+  "command line is too long",
+  "argument list too long",
+].join("|"), "i");
+
+function seconds(ms) {
+  return `${(Math.max(0, Number(ms) || 0) / 1000).toFixed(1)}s`;
+}
+
+// Classify a spawnSync result. Runs before anything else looks at the result
+// — before the effort-rejection retry, before the output is read. Returns
+// null for a clean exit, else { kind, message }. Every message states the
+// duration that was OBSERVED; the configured limit appears only as "limit".
+//
+// Order is load-bearing. spawnSync sets signal SIGTERM both when it kills the
+// child for a timeout (error.code ETIMEDOUT) and when the child's output
+// overruns maxBuffer (error.code ENOBUFS), so the signal alone can never mean
+// "timeout".
+function classifyReviewerFailure(result, { elapsedMs, timeoutMs, name = "codex" } = {}) {
+  const took = seconds(elapsedMs);
+  const err = result.error || null;
+
+  if (err && err.code === "ETIMEDOUT") {
+    return {
+      kind: "timeout",
+      message: `${name} timed out after ${took} (limit ${seconds(timeoutMs)})`,
+    };
+  }
+  if (result.signal || (err && err.code === "ENOBUFS")) {
+    return {
+      kind: "terminated",
+      message: `${name} was terminated by ${result.signal || "the runner"} after ${took} without `
+        + `timing out (limit ${seconds(timeoutMs)}) — most likely its output exceeded the runner's `
+        + `maxBuffer (${REVIEWER_MAX_BUFFER / (1024 * 1024)} MiB)`
+        + (err ? `; ${err.message}` : ""),
+    };
+  }
+  if (err) {
+    if (err.code === "E2BIG" || err.code === "ENAMETOOLONG") {
+      return {
+        kind: "input_too_large",
+        message: `${name} could not be started after ${took}: the command was too large for the OS (${err.message})`,
+      };
+    }
+    return {
+      kind: "launch_failed",
+      message: `${name} failed to launch after ${took}: ${err.message}`,
+    };
+  }
+  if (result.status !== 0) {
+    const blob = `${result.stderr || ""}\n${result.stdout || ""}`;
+    if (INPUT_TOO_LARGE_RE.test(blob)) {
+      return {
+        kind: "input_too_large",
+        message: `${name} exited ${result.status} after ${took} reporting that the input is too large`,
+      };
+    }
+    return {
+      kind: "nonzero_exit",
+      message: `${name} exited ${result.status} after ${took}`,
+    };
+  }
+  return null;
+}
+
+// ─── Effort-rejection predicate (M-0012 H4) ─────────────────────────────────
+
+const REJECTION_WORD_RE =
+  /\b(?:unknown|invalid|unrecogni[sz]ed|unsupported|unexpected|rejected|not\s+(?:supported|recogni[sz]ed|allowed|valid|a\s+valid))\b/i;
+
+// True only for a genuine rejection of the reasoning-effort setting: a
+// rejection word and the key (`model_reasoning_effort` for Codex) on the SAME
+// output line, on a result that carries neither error nor signal. Merely
+// mentioning the key — e.g. a failing reviewer echoing its own argv — is not
+// a rejection.
+function isReasoningEffortRejection(result, key = "model_reasoning_effort") {
+  if (!result || result.error || result.signal) return false;
+  const needle = String(key).toLowerCase();
+  const lines = `${result.stderr || ""}\n${result.stdout || ""}`.split(/\r?\n/);
+  return lines.some((line) => line.toLowerCase().includes(needle) && REJECTION_WORD_RE.test(line));
+}
+
+// ─── Shared review validator (M-0012 A4) ────────────────────────────────────
+
+// One validator, after the adapter's readReview, for every provider. Returns
+// null when `data` is a usable review, else a message. `schema` is the parsed
+// review schema; its `required` lists name the keys to demand.
+function validateReview(data, schema) {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    return "review is not a JSON object";
+  }
+  const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+  const topRequired = schema && Array.isArray(schema.required) ? schema.required : DEFAULT_REQUIRED_KEYS;
+  for (const key of topRequired) {
+    if (!has(data, key)) return `review is missing required key '${key}'`;
+  }
+  if (!REVIEW_VERDICTS.includes(data.verdict)) {
+    return `review verdict must be one of ${REVIEW_VERDICTS.join(" | ")} — got ${JSON.stringify(data.verdict)}`;
+  }
+  if (!Array.isArray(data.findings)) {
+    return "review findings is not an array";
+  }
+
+  const items = schema && schema.properties && schema.properties.findings && schema.properties.findings.items;
+  const findingRequired = items && Array.isArray(items.required) ? items.required : [];
+  for (let i = 0; i < data.findings.length; i++) {
+    const f = data.findings[i];
+    if (f === null || typeof f !== "object" || Array.isArray(f)) {
+      return `review findings[${i}] is not an object`;
+    }
+    for (const key of findingRequired) {
+      if (!has(f, key)) return `review findings[${i}] is missing required key '${key}'`;
+    }
+  }
+  return null;
+}
+
+// ─── Reviewer invocation ────────────────────────────────────────────────────
+
+// Append the reviewer's own output to a failure message and keep the full
+// text in a temp log.
+function withReviewerOutput(failure, result) {
+  const detail = (result.stderr || result.stdout || "").trim();
+  if (!detail) return failure;
+  const tail = detail.length > 1000 ? `…${detail.slice(-1000)}` : detail;
+  const errPath = path.join(os.tmpdir(), `codex-review-err-${process.pid}.log`);
+  try { fs.writeFileSync(errPath, detail); } catch {}
+  return { ...failure, message: `${failure.message} (full output: ${errPath}):\n${tail}` };
+}
+
+// Run one review through `adapter`. Returns { ok:true, data, effort_used }
+// or { ok:false, kind, message } / { ok:false, refused, message }.
+//
+//   adapter         provider adapter from codex-providers.js
+//   settings        resolved + validated reviewer settings
+//   prompt          the prepared prompt text (always sent on stdin)
+//   schema          parsed review schema, for the shared validator
+//   forbidDowngrade the mission declares codex.required — a rejected effort
+//                   fails the run instead of silently reviewing at the CLI's
+//                   default effort (M-0012 H5)
+function invokeReviewer({ adapter, settings, prompt, schema, forbidDowngrade }) {
+  const outFile = path.join(os.tmpdir(), `codex-review-${process.pid}.json`);
+  const timeoutMs = (Number(settings.timeout_seconds) || 300) * 1000;
+  const name = adapter.name;
+
+  const attempt = (effort) => {
+    const binary = resolveBinary(adapter.binaryNames);
+    if (!binary.found) {
+      return {
+        failure: {
+          kind: "launch_failed",
+          message: `${name} failed to launch after ${seconds(0)}: no ${adapter.binaryNames.join("/")} executable found on PATH`,
+        },
+      };
+    }
+    const args = adapter.buildArgs({
+      ...settings,
+      reasoning_effort: effort,
+      schemaPath: SCHEMA_PATH,
+      outFile,
+    });
+    const run = spawnBinary(binary, args, {
+      input: prompt, // the prompt goes on stdin, always (M-0012 H1)
+      timeout: timeoutMs,
+      maxBuffer: REVIEWER_MAX_BUFFER,
+    });
+    if (run.unsafeArg !== undefined) {
+      return {
+        refusal: {
+          ok: false,
+          refused: "argument",
+          message: `refusing to spawn ${name} through a shell: argument ${JSON.stringify(run.unsafeArg)} `
+            + `contains one of & | < > ^ % ! ( ). The ${name} on PATH is a .cmd/.bat shim, which runs `
+            + `under cmd.exe; move the project or the temp directory to a path without those characters, `
+            + `or install ${name} as a native executable`,
+        },
+      };
+    }
+    // Classify first — nothing below looks at an unclassified result.
+    return {
+      result: run.result,
+      failure: classifyReviewerFailure(run.result, { elapsedMs: run.elapsedMs, timeoutMs, name }),
+    };
+  };
 
   try {
-    let result = spawnCodex([...baseArgs, ...reasoningArgs, prompt], { timeout: timeoutMs });
+    let effortUsed = settings.reasoning_effort;
+    let run = attempt(effortUsed);
+    if (run.refusal) return run.refusal;
 
-    if (result.status !== 0 && isReasoningEffortRejection(result)) {
-      warn("model_reasoning_effort flag rejected by installed Codex CLI; retrying without it (default is medium)");
-      // Clean any stale tmpfile from the rejected attempt before retry.
-      try { fs.unlinkSync(tmpFile); } catch (_) {}
-      result = spawnCodex([...baseArgs, prompt], { timeout: timeoutMs });
-    }
-
-    if (result.error && (result.error.code === "ETIMEDOUT" || result.signal === "SIGTERM")) {
-      return { ok: false, message: `codex exec timed out after ${timeoutMs}ms` };
-    }
-    if (result.error) {
-      return { ok: false, message: `codex exec failed to launch: ${result.error.message}` };
-    }
-    if (result.status !== 0) {
-      const detail = (result.stderr || result.stdout || `exit ${result.status}`).trim();
-      const tail = detail.length > 1000 ? `…${detail.slice(-1000)}` : detail;
-      const errPath = path.join(os.tmpdir(), `codex-review-err-${process.pid}.log`);
-      try { fs.writeFileSync(errPath, detail); } catch {}
-      return { ok: false, message: `codex exec failed (full output: ${errPath}):\n${tail}` };
-    }
-
-    if (!fs.existsSync(tmpFile)) {
-      return { ok: false, message: "codex did not write --output-last-message file" };
-    }
-    const raw = fs.readFileSync(tmpFile, "utf8").trim();
-
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (err) {
-      return {
-        ok: false,
-        message: `output is not valid JSON: ${err.message}. First 200 chars: ${raw.slice(0, 200)}`,
-      };
-    }
-
-    const required = ["verdict", "confidence", "summary", "findings"];
-    for (const key of required) {
-      if (!Object.prototype.hasOwnProperty.call(parsed, key)) {
+    if (
+      adapter.effortRejectionKey &&
+      run.failure && run.failure.kind === "nonzero_exit" &&
+      isReasoningEffortRejection(run.result, adapter.effortRejectionKey)
+    ) {
+      if (forbidDowngrade) {
         return {
           ok: false,
-          message: `output missing required key '${key}'. First 200 chars: ${raw.slice(0, 200)}`,
+          kind: "nonzero_exit",
+          message: `${name} rejected reasoning effort "${effortUsed}" and the mission declares `
+            + `codex.required: true — refusing to retry at the CLI's default effort. `
+            + withReviewerOutput(run.failure, run.result).message,
         };
       }
+      warn(`reasoning effort "${effortUsed}" rejected by the installed ${name} CLI; retrying without it `
+        + `(recorded as effort_used: "cli-default")`);
+      // Clean any stale output from the rejected attempt before retry.
+      try { fs.unlinkSync(outFile); } catch (_) {}
+      effortUsed = "cli-default";
+      run = attempt(null);
+      if (run.refusal) return run.refusal;
     }
-    if (!Array.isArray(parsed.findings)) {
+
+    if (run.failure) {
+      const failure = run.result ? withReviewerOutput(run.failure, run.result) : run.failure;
+      return { ok: false, kind: failure.kind, message: failure.message };
+    }
+
+    const read = adapter.readReview({
+      stdout: run.result.stdout,
+      stderr: run.result.stderr,
+      status: run.result.status,
+      outFile,
+    });
+    if (!read.ok) return { ok: false, kind: "invalid_output", message: read.message };
+
+    // Same validator for every provider; a failure is final — no retry.
+    const problem = validateReview(read.data, schema);
+    if (problem) {
       return {
         ok: false,
-        message: `output.findings is not an array. First 200 chars: ${raw.slice(0, 200)}`,
+        kind: "invalid_output",
+        message: `${problem}. First 200 chars: ${JSON.stringify(read.data).slice(0, 200)}`,
       };
     }
 
-    return { ok: true, data: parsed };
+    return { ok: true, data: read.data, effort_used: effortUsed };
   } finally {
-    try { fs.unlinkSync(tmpFile); } catch (_) { /* may not exist */ }
+    try { fs.unlinkSync(outFile); } catch (_) { /* may not exist */ }
   }
 }
 
@@ -568,6 +762,12 @@ function logMissionVerification(missionId, review, outputPath) {
     confidence: review.confidence,
     findings_count: findingsCount,
     output_path: outputPath,
+    provider: review.provider,
+    model: review.model,
+    effort_used: review.effort_used,
+    settings_source: review.settings_source,
+    base_sha: review.base_sha,
+    prompt_chars: review.prompt_chars,
   });
 
   const result = spawnSync(process.execPath, [
@@ -663,7 +863,7 @@ function main() {
     process.exit(0);
   }
 
-  // Opt-in gate — must stay ahead of the checkCodexReady capability gate.
+  // Opt-in gate — must stay ahead of the readiness gate below.
   const { enabled, reason, config } = loadCodexConfig({
     configPath: CONFIG_PATH,
     defaults: DEFAULT_CONFIG,
@@ -672,11 +872,6 @@ function main() {
 
   if (!enabled) {
     return emit({ skipped: true, reason }, 0);
-  }
-
-  const ready = checkCodexReady(config);
-  if (!ready.ok) {
-    return emit({ skipped: true, reason: ready.message }, 0);
   }
 
   const base = args.base || config.diff_base || DEFAULT_CONFIG.diff_base;
@@ -689,6 +884,51 @@ function main() {
     ? loadMission(args.mission)
     : { context: "", acceptance: "", state: null, frontmatter: null };
 
+  const branch = mission.frontmatter?.workspace?.branch || "HEAD";
+
+  // Reviewer settings come from the base revision, not from the branch under
+  // review (M-0012 H6) — and are validated before anything is spawned (H2).
+  //
+  // When base and branch have no merge-base (no such ref, unrelated
+  // histories) there is no base revision to read. The working-tree settings
+  // then serve the readiness gate only: the three-dot diff below needs the
+  // same merge-base and fails, so no review ever runs on them. That keeps the
+  // gate order of earlier releases — an unavailable reviewer is a skip
+  // whatever state git is in.
+  let resolved;
+  let noMergeBase = null;
+  try {
+    resolved = resolveReviewerSettings({ base, branch, workingConfig: config });
+  } catch (err) {
+    if (err.code !== "NO_MERGE_BASE") {
+      warn(err.message);
+      process.exit(1);
+    }
+    noMergeBase = err;
+    resolved = {
+      settings: pickReviewerSettings(config),
+      settings_source: "working-tree",
+      base_sha: null,
+    };
+  }
+  const { settings, settings_source, base_sha } = resolved;
+
+  const invalid = validateReviewerSettings(settings, settings_source);
+  if (invalid) return refuse(invalid.field, invalid.message);
+
+  const adapter = getProvider(settings.provider);
+
+  // Readiness of the reviewer that will actually run: this provider, this
+  // model. Fail-open: not ready → skip.
+  const ready = adapter.checkReady({
+    settings,
+    cachePath: CAPABILITIES_PATH,
+    checkScript: CHECK_SCRIPT,
+  });
+  if (!ready.ok) {
+    return emit({ skipped: true, reason: ready.message }, 0);
+  }
+
   // An explicit --mission that resolves to nothing is a caller error, not a
   // standalone review: continuing would diff HEAD and record no L8 entry
   // against the mission the caller named (M-0011 AC-4).
@@ -698,7 +938,6 @@ function main() {
     process.exit(2);
   }
 
-  const branch = mission.frontmatter?.workspace?.branch || "HEAD";
   // branch already defaults to "HEAD" above, so the single range form is
   // correct from main checkout, worktree, and CI alike.
   const diffRange = `${base}...${branch}`;
@@ -708,6 +947,12 @@ function main() {
     diff = computeDiff(diffRange);
   } catch (err) {
     warn(err.message);
+    process.exit(1);
+  }
+  if (noMergeBase) {
+    // Unreachable in practice (the diff above needs the same merge-base), but
+    // a review must never run on settings that were not resolved.
+    warn(noMergeBase.message);
     process.exit(1);
   }
 
@@ -735,21 +980,48 @@ function main() {
     process.exit(1);
   }
 
-  const template = fs.readFileSync(PROMPT_PATH, "utf8");
-  const prompt = buildPrompt(template, {
-    mission_context: mission.context,
-    acceptance_criteria: mission.acceptance,
-    diff_stats: diff.stats,
-    diff: diff.text,
-  });
-
-  const review = invokeCodex({ config, prompt });
-  if (!review.ok) {
-    warn(review.message);
+  const schemaText = fs.readFileSync(SCHEMA_PATH, "utf8");
+  let schema;
+  try {
+    schema = JSON.parse(schemaText);
+  } catch (err) {
+    warn(`schema is not valid JSON: ${SCHEMA_PATH}: ${err.message}`);
     process.exit(1);
   }
 
-  review.data.findings = filterFindings(review.data.findings, config.skip_paths || []);
+  const template = fs.readFileSync(PROMPT_PATH, "utf8");
+  const prompt = adapter.preparePrompt(
+    buildPrompt(template, {
+      mission_context: mission.context,
+      acceptance_criteria: mission.acceptance,
+      diff_stats: diff.stats,
+      diff: diff.text,
+    }),
+    schemaText
+  );
+
+  // A mission that requires L8 must not be reviewed at a weaker effort than
+  // configured. Fail closed on a non-boolean value (M-0011 AC-6 semantics).
+  const requiredFlag = mission.frontmatter?.codex?.required;
+  const forbidDowngrade = requiredFlag !== undefined && requiredFlag !== null && requiredFlag !== false;
+
+  const review = invokeReviewer({ adapter, settings, prompt, schema, forbidDowngrade });
+  if (!review.ok) {
+    if (review.refused) return refuse(review.refused, review.message);
+    return failReview(review.kind, review.message);
+  }
+
+  review.data.findings = filterFindings(review.data.findings, settings.skip_paths || []);
+  // Provenance: what actually ran, not what was asked for (M-0012 H5, A6).
+  // Verdicts are only comparable between records that agree on these.
+  Object.assign(review.data, {
+    provider: adapter.name,
+    model: settings.model,
+    effort_used: review.effort_used,
+    settings_source,
+    base_sha,
+    prompt_chars: prompt.length,
+  });
 
   const outPath = args.out ? path.resolve(PROJECT_ROOT, args.out) : defaultOutPath();
   try {
@@ -777,6 +1049,11 @@ module.exports = {
   recordCodexReview,
   countUnresolvedFindings,
   buildPrompt,
+  classifyReviewerFailure,
+  isReasoningEffortRejection,
+  findShellUnsafeArg,
+  validateReviewerSettings,
+  validateReview,
   VERDICT_TO_LAST_VERDICT,
   DEFAULT_CONFIG,
 };

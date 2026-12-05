@@ -10,9 +10,22 @@ allowed-tools: Read, Edit, Grep, Glob, Bash(node scripts/mission-cli.js:*)
 
 The pattern: a **second model** (the reviewer) reads the diff produced by the **first model** (the implementer) and emits structured findings. The implementer then addresses those findings in a bounded loop. Two different models catching each other's blind spots is more robust than one model reviewing its own work.
 
-Codex CLI is the current reviewer. The skill is **model-agnostic by design** — every contract here (verdict shape, severity scale, schema) lives in `.dos-apes/codex-review-schema.json` and the prompt template in `.dos-apes/codex-review-prompt.md`. Swapping reviewers means swapping those files, not this skill.
+Codex CLI is the default reviewer; the GitHub Copilot CLI can be selected instead with `"provider": "copilot"` in `.dos-apes/codex-review-config.json`. The skill is **model-agnostic by design** — every contract here (verdict shape, severity scale, schema) lives in `.dos-apes/codex-review-schema.json` and the prompt template in `.dos-apes/codex-review-prompt.md`. Swapping reviewers means swapping those files, not this skill.
 
 This is **L8** of the verification pyramid (see `testing.md`). It is opt-in and disabled by default — see `.dos-apes/codex-review-config.README.md`.
+
+## Reviewer identity and comparability
+
+Every review record names what produced it: `provider`, `model`, `effort_used`, `settings_source`, `base_sha` and `prompt_chars` sit beside `verdict` and `findings`. Read them before you read the verdict.
+
+**Verdicts from different providers or models are not comparable within one mission.** Two reviewers disagree for reasons that have nothing to do with the code. Concretely:
+
+- An `accept` from one reviewer does not resolve a `revise` from another. A finding is addressed when the reviewer that raised it (same `provider` and `model`) stops raising it, or when you reject it in the iteration notes.
+- Do not count findings across records with different `provider` or `model` as a trend. Fewer findings from a second reviewer is not progress.
+- If the records of one mission disagree on `provider` or `model`, say so when you report the result, and treat only the records from the mission's current reviewer as its L8 history.
+- `effort_used: "cli-default"` means the configured effort was rejected by the CLI and the review ran at a weaker one. Report it; do not present that review as equivalent to one at the configured effort.
+
+Do not switch `provider` or `model` mid-mission to get a different answer. The reviewer settings are read from the base revision for exactly this reason (`settings_source: "base"`): a branch cannot pick its own reviewer.
 
 ## When this skill is loaded
 

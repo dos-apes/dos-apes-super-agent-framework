@@ -6,6 +6,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.8.0] — 2026-12-04
+
+The **L8 runner hardening and reviewer-provider release**. One mission ships:
+M-0012. Phase 1 hardens how `codex-review.js` invokes the reviewer CLI: the
+prompt always travels on stdin, config values are validated before they reach
+a command line, failures are classified, the effort-downgrade retry is
+narrowed, and reviewer settings are read from the base revision. Phase 2 puts
+the reviewer CLI behind an adapter interface and adds a GitHub Copilot CLI
+adapter beside Codex. Names stay `codex` everywhere; nothing is renamed.
+
+**Behaviour changes consumers will notice.** All of them are in
+`codex-review.js`; a project with L8 disabled sees none.
+
+- **Reviewer settings come from the base revision.** When
+  `.dos-apes/codex-review-config.json` is tracked in git, `provider`, `model`,
+  `reasoning_effort`, `sandbox`, `timeout_seconds` and `skip_paths` are read
+  from the merge-base, not from the branch under review. A branch that edits
+  them is still reviewed with its base's values. An untracked config is read
+  from the working tree, as before.
+- **Some configs that used to run are now refused (exit 1).** A `sandbox`
+  other than `read-only`; a `provider`, `model`, `reasoning_effort` or
+  `sandbox` that is not a plain token (`^[A-Za-z0-9._:-]+$`); an unknown
+  `provider`. On Windows, when the reviewer is a `.cmd` shim, any argument
+  containing one of `& | < > ^ % ! ( )`, which includes a project or temp
+  path with parentheses.
+- **Reviewer output is validated more strictly.** A verdict outside
+  `accept | revise | reject`, or a finding missing a key the schema requires,
+  is now `invalid_output` (exit 1, no record). It used to be recorded.
+- **A failed review prints a JSON line on stdout** with a `kind`, where
+  stdout used to be empty, and a `maxBuffer` kill is no longer reported as a
+  timeout. The exit code is still 1.
+- **The effort-downgrade retry is narrower, and off for required missions.**
+  It fires only on a genuine rejection of `model_reasoning_effort`. A mission
+  with `codex.required: true` fails instead of being reviewed at a weaker
+  effort.
+- **Settings are checked before the diff.** A refused config exits 1 even
+  when there is nothing to review; it used to skip with `no changes`.
+
+**Verdicts from different providers or models are not comparable within one
+mission.** Every review record now names its `provider`, `model` and
+`effort_used` so a mixed history is visible.
+
+**Measured on this release.** Full `npm test`: 522 passed / 0 failed, local
+run. No CI workflow runs the suite yet (M-0010).
+
+### Changed — M-0012 Phase 1: L8 runner hardening
+
+- **H1: the prompt goes on stdin for every invocation.** `codex-review.js`
+  passed the prompt as a positional argument when it fit under a size ceiling
+  (7 KB through `cmd.exe`, 30 KB otherwise) and switched to stdin above it.
+  The threshold and the positional path are gone: the reviewer is always given
+  `-` and the prompt through `spawnSync`'s `input`. Diff text no longer
+  reaches `cmd.exe` on Windows at any size.
+- **H2: settings are validated, and shell arguments are refused when
+  unsafe.** `provider`, `model`, `reasoning_effort` and `sandbox` must match
+  `^[A-Za-z0-9._:-]+$` or the run exits 1 naming the field; they were passed
+  to the command line as written. When the resolved binary is a `.cmd`/`.bat`
+  shim (a shell spawn), any argument containing one of `& | < > ^ % ! ( )`
+  refuses the run. `codex-check.js` applies the same rule to the model it is
+  about to pass to `codex` and exits 5.
+- **H3: failures are classified.** A failed review exits 1 with
+  `{ "error": true, "kind": ..., "message": ... }` on stdout. Kinds:
+  `launch_failed`, `timeout` (only when `spawnSync` reports `ETIMEDOUT`),
+  `terminated` (a signal without `ETIMEDOUT`; the message names `maxBuffer` as
+  the likely cause), `input_too_large`, `nonzero_exit`, `invalid_output`.
+  Classification runs before anything else reads the result. Messages state
+  the duration that was observed, not the configured limit. The reviewer spawn
+  sets `maxBuffer` to 64 MiB; the 1 MiB default killed a chatty reviewer and
+  the kill was reported as "timed out".
+- **H4: the effort retry fires only on a genuine rejection.** The old
+  predicate retried without the reasoning effort whenever the reviewer's
+  output contained `model_reasoning_effort` at all, which a failing CLI
+  echoing its own arguments always does. It now requires a rejection word and
+  `model_reasoning_effort` on the same output line, and never fires when the
+  result carries an error or a signal.
+- **H5: the effort actually used is recorded.** Review records carry
+  `effort_used`: the configured effort, or `cli-default` after a downgrade
+  retry. When the mission declares `codex.required: true`, a genuine rejection
+  fails the run (exit 1) instead of retrying.
+- **H6: reviewer settings come from the base revision.** The config is read
+  with `git show <merge-base>:.dos-apes/codex-review-config.json`. If the file
+  does not exist at the base, the working tree is used and the record says
+  `settings_source: "working-tree"`; otherwise `"base"`. A tracked base copy
+  that is not a JSON object stops the run. The sandbox is forced `read-only`:
+  a config naming anything else is refused, not ignored. `enabled`,
+  `diff_base` and the loop keys are still read from the working tree.
+
+### Added — M-0012 Phase 2: provider seam and Copilot CLI adapter
+
+- **A1: config key `provider`: `"codex"` (default) or `"copilot"`.** Explicit
+  only, matched exactly, never inferred from the model name. An unknown value
+  refuses the run. A config without the key behaves as before.
+- **A2: an adapter interface per provider**, in the new
+  `framework/scripts/codex-providers.js` (shipped in the npm package): binary
+  names with Windows `.exe`/`.cmd` resolution, `buildArgs(settings)`,
+  `preparePrompt(prompt, schemaText)`, `readReview(spawnResult)`, and
+  `checkReady`. The existing Codex path moved behind it with no behaviour
+  change beyond Phase 1.
+- **A3: Copilot adapter.** Runs `copilot --model <model> --reasoning-effort
+  <effort> -s --no-custom-instructions --disable-builtin-mcps --no-auto-update
+  --no-ask-user --available-tools=` with the prompt on stdin. The review
+  schema is appended to the prompt in a fenced `json` block followed by
+  "Return ONLY a single valid JSON object conforming to this schema." The
+  reply is read from stdout: the whole text as JSON, then the first fenced
+  block, then the first `{` to the last `}`. Nothing parseable is
+  `invalid_output`. Copilot is never retried without its effort.
+- **A4: one shared validator, for every provider,** after `readReview`: the
+  schema's required top-level keys, `verdict` in `accept | revise | reject`,
+  `findings` an array, and the schema's required keys on each finding. A
+  failure is `invalid_output` and is not retried. The schema file must now be
+  valid JSON; only its existence was checked before.
+- **A5: readiness per provider.** Codex keeps `codex-check.js`, which now
+  accepts `--model <id>` so the runner can check the model it resolved.
+  Copilot checks that the binary answers `--version`. The cache
+  (`.dos-apes/codex-capabilities.json`) is keyed by provider and model; an
+  entry written before this release has no provider and counts as Codex.
+- **A6: every review record carries `provider`, `model`, `effort_used`,
+  `settings_source`, `base_sha` and `prompt_chars`,** in the file, on stdout,
+  and in the details of the mission's L8 verification-log entry.
+- **A7: docs.** The config template gains `"provider": "codex"`. Its README,
+  the `cross-model-review` skill, `/apes-codex-review`, README and
+  ARCHITECTURE document the provider key, settings-from-base, the failure
+  kinds, and the comparability rule.
+
+### Tests — M-0012
+
+- New `codex-review-hardening.test.js` (H1 to H6) and
+  `codex-review-providers.test.js` (A1 to A7), both in `npm test`. They run
+  the real `codex-review.js` against fake reviewer binaries placed on PATH
+  (`fixtures/codex-review/`); PATH entries holding a real `codex` or `copilot`
+  are dropped, so no real CLI is called. Each AC's tests were run red against
+  the 3.7.0 runner before the change.
+- The H4 suite keeps a verbatim copy of the pre-M-0012 predicate and asserts
+  it returns `true` on an argv echo, so the fix cannot pass vacuously.
+
 ## [3.7.0] — 2026-12-04
 
 The **governance and dogfood-fix release**. Three missions ship together:
