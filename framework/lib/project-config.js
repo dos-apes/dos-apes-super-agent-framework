@@ -105,18 +105,33 @@ function resolveIntegrationRef(root, { cwd } = {}) {
 }
 
 // The base a review diffs against, and who supplied it (M-0014 A3):
-//   1. the --base flag;
+//   1. the --base flag, as given;
 //   2. integration_branch, when a project config sets it — `roots` are
-//      searched in order and the first one that sets the key wins;
+//      searched in order and the first one that sets the key wins. The branch
+//      is resolved like every other use of it: the local branch, then
+//      origin/<branch>. Neither existing throws
+//      INTEGRATION_BRANCH_UNRESOLVED; the review is refused, it does not
+//      fall through to diff_base;
 //   3. the reviewer config's diff_base;
 //   4. the default integration branch.
-function resolveReviewBase({ flag, roots = [], diffBase } = {}) {
+// `cwd` is where git runs for (2); it defaults to the root that set the key.
+function resolveReviewBase({ flag, roots = [], diffBase, cwd } = {}) {
   if (flag) return { base: flag, base_source: "flag" };
   for (const root of roots) {
     if (!root) continue;
     const found = readIntegrationBranch(root);
     if (found.configured) {
-      return { base: found.branch, base_source: "integration_branch" };
+      const ref = resolveIntegrationRef(root, { cwd: cwd || root });
+      if (!ref) {
+        const err = new Error(
+          `integration_branch "${found.branch}" (${PROJECT_CONFIG_REL_PATH}) does not resolve: neither ` +
+            `refs/heads/${found.branch} nor origin/${found.branch} (refs/remotes/origin/${found.branch}) exists — ` +
+            "create or fetch the branch, or pass --base",
+        );
+        err.code = "INTEGRATION_BRANCH_UNRESOLVED";
+        throw err;
+      }
+      return { base: ref.ref, base_source: "integration_branch" };
     }
   }
   if (diffBase) return { base: diffBase, base_source: "diff_base" };

@@ -634,6 +634,7 @@ function main() {
       flag: args.base,
       roots: PROJECT_CONFIG_ROOTS,
       diffBase: config.diff_base || DEFAULT_CONFIG.diff_base,
+      cwd: PROJECT_ROOT,
     }));
   } catch (err) {
     warn(err && err.message ? err.message : String(err));

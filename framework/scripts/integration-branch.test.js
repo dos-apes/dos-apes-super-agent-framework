@@ -223,8 +223,8 @@ group("A1 — lib/project-config.js", () => {
 
   test("resolveReviewBase order: flag, integration_branch, diff_base, default", () => {
     const { resolveReviewBase } = loadLib();
-    const configured = h.mkdtemp("project-config-test-");
-    writeProjectConfig(configured, { integration_branch: "develop" });
+    // F2: a configured branch is resolved against git, so this root is a repo.
+    const configured = makeRepo({ integration: { integration_branch: "develop" } }).root;
     const bare = h.mkdtemp("project-config-test-");
 
     assert.deepStrictEqual(resolveReviewBase({ flag: "rel", roots: [configured], diffBase: "trunk" }),
@@ -238,6 +238,87 @@ group("A1 — lib/project-config.js", () => {
     assert.deepStrictEqual(resolveReviewBase({ roots: [bare] }),
       { base: "main", base_source: "default" });
   });
+});
+
+group("F2 — the review base resolves integration_branch local-then-origin", () => {
+  test("resolveReviewBase: local branch, then origin/<branch>; base_source stays integration_branch", () => {
+    const { resolveReviewBase } = loadLib();
+    const repo = makeRepo({ integration: { integration_branch: "develop" }, origin: true });
+    assert.deepStrictEqual(resolveReviewBase({ roots: [repo.root], diffBase: "trunk" }),
+      { base: "develop", base_source: "integration_branch" });
+    h.git(repo.root, "checkout", "-q", "main");
+    writeProjectConfig(repo.root, { integration_branch: "develop" });
+    h.git(repo.root, "branch", "-q", "-D", "develop");
+    assert.deepStrictEqual(resolveReviewBase({ roots: [repo.root], diffBase: "trunk" }),
+      { base: "origin/develop", base_source: "integration_branch" });
+  });
+
+  test("resolveReviewBase: neither ref exists — throws, naming both", () => {
+    const { resolveReviewBase } = loadLib();
+    const repo = makeRepo({ integration: { integration_branch: "nowhere" }, origin: true });
+    let err = null;
+    try { resolveReviewBase({ roots: [repo.root], diffBase: "main" }); } catch (e) { err = e; }
+    assert.ok(err, "did not throw");
+    assert.strictEqual(err.code, "INTEGRATION_BRANCH_UNRESOLVED");
+    assert.ok(/refs\/heads\/nowhere/.test(err.message) && /origin\/nowhere/.test(err.message), err.message);
+  });
+
+  test("resolveReviewBase: --base is not resolved or checked", () => {
+    const { resolveReviewBase } = loadLib();
+    const repo = makeRepo({ integration: { integration_branch: "nowhere" } });
+    assert.deepStrictEqual(resolveReviewBase({ flag: "anything", roots: [repo.root] }),
+      { base: "anything", base_source: "flag" });
+  });
+
+  // The harness project has main and feat/x; main becomes origin-only develop.
+  function originOnlyDevelop() {
+    const proj = h.makeProject();
+    const origin = h.mkdtemp("integration-branch-origin-");
+    h.git(origin, "init", "-q", "--bare", "--initial-branch=develop");
+    h.git(proj.root, "remote", "add", "origin", origin);
+    h.git(proj.root, "push", "-q", "origin", "main:develop");
+    h.git(proj.root, "fetch", "-q", "origin");
+    const current = h.git(proj.root, "rev-parse", "--abbrev-ref", "HEAD");
+    if (current === "main") h.git(proj.root, "checkout", "-q", "--detach");
+    h.git(proj.root, "branch", "-q", "-D", "main");
+    return proj;
+  }
+
+  test("runner: only origin/develop exists — the review runs against it", () => {
+    const proj = originOnlyDevelop();
+    writeProjectConfig(proj.root, { integration_branch: "develop" });
+    const fake = h.installFakeReviewer("codex");
+    const res = h.runReview(proj, { fakes: [fake], base: null });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.base_source, "integration_branch");
+    assert.strictEqual(res.record.base_sha, proj.baseSha);
+  });
+
+  test("runner: neither ref exists — refused (exit 1), both named, reviewer never run", () => {
+    const proj = originOnlyDevelop();
+    writeProjectConfig(proj.root, { integration_branch: "nowhere" });
+    const fake = h.installFakeReviewer("codex");
+    const res = h.runReview(proj, { fakes: [fake], base: null });
+    assert.strictEqual(res.status, 1, h.describe(res));
+    assert.strictEqual(res.json.refused, "integration_branch");
+    assert.ok(/refs\/heads\/nowhere/.test(res.json.message) && /origin\/nowhere/.test(res.json.message), res.json.message);
+    assert.deepStrictEqual(h.readLog(fake.log), []);
+  });
+});
+
+group("F7 — shipped commands and skills do not pin --base main", () => {
+  const FRAMEWORK = path.join(__dirname, "..");
+  for (const dir of ["commands", "skills"]) {
+    test(`no \`--base main\` in framework/${dir}/*.md`, () => {
+      const hits = [];
+      for (const f of fs.readdirSync(path.join(FRAMEWORK, dir))) {
+        if (!f.endsWith(".md")) continue;
+        const lines = fs.readFileSync(path.join(FRAMEWORK, dir, f), "utf8").split(/\r?\n/);
+        lines.forEach((line, i) => { if (/--base\s+"?main\b/.test(line)) hits.push(`${f}:${i + 1}`); });
+      }
+      assert.deepStrictEqual(hits, [], "a pinned --base main overrides the project's integration branch");
+    });
+  }
 });
 
 // ─── A2: mission-worktree.js ────────────────────────────────────────────────

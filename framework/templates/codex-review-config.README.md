@@ -57,7 +57,7 @@ To review with the working-tree copies on purpose, for example while you are
 changing the template itself, pass `--contract working-tree`:
 
 ```bash
-node scripts/codex-review.js --base main --contract working-tree
+node scripts/codex-review.js --contract working-tree
 ```
 
 The record then says `contract_source: "working-tree"`. The flag changes the
@@ -274,16 +274,18 @@ directory are arguments) contains one of `& | < > ^ % ! ( )`.
   example a project under `C:UsersName (Work)${T}. Move the project or
   point `TEMP` at a path without those characters, or install the reviewer
   as a native executable.
-- **Pass `--base` explicitly.** Reviewer settings are read from the
-  merge-base of the diff base and the reviewed branch, but the diff base
-  itself falls back to `integration_branch` in the main checkout's
-  `.dos-apes/project-config.json` and then to `diff_base` in the
-  **working-tree** reviewer config when `--base` is not given. A branch that
-  edits `diff_base`, or a main checkout that has such a branch checked out,
-  therefore moves the commit the settings are read from. `/apes-codex-review` passes `--base main`; do the
-  same in any script or CI job that calls `codex-review.js` or
-  `codex-review-loop.js` directly, naming your integration branch if it is
-  not `main`.
+- **Set `integration_branch`.** Reviewer settings are read from the
+  merge-base of the diff base and the reviewed branch. The diff base is
+  `--base`, then `integration_branch` in the main checkout's
+  `.dos-apes/project-config.json`, then `diff_base` in the
+  **working-tree** reviewer config. Since 4.0.0 the shipped commands
+  (`/apes-codex-review`, `/apes-build`, `/apes-verify`) no longer pass
+  `--base main`, so the configured branch applies. A project **without**
+  `project-config.json` (installed before 4.0.0 and not re-installed)
+  therefore falls through to `diff_base`, which a branch can edit, moving
+  the commit the settings are read from. Create the file
+  (`{ "integration_branch": "main" }`) or pass `--base` in any script or
+  CI job that calls `codex-review.js` or `codex-review-loop.js` directly.
 - **`--contract working-tree` is refused only for a mission that requires
   L8.** With `--mission` naming a mission whose `codex.required` is `true`
   or non-boolean, the flag exits 1 and no review runs. In every other case

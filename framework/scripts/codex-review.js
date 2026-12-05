@@ -1034,9 +1034,10 @@ function main() {
       flag: args.base,
       roots: PROJECT_CONFIG_ROOTS,
       diffBase: config.diff_base || DEFAULT_CONFIG.diff_base,
+      cwd: PROJECT_ROOT,
     }));
   } catch (err) {
-    if (err && err.code === "INVALID_INTEGRATION_BRANCH") {
+    if (err && (err.code === "INVALID_INTEGRATION_BRANCH" || err.code === "INTEGRATION_BRANCH_UNRESOLVED")) {
       return refuse("integration_branch", err.message);
     }
     throw err;
