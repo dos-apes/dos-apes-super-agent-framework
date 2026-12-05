@@ -54,7 +54,7 @@ Verbatim copy of the mission's verification log. Format documented in `.claude/s
 
 ### `diff-stats.txt` and `diff.patch`
 
-Computed against the merge-base of the mission branch and `main` (preferring `origin/main` when available). The diff is what would land in `main` if the branch were merged today — not the commit-by-commit history. Reviewers focus on the net change; commit history lives in git for spelunking.
+Computed against the merge-base of the mission branch and the integration branch: `integration_branch` in `.dos-apes/project-config.json` (default `main`), the local branch when it exists, otherwise `origin/<branch>`. The diff is what would land on the integration branch if the mission branch were merged today — not the commit-by-commit history. Reviewers focus on the net change; commit history lives in git for spelunking.
 
 ### `auto-review.md`
 

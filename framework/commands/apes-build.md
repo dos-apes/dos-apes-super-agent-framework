@@ -227,7 +227,9 @@ if [ "$L8_ENABLED" -eq 1 ]; then
   # the loop resolves PROJECT_ROOT and the diff branch itself. Do not
   # wrap this in `( cd .worktrees/<id> && ... )`: the wrapper would
   # mask future cwd-resolution regressions instead of surfacing them.
-  node scripts/codex-review-loop.js --mission "$TARGET" --base main
+  # No --base: the loop diffs against the project's integration branch
+  # (.dos-apes/project-config.json).
+  node scripts/codex-review-loop.js --mission "$TARGET"
   L8_LOOP_EXIT=$?
 fi
 ```

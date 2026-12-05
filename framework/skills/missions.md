@@ -126,7 +126,62 @@ Allowed transitions and their preconditions:
 
 - A reviewer (human or agent in reviewer role) has confirmed every acceptance criterion against the evidence packet.
 - All `verification.required_levels` are green; `verification.optional_levels` are reported (pass or fail) but do not block.
-- The mission's branch has been merged to the integration branch.
+- The mission's branch has been merged to the integration branch, **and the mission records it** (see [Merge record](#merge-record)). The tracker refuses the move without a valid `merge` block.
+
+**Closeout order.** Four steps, in this order:
+
+1. **Merge** the mission's pull request into the integration branch (and update your local copy of that branch).
+2. **`record-merge`** — `node scripts/mission-cli.js record-merge M-NNNN [--commit <sha>]`. It verifies the merge against git and writes the `merge` block.
+3. **Move the mission to `done`** — `node scripts/mission-cli.js move M-NNNN done`.
+4. **Delete the branch** — only now, and only if you want to. `record-merge` needs the branch: it replays the branch tip to prove the merge, so a branch deleted before step 2 cannot be recorded as merged.
+
+A mission that closes without a merge (superseded, documentation filed elsewhere, abandoned after review) replaces step 2 with `record-merge M-NNNN --none --reason "<text>"`.
+
+### Merge record
+
+How a mission left review is recorded in a `merge` frontmatter block. It has exactly two shapes:
+
+```yaml
+merge:
+  merged: true
+  commit: 4f1c…            # the commit on the integration branch (full id)
+  branch_tip: 9ab2…        # the mission branch's tip when it was recorded (full id)
+  integration_branch: main
+  merged_at: 2026-12-05T10:00:00.000Z
+```
+
+```yaml
+merge:
+  merged: false
+  reason: superseded by M-0042
+```
+
+The block is validated on every write, and it has two writers only:
+
+| Command | Writes |
+|---|---|
+| `mission-cli.js record-merge <id> [--commit <sha>]` | `merged: true`, after verification |
+| `mission-cli.js record-merge <id> --none --reason "<text>"` | `merged: false` with the reason (required, non-empty) |
+
+`mission-cli.js update --field merge=…`, `MissionTracker.updateFrontmatter()` and `writeMission()` refuse to add, change or remove it.
+
+**What `record-merge` verifies.** The mission branch is taken only from the mission's `workspace.branch` and the integration branch only from `.dos-apes/project-config.json`; no flag supplies either. The candidate commit is `--commit`, or the integration branch's tip. The merge is recorded only when all of these hold:
+
+1. the declared branch resolves;
+2. the candidate is contained in the integration branch, and its tree differs from its first parent's (an empty commit merges nothing);
+3. the branch carries a tree change from its fork point;
+4. replaying the branch tip onto the candidate's first parent (`git merge-tree --write-tree`, git 2.38+) changes that parent's tree and reproduces the candidate's tree exactly;
+5. no other mission already records that commit.
+
+If the replay cannot be run, the merge is refused. The check is by content: a squash merge gives the branch's work a new commit id, so whether the branch tip is reachable from the integration branch says nothing, and it is never asked. Consequences worth knowing:
+
+- Record the merge **before** more commits land on the mission branch and before the branch is deleted.
+- When other work has landed on the integration branch since, name the merge commit with `--commit <sha>`.
+- A merge that was edited by hand while merging, or that took only part of the branch, does not reproduce and is refused. Close such a mission with `--none --reason` and say what happened.
+- The integration branch is resolved locally first, then as `origin/<branch>`: pull it after merging on the host. A refusal says so when `origin/<branch>` is ahead of the local branch.
+- Review precedes merge: once the merge is recorded the mission can no longer be given an L8 review (the runner exits 2, "already merged as <sha>").
+
+**The `review → done` gate.** `MissionTracker.canTransition()` refuses `review → done` without a valid `merge` block, and its message gives both commands. The codex gate ([below](#the-required-true-completion-gate)) still applies; both must pass.
 
 ### `review` → `doing` (rejected revision)
 

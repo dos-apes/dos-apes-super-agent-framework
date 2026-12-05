@@ -244,8 +244,9 @@ if [ "$L8_ENABLED" -eq 1 ]; then
   echo "Level 8: Adversarial Review"
   echo "─────────────────────────────"
 
-  # Determine diff base: use config default (main) unless caller overrides.
-  L8_OUT=$(node scripts/codex-review.js --base main 2>&1)
+  # Diff base: the project's integration branch (.dos-apes/project-config.json),
+  # then the reviewer config's diff_base. No --base is passed.
+  L8_OUT=$(node scripts/codex-review.js 2>&1)
   L8_EXIT=$?
 
   if [ $L8_EXIT -ne 0 ]; then

@@ -469,7 +469,13 @@ group("H5 — effort_used is recorded; codex.required forbids the downgrade", ()
 
   test("with codex.required true, a genuine rejection fails (exit 1) instead of retrying", () => {
     const fake = h.installFakeReviewer("codex");
-    const proj = h.makeProject({ mission: { id: "M-0001", codex: { required: true } } });
+    // F1 (M-0014): a required review needs its settings, prompt and schema
+    // tracked at the base.
+    const proj = h.makeProject({
+      mission: { id: "M-0001", codex: { required: true } },
+      baseConfig: {},
+      baseContract: { prompt: "Review this diff.\n{{DIFF}}\n", schema: h.DEFAULT_SCHEMA },
+    });
     const res = h.runReview(proj, {
       fakes: [fake],
       env: { FAKE_REVIEWER_MODE: "reject-effort" },

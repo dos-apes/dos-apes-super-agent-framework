@@ -28,7 +28,7 @@
 //   // Mutations
 //   t.readMission(id)                           → { frontmatter, body, path, state }   (throws if missing)
 //   t.writeMission(id, { frontmatter, body })   → newPath
-//   t.updateFrontmatter(id, partial)            → newPath  (shallow merge; bumps `updated`)
+//   t.updateFrontmatter(id, partial)            → newPath  (shallow merge; bumps `updated`; never `merge`)
 //   t.appendWorkpadEntry(id, note)              → newPath  (timestamped append; bumps `updated`)
 //
 //   // Codex (L8) state block — see mission-schema.js for field semantics.
@@ -36,6 +36,10 @@
 //   t.setCodexState(id, partial)                → newPath  (shallow merge into block; creates if absent)
 //   t.clearCodexState(id)                       → newPath  (removes the block entirely)
 //   t.setHumanAdjudication(id, adj)             → newPath  (additive; never touches reviewer fields)
+//
+//   // Merge provenance — the only writers of the `merge` block (M-0014 C).
+//   t.recordMerge(id, { commit })               → { path, merge }  (verified against git by content; throws on refusal)
+//   t.recordNoMerge(id, reason)                 → { path, merge }  (closed without a merge; reason required)
 //
 //   // Dependencies
 //   t.getDependencies(id)                       → [mission IDs]
@@ -63,6 +67,12 @@
 //     touching disk. Invalid writes throw with a clear error.
 //   - `id` is immutable once a mission exists. updateFrontmatter rejects
 //     attempts to change it.
+//   - `review → done` needs a valid `merge` block (and the codex gate, when
+//     the mission requires L8). The block is written only by recordMerge /
+//     recordNoMerge; updateFrontmatter and writeMission refuse to add, change
+//     or remove it. recordMerge reads git (rev-parse, merge-base, merge-tree)
+//     and the main checkout's .dos-apes/project-config.json; it writes nothing
+//     but the mission file.
 //   - moveMissionState uses `git mv` when inside a git repo, falls back to
 //     fs.renameSync otherwise. The companion per-mission directory
 //     (`<root>/<state>/<id>/`) is moved alongside the .md file when present so
@@ -77,10 +87,11 @@
 
 const fs = require("fs");
 const path = require("path");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 
 const parser = require("./mission-parser.js");
 const schema = require("./mission-schema.js");
+const projectConfig = require("./project-config.js");
 
 const STATES = schema.STATES;
 const MISSION_ID_REGEX = /^M-\d{4}$/;
@@ -123,6 +134,16 @@ function buildSlug(title) {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 60);
+}
+
+const SAFE_REF_REGEX = /^[A-Za-z0-9._/-]+$/;
+
+// JSON with object keys sorted, so two blocks compare by content.
+function stableJson(value) {
+  if (value === undefined || value === null) return "null";
+  if (typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(",")}}`;
 }
 
 function findGitRoot(startDir) {
@@ -323,7 +344,48 @@ class MissionTracker {
     const codexGate = this._checkCodexCompletionGate(m, targetState);
     if (codexGate) return codexGate;
 
+    const mergeGate = this._checkMergeRecordGate(m, targetState);
+    if (mergeGate) return mergeGate;
+
     return { allowed: true, reason: "ok" };
+  }
+
+  // The `review → done` merge-record gate (M-0014 C4).
+  //
+  // A mission closes only once it says how it left review: merged into the
+  // integration branch as a named commit (recordMerge, verified against git),
+  // or closed without a merge, with a reason (recordNoMerge). Returns a
+  // refusal object, or null when the gate does not apply or is satisfied.
+  // Runs after the codex gate; both must pass.
+  _checkMergeRecordGate(mission, targetState) {
+    if (targetState !== "done") return null;
+    const id = mission.frontmatter && mission.frontmatter.id;
+    const merge = mission.frontmatter && mission.frontmatter.merge;
+    const commands =
+      `  node scripts/mission-cli.js record-merge ${id} [--commit <sha>]\n` +
+      `      (merged into the integration branch; the commit defaults to its tip)\n` +
+      `  node scripts/mission-cli.js record-merge ${id} --none --reason "<text>"\n` +
+      `      (closed without a merge)`;
+
+    if (merge === undefined || merge === null) {
+      return {
+        allowed: false,
+        reason:
+          `mission ${id} has no merge record — review → done needs one. ` +
+          `Record how the mission left review, then move it:\n${commands}`,
+      };
+    }
+    const errors = [];
+    schema.validateMergeBlock(merge, errors);
+    if (errors.length > 0) {
+      return {
+        allowed: false,
+        reason:
+          `mission ${id}: the merge block is invalid (${errors.join("; ")}) — ` +
+          `review → done needs a valid one. Record it again:\n${commands}`,
+      };
+    }
+    return null;
   }
 
   // The `review → done` completion gate for missions that require L8 (M-0007).
@@ -718,6 +780,14 @@ class MissionTracker {
         `writeMission: refusing to change id (mission IDs are immutable; was "${m.frontmatter.id}", got "${frontmatter.id}")`,
       );
     }
+    // The merge block has two writers only (M-0014 C5). A whole-record write
+    // may carry it through unchanged; it may not add, change or drop it.
+    if (stableJson(frontmatter.merge) !== stableJson(m.frontmatter.merge)) {
+      throw new Error(
+        "writeMission: the merge block cannot be added, changed or removed here — " +
+          "use record-merge (MissionTracker.recordMerge / recordNoMerge)",
+      );
+    }
     this._writeFile(m.path, { frontmatter, body });
     return m.path;
   }
@@ -733,6 +803,12 @@ class MissionTracker {
     if (Object.prototype.hasOwnProperty.call(partial, "id")) {
       throw new Error(
         "updateFrontmatter: cannot change `id` (mission IDs are immutable)",
+      );
+    }
+    if (Object.prototype.hasOwnProperty.call(partial, "merge")) {
+      throw new Error(
+        "updateFrontmatter: cannot write `merge` — the merge block is written only by " +
+          "record-merge (MissionTracker.recordMerge / recordNoMerge)",
       );
     }
     const m = this.readMission(id);
@@ -999,6 +1075,293 @@ class MissionTracker {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     this._writeFile(file, { frontmatter, body });
     return { id, file };
+  }
+
+  // ── Merge provenance (M-0014 C2, C3) ───────────────────────────────────
+  //
+  // recordMerge(id, { commit }) records that the mission's branch was merged
+  // into the integration branch as `commit` — after proving it from content.
+  //
+  // Two inputs are deliberately not parameters: the mission branch comes only
+  // from the mission's workspace.branch, and the integration branch only from
+  // project config (.dos-apes/project-config.json in the main checkout). The
+  // caller chooses nothing but the candidate commit, which defaults to the
+  // integration branch's tip.
+  //
+  // Refused unless ALL hold:
+  //   1. the declared branch resolves;
+  //   2. the candidate is contained in the integration branch, and its tree
+  //      differs from its first parent's;
+  //   3. the branch carries a tree change from its fork point;
+  //   4. replaying the branch tip onto the candidate's first parent
+  //      (git merge-tree --write-tree) changes that parent's tree and
+  //      reproduces the candidate's tree exactly;
+  //   5. no other mission already records that commit.
+  // If the replay cannot be run, the merge is refused.
+  //
+  // Whether the branch tip is reachable from the integration branch is never
+  // asked: under squash merges it never is, and after a fast-forward it is
+  // while proving nothing about the candidate. Patch equivalence is not asked
+  // either. The proof is the tree.
+  recordMerge(id, options = {}) {
+    try {
+      return this._recordMergeVerified(id, options);
+    } catch (err) {
+      // The usual reason right after merging on the host: the local
+      // integration branch has not been pulled yet (F8).
+      const hint = this._staleIntegrationHint();
+      if (hint && err && typeof err.message === "string" && !err.message.includes(hint)) {
+        err.message += hint;
+      }
+      throw err;
+    }
+  }
+
+  // " — origin/<branch> is ahead …: pull first" when the local integration
+  // branch exists and is strictly behind origin's; else "". Never throws.
+  _staleIntegrationHint() {
+    try {
+      const gitRoot = this._gitRoot();
+      if (!gitRoot) return "";
+      const branch = projectConfig.getIntegrationBranch(this._projectRoot(gitRoot));
+      const read = (ref) => {
+        const r = this._git(gitRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+        return r.ok ? r.stdout.trim() : "";
+      };
+      const local = read(`refs/heads/${branch}`);
+      const remote = read(`refs/remotes/origin/${branch}`);
+      if (!local || !remote || local === remote) return "";
+      if (!this._git(gitRoot, ["merge-base", "--is-ancestor", local, remote]).ok) return "";
+      return ` — origin/${branch} is ahead of the local ${branch}: pull it first ` +
+        `(git pull on ${branch}, or git fetch origin ${branch}:${branch} from another branch), then run record-merge again`;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  _recordMergeVerified(id, options = {}) {
+    if (options === null || typeof options !== "object" || Array.isArray(options)) {
+      throw new Error("recordMerge: options must be an object");
+    }
+    for (const key of Object.keys(options)) {
+      if (key !== "commit") {
+        throw new Error(
+          `recordMerge: unsupported option "${key}" — the mission branch comes only from the ` +
+            "mission's workspace.branch and the integration branch only from project config; " +
+            "the only option is commit",
+        );
+      }
+    }
+
+    const m = this.readMission(id);
+    const fm = m.frontmatter;
+
+    const workspace = fm.workspace && typeof fm.workspace === "object" ? fm.workspace : {};
+    const branch = workspace.branch;
+    if (typeof branch !== "string" || branch === "") {
+      throw new Error(`recordMerge: mission ${id} declares no workspace.branch — nothing to verify a merge against`);
+    }
+    if (!SAFE_REF_REGEX.test(branch) || branch.startsWith("-")) {
+      throw new Error(`recordMerge: mission ${id}: workspace.branch ${JSON.stringify(branch)} is not a plain branch name`);
+    }
+
+    const gitRoot = this._gitRoot();
+    if (!gitRoot) {
+      throw new Error("recordMerge: not inside a git repository — a merge cannot be verified");
+    }
+    const projectRoot = this._projectRoot(gitRoot);
+
+    // Throws on an unsafe integration_branch value.
+    const integration = projectConfig.resolveIntegrationRef(projectRoot, { cwd: gitRoot });
+    const integrationBranch = projectConfig.getIntegrationBranch(projectRoot);
+    if (!integration) {
+      throw new Error(
+        `recordMerge: integration branch "${integrationBranch}" does not resolve (neither a local branch nor origin/${integrationBranch})`,
+      );
+    }
+    const where = `integration branch "${integrationBranch}"`;
+
+    const rev = (spec) => {
+      const r = this._git(gitRoot, ["rev-parse", "--verify", "--quiet", "--end-of-options", spec]);
+      const out = r.ok ? r.stdout.trim() : "";
+      return /^[0-9a-f]{40,64}$/.test(out) ? out : null;
+    };
+
+    // 1. The declared branch resolves.
+    const branchTip = rev(`refs/heads/${branch}^{commit}`) || rev(`refs/remotes/origin/${branch}^{commit}`);
+    if (!branchTip) {
+      throw new Error(
+        `recordMerge: mission ${id}: declared branch "${branch}" does not resolve — ` +
+          "record the merge before deleting the branch (or re-fetch it)",
+      );
+    }
+
+    // The candidate.
+    const integrationTip = rev(`${integration.ref}^{commit}`);
+    if (!integrationTip) {
+      throw new Error(`recordMerge: ${where} does not resolve to a commit`);
+    }
+    let candidate = integrationTip;
+    let candidateLabel = `${integrationTip.slice(0, 12)} (the tip of ${where})`;
+    if (options.commit !== undefined) {
+      if (typeof options.commit !== "string" || !/^[0-9a-f]{7,64}$/.test(options.commit)) {
+        throw new Error(
+          `recordMerge: commit must be a hex commit id (7–64 lowercase hex digits), got ${JSON.stringify(options.commit)}`,
+        );
+      }
+      candidate = rev(`${options.commit}^{commit}`);
+      if (!candidate) {
+        throw new Error(`recordMerge: ${options.commit} does not resolve to a commit in this repository`);
+      }
+      candidateLabel = candidate.slice(0, 12);
+    }
+
+    // 2. The candidate is contained in the integration branch.
+    const contained = this._git(gitRoot, ["merge-base", "--is-ancestor", candidate, integrationTip]);
+    if (contained.status === 1) {
+      throw new Error(`recordMerge: commit ${candidateLabel} is not contained in ${where}`);
+    }
+    if (!contained.ok) {
+      throw new Error(`recordMerge: could not check that ${candidateLabel} is contained in ${where}: ${contained.stderr.trim()}`);
+    }
+
+    const parent = rev(`${candidate}^1^{commit}`);
+    if (!parent) {
+      throw new Error(
+        `recordMerge: commit ${candidateLabel} on ${where} has no parent to replay the branch onto — it cannot be a merge of "${branch}"`,
+      );
+    }
+
+    // A candidate with its first parent's tree brings nothing in: it cannot
+    // be the merge of anything, and it would match a replay that changes
+    // nothing (an empty commit made after the real merge).
+    const parentTree = rev(`${parent}^{tree}`);
+    const candidateOwnTree = rev(`${candidate}^{tree}`);
+    if (!parentTree || !candidateOwnTree) {
+      throw new Error("recordMerge: could not read the trees to compare — refusing");
+    }
+    if (candidateOwnTree === parentTree) {
+      throw new Error(
+        `recordMerge: commit ${candidateLabel} on ${where} has the same tree as its first parent — ` +
+          `it brings nothing in, so it is not the merge of "${branch}". Name the merge commit with --commit <sha>`,
+      );
+    }
+
+    // 3. The branch carries a tree change from its fork point (the point
+    //    where it left the history the candidate was built on).
+    const fork = this._git(gitRoot, ["merge-base", branchTip, parent]);
+    const forkSha = fork.ok ? fork.stdout.trim().split(/\s+/)[0] : "";
+    if (!/^[0-9a-f]{40,64}$/.test(forkSha)) {
+      throw new Error(
+        `recordMerge: branch "${branch}" shares no history with ${candidateLabel} on ${where} — no fork point`,
+      );
+    }
+    const tipTree = rev(`${branchTip}^{tree}`);
+    const forkTree = rev(`${forkSha}^{tree}`);
+    const candidateTree = rev(`${candidate}^{tree}`);
+    if (!tipTree || !forkTree || !candidateTree) {
+      throw new Error("recordMerge: could not read the trees to compare — refusing");
+    }
+    if (tipTree === forkTree) {
+      throw new Error(
+        `recordMerge: branch "${branch}" carries no tree change from its fork point (${forkSha.slice(0, 12)}) ` +
+          `relative to ${candidateLabel} on ${where} — there is nothing a merge could have brought in. ` +
+          `If the mission closed without a merge: record-merge ${id} --none --reason "<text>"`,
+      );
+    }
+
+    // 4. Replaying the branch tip onto the candidate's first parent must
+    //    reproduce the candidate's tree exactly.
+    const replay = this._git(gitRoot, ["merge-tree", "--write-tree", parent, branchTip]);
+    const replayTree = (replay.stdout || "").split(/\r?\n/)[0].trim();
+    if (replay.status === 1 && /^[0-9a-f]{40,64}$/.test(replayTree)) {
+      throw new Error(
+        `recordMerge: replaying "${branch}" onto the parent of ${candidateLabel} conflicts — ` +
+          `it does not reproduce that commit on ${where}`,
+      );
+    }
+    if (!replay.ok || !/^[0-9a-f]{40,64}$/.test(replayTree)) {
+      throw new Error(
+        "recordMerge: the replay (git merge-tree --write-tree) could not be run — refusing to record a merge " +
+          `that was not verified${replay.stderr ? `: ${replay.stderr.trim().split(/\r?\n/)[0]}` : ""} (needs git 2.38 or newer)`,
+      );
+    }
+    if (replayTree === parentTree) {
+      throw new Error(
+        `recordMerge: replaying "${branch}" onto the parent of ${candidateLabel} changes nothing — ` +
+          `that parent on ${where} already holds the whole branch, so the merge is an earlier commit. ` +
+          "Name it with --commit <sha>",
+      );
+    }
+    if (replayTree !== candidateTree) {
+      throw new Error(
+        `recordMerge: replaying "${branch}" (${branchTip.slice(0, 12)}) onto the parent of ${candidateLabel} ` +
+          `does not reproduce that commit's tree on ${where} — it is not a merge of this branch as it stands. ` +
+          "Name the merge commit with --commit <sha>, or, if the branch changed after the merge or was merged only in part, " +
+          `close with: record-merge ${id} --none --reason "<text>"`,
+      );
+    }
+
+    // 5. No other mission already records that commit.
+    const all = this.listAllMissions();
+    for (const state of STATES) {
+      for (const other of all[state] || []) {
+        const ofm = other.frontmatter || {};
+        if (ofm.id === fm.id) continue;
+        if (ofm.merge && typeof ofm.merge === "object" && ofm.merge.commit === candidate) {
+          throw new Error(
+            `recordMerge: mission ${ofm.id} already records commit ${candidate.slice(0, 12)} as its merge — one commit, one mission`,
+          );
+        }
+      }
+    }
+
+    const merge = {
+      merged: true,
+      commit: candidate,
+      branch_tip: branchTip,
+      integration_branch: integrationBranch,
+      merged_at: new Date().toISOString(),
+    };
+    this._writeMergeBlock(m, merge);
+    return { path: m.path, merge };
+  }
+
+  // recordNoMerge(id, reason) records that the mission left review without a
+  // merge (C3). The reason is required; nothing is asked of git.
+  recordNoMerge(id, reason) {
+    if (typeof reason !== "string" || reason.trim() === "") {
+      throw new Error("recordNoMerge: a non-empty reason is required");
+    }
+    const m = this.readMission(id);
+    const merge = { merged: false, reason: reason.trim() };
+    this._writeMergeBlock(m, merge);
+    return { path: m.path, merge };
+  }
+
+  _writeMergeBlock(m, merge) {
+    const frontmatter = { ...m.frontmatter, merge, updated: todayIso() };
+    this._writeFile(m.path, { frontmatter, body: m.body });
+  }
+
+  // Runs git, never throws: { ok, status, stdout, stderr }.
+  _git(cwd, args) {
+    const r = spawnSync("git", args, { cwd, encoding: "utf8", windowsHide: true });
+    return {
+      ok: !r.error && r.status === 0,
+      status: r.error ? null : r.status,
+      stdout: r.stdout || "",
+      stderr: r.stderr || (r.error ? String(r.error.message) : ""),
+    };
+  }
+
+  // The main checkout — where project config lives — for a tracker that may
+  // be rooted in a linked worktree.
+  _projectRoot(gitRoot) {
+    const r = this._git(gitRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const common = r.ok ? r.stdout.trim() : "";
+    if (common && path.basename(common) === ".git") return path.dirname(common);
+    return gitRoot;
   }
 
   // ── Internal write path ────────────────────────────────────────────────

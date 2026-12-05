@@ -241,7 +241,7 @@ Schema:
 |----------------------|------------------------------------------------------------------------------------|
 | todo → doing         | Every `depends_on` mission is in `done/`                                           |
 | doing → review       | Every level in `verification.required_levels` has a `pass` entry; evidence packet exists |
-| review → done        | Evidence packet exists; reviewer has approved                                      |
+| review → done        | Evidence packet exists; reviewer has approved; a valid `merge` block is recorded (`record-merge`, enforced by `canTransition`, 4.0.0); the codex gate when `codex.required` |
 | review → doing       | Allowed (rejected revision); workpad records the rejection reason                  |
 | any → canceled       | Allowed except from `done`; workpad records the cancellation reason                |
 
@@ -266,6 +266,8 @@ regex parsers in scripts have been retired in favor of one tested API.
 | `mission-schema.js` | Frozen constants (`STATES`, `LEVEL_IDS`, `CURRENT_SCHEMA_VERSION`), frontmatter validation, and the migration framework. No I/O. |
 | `mission-parser.js` | Frontmatter ↔ body splitting, scalar/list/nested-field accessors, acceptance-checkbox parsing, workpad-entry parsing. No I/O. |
 | `mission-tracker.js` | The `MissionTracker` class — identity (ID generation, lookup), state (FSM-validated transitions, list-by-state), dependencies (unmet/cycles), workpad (timestamped append), active-mission (read/write/clear), verification-log path resolution, and authoring (`createMission`). |
+| `project-config.js` | Reads `.dos-apes/project-config.json`. `getIntegrationBranch(root)` (default `main`; an unsafe value is refused), `resolveIntegrationRef` (local branch, then `origin/<branch>`), `resolveReviewBase` (`--base`, `integration_branch`, `diff_base` → `base_source`). 4.0.0. |
+| `review-target.js` | The one workspace resolver for L8 and the verification log: which copy of the mission file (invoking worktree, then project root → `mission_source`), which head (`workspace.branch`, declared worktree root, project root, or the invoking checkout without a mission → `head_source`; a `merge` block never changes it, `merged_as` makes the runner refuse), where the fix step runs (`resolveFixCwd`), which working-tree files, and where the codex block and the verification entry are written. 4.0.0. |
 
 **Schema versioning.** Every mission carries an implicit `schema_version`.
 Today the framework ships at version 1, with no prior versions to migrate
@@ -438,7 +440,9 @@ framework/
 ├── lib/                             # Library layer — canonical mission API
 │   ├── mission-schema.js            # Frozen constants + validation + migration
 │   ├── mission-parser.js            # Frontmatter / body / acceptance / workpad parsing
-│   └── mission-tracker.js           # MissionTracker — identity, state, deps, workpad, authoring
+│   ├── mission-tracker.js           # MissionTracker — identity, state, deps, workpad, authoring, merge record
+│   ├── project-config.js            # .dos-apes/project-config.json — integration branch (4.0.0)
+│   └── review-target.js             # Mission file + review head resolver for L8 and the verification log (4.0.0)
 ├── commands/                        # 18 slash commands
 │   ├── apes-build.md                # Mission-aware build (now invokes L8 loop pre-packet)
 │   ├── apes-feature.md
@@ -544,6 +548,7 @@ Plus: `bin/cli.js`, `package.json`, `assets/banner.txt`, `README.md`, `LICENSE`
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 4.0.0 | 2026-12 | Merge provenance, integration branch, one review-target resolver (M-0014). **Breaking:** `review → done` needs a valid `merge` block, written only by `mission-cli.js record-merge <id> [--commit <sha>]` (verified by content: `git merge-tree --write-tree` of the branch tip onto the candidate's first parent must reproduce the candidate's tree) or `record-merge <id> --none --reason`; a mission in review at upgrade needs one of the two before it can close. `.dos-apes/project-config.json` names the `integration_branch` (`lib/project-config.js`), used for worktree bases, sync, evidence diffs and the review base (`base_source`). `lib/review-target.js` resolves the mission file (invoking worktree, then project root) and the review head (`workspace.branch`, declared worktree root, project root; the invoking checkout's HEAD without a mission; a merged mission is not reviewable) for `codex-review.js`, `codex-review-loop.js` and `log-verification.js`; records carry `mission_source` and `head_source`; the L8 log entry goes to the reviewed mission, not the active one; a worktree can tighten its review but not relax it; a `codex.required` review takes settings, prompt and schema from the base revision or is refused, and is diffed against the integration branch only; the loop's fix step runs in the checkout under review (`fix_cwd_source`); shipped commands no longer pin `--base main`. M-0013 closed out. |
 | 3.9.0 | 2026-12 | Review contract from the base revision (M-0013). `codex-review.js` reads the prompt template and the review schema from the merge-base when they are tracked there, else from the working tree, each file on its own; `--contract working-tree` forces the working tree and is refused for a mission with `codex.required`; every review record carries `contract_source` (`base`, `working-tree` or `mixed`). M-0012 closed out. The planned `agy` (Antigravity CLI) provider was not built: in a headless canary run with `--sandbox` and no permission flags, agy 1.5.24 wrote a file and ran a shell command, so it cannot be used as a read-only reviewer. |
 | 3.8.0 | 2026-12 | L8 runner hardening and provider seam (M-0012). The prompt always goes on the reviewer's stdin; `provider`, `model`, `reasoning_effort` and `sandbox` must be plain tokens and shell-unsafe arguments are refused; failures are classified into six kinds (`launch_failed`, `timeout`, `terminated`, `input_too_large`, `nonzero_exit`, `invalid_output`) with the observed duration; the effort-downgrade retry fires only on a genuine rejection and never for a `codex.required` mission; reviewer settings are read from the base revision and the sandbox is forced `read-only`. The reviewer CLI sits behind an adapter interface (`codex-providers.js`) with a GitHub Copilot CLI adapter beside Codex, one shared output validator, per-provider readiness, and provenance fields on every review record. |
 | 3.7.0 | 2026-12 | Governance and dogfood-fix release (M-0007, M-0008, M-0011). M-0007 made `codex.required` a completion gate: a mission that declares it cannot move `review → done` without an `accepted` L8 verdict or a valid human adjudication. M-0008 moved the L8 default reviewer to `gpt-6.1-sol` at `high` reasoning. M-0011 fixed defects found by dogfooding 3.6.0: evidence packets no longer embed their own earlier packets, the L8 prompt fills each placeholder once in a single pass, the frontmatter parser strips inline comments and a non-boolean `codex.required` fails closed, `codex-review.js` exits 2 on an unresolvable `--mission` or an empty diff for a non-terminal mission, and a `git mv` state move stages the rewritten mission file. |

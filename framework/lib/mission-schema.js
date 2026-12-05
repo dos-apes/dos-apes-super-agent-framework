@@ -10,6 +10,7 @@
 //   CODEX_VERDICTS           — frozen array of valid codex.last_verdict values
 //   VERDICT_TO_LAST_VERDICT  — frozen map: single-shot verdict → last_verdict
 //   validateFrontmatter(fm)  → { valid, errors }
+//   validateMergeBlock(merge, errors) — pushes problems with a `merge` block
 //   migrateFrontmatter(fm)   → migrated frontmatter (idempotent; v1 → v2)
 //
 // Zero dependencies. No I/O.
@@ -183,7 +184,73 @@ function validateFrontmatter(fm) {
     validateHumanAdjudication(fm.human_adjudication, fm.codex, errors);
   }
 
+  if (fm.merge !== undefined && fm.merge !== null) {
+    validateMergeBlock(fm.merge, errors);
+  }
+
   return { valid: errors.length === 0, errors };
+}
+
+// ─── Merge provenance (M-0014 C1) ───────────────────────────────────────────
+//
+// How a mission left review. Exactly one of two shapes:
+//
+//   merge:                               merge:
+//     merged: true                         merged: false
+//     commit: <full object id>             reason: <non-empty text>
+//     branch_tip: <full object id>
+//     integration_branch: <branch name>
+//     merged_at: <ISO 8601 datetime>
+//
+// The block is optional on a mission; `review -> done` requires a valid one
+// (MissionTracker.canTransition). It is written only by
+// MissionTracker.recordMerge / recordNoMerge.
+
+const OBJECT_ID_REGEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const BRANCH_NAME_REGEX = /^[A-Za-z0-9._/-]+$/;
+const MERGED_KEYS = Object.freeze(["merged", "commit", "branch_tip", "integration_branch", "merged_at"]);
+const NOT_MERGED_KEYS = Object.freeze(["merged", "reason"]);
+
+function validateMergeBlock(merge, errors) {
+  if (typeof merge !== "object" || Array.isArray(merge)) {
+    errors.push(`merge must be an object, got ${JSON.stringify(merge)}`);
+    return;
+  }
+  if (typeof merge.merged !== "boolean") {
+    errors.push(`merge.merged must be a boolean, got ${JSON.stringify(merge.merged)}`);
+    return;
+  }
+
+  const allowed = merge.merged ? MERGED_KEYS : NOT_MERGED_KEYS;
+  const other = merge.merged ? NOT_MERGED_KEYS : MERGED_KEYS;
+  for (const key of Object.keys(merge)) {
+    if (allowed.includes(key)) continue;
+    if (other.includes(key)) {
+      errors.push(`merge.${key} is not allowed when merge.merged is ${merge.merged}`);
+    } else {
+      errors.push(`merge.${key} is not a recognised key`);
+    }
+  }
+
+  if (!merge.merged) {
+    if (typeof merge.reason !== "string" || merge.reason.trim() === "") {
+      errors.push(`merge.reason must be a non-empty string when merge.merged is false, got ${JSON.stringify(merge.reason)}`);
+    }
+    return;
+  }
+
+  for (const key of ["commit", "branch_tip"]) {
+    if (typeof merge[key] !== "string" || !OBJECT_ID_REGEX.test(merge[key])) {
+      errors.push(`merge.${key} must be a full lowercase hex object id, got ${JSON.stringify(merge[key])}`);
+    }
+  }
+  const ib = merge.integration_branch;
+  if (typeof ib !== "string" || !BRANCH_NAME_REGEX.test(ib) || ib.startsWith("-")) {
+    errors.push(`merge.integration_branch must be a plain branch name, got ${JSON.stringify(ib)}`);
+  }
+  if (typeof merge.merged_at !== "string" || !ISO_DATETIME_REGEX.test(merge.merged_at)) {
+    errors.push(`merge.merged_at must be an ISO 8601 datetime, got ${JSON.stringify(merge.merged_at)}`);
+  }
 }
 
 function validateLevelArray(value, fieldName, errors) {
@@ -527,5 +594,6 @@ module.exports = {
   ADJUDICABLE_VERDICT,
   VERDICT_TO_LAST_VERDICT,
   validateFrontmatter,
+  validateMergeBlock,
   migrateFrontmatter,
 };

@@ -3,10 +3,16 @@
 // mission-worktree.js — manage git worktrees for missions.
 //
 // Verbs:
-//   create <M-NNNN>   create .worktrees/<id> on the mission's branch (off main)
-//   sync   <M-NNNN>   rebase the worktree on origin/main; abort cleanly on conflict
+//   create <M-NNNN>   create .worktrees/<id> on the mission's branch, cut from
+//                     the integration branch
+//   sync   <M-NNNN>   rebase the worktree on the integration branch; abort
+//                     cleanly on conflict
 //   remove <M-NNNN>   remove worktree (mission must be done|canceled, no dirty changes)
 //   list              list mission worktrees with state and branch
+//
+// The integration branch is `integration_branch` in
+// .dos-apes/project-config.json (default "main"), resolved local branch
+// first, then origin/<branch> (M-0014 A2). An unsafe value refuses the verb.
 //
 // Pure Node built-ins. Never invokes a shell. All git calls go through
 // execFileSync with arg arrays, so untrusted strings cannot be concatenated
@@ -20,6 +26,7 @@ const path = require("path");
 
 const { MissionTracker, STATES } = require("../lib/mission-tracker.js");
 const parser = require("../lib/mission-parser.js");
+const { resolveIntegrationRef, getIntegrationBranch } = require("../lib/project-config.js");
 
 const PREFIX = "mission-worktree:";
 const MIN_GIT = [2, 20, 0];
@@ -184,14 +191,22 @@ function defaultWorktree(id) {
   return `.worktrees/${id}`;
 }
 
-function pickBaseRef() {
-  if (gitTry(["show-ref", "--verify", "--quiet", "refs/remotes/origin/main"]).ok) {
-    return "origin/main";
+// The integration branch as a ref: the local branch when it exists, else
+// origin's. Fails (never falls back to another branch) when the configured
+// name is unsafe or exists in neither place.
+function pickBaseRef(root) {
+  let resolved;
+  try {
+    resolved = resolveIntegrationRef(root);
+  } catch (err) {
+    fail(err.message);
   }
-  if (gitTry(["show-ref", "--verify", "--quiet", "refs/heads/main"]).ok) {
-    return "main";
+  if (!resolved) {
+    const branch = getIntegrationBranch(root);
+    fail(`no '${branch}' branch found locally or in origin — it is the integration branch ` +
+      `(.dos-apes/project-config.json, default "main"); create it before using mission worktrees`);
   }
-  fail("no 'main' branch found locally or in origin — set up main before creating mission worktrees");
+  return resolved;
 }
 
 // ─── Verbs ──────────────────────────────────────────────────────────────────
@@ -216,7 +231,7 @@ function cmdCreate(id) {
     "show-ref", "--verify", "--quiet", `refs/heads/${branch}`,
   ]).ok;
 
-  const base = pickBaseRef();
+  const base = pickBaseRef(root).ref;
 
   const result = branchExists
     ? gitTry(["worktree", "add", worktreeAbs, branch])
@@ -246,15 +261,30 @@ function cmdSync(id) {
     fail(`uncommitted changes in ${worktreeRel} — commit or stash before sync`);
   }
 
-  const fetch = gitTry(["-C", worktreeAbs, "fetch", "origin", "main"]);
-  if (!fetch.ok) fail(`fetch failed: ${fetch.stderr}`);
+  // Validate the integration branch before anything touches the worktree.
+  let integration;
+  try {
+    integration = getIntegrationBranch(root);
+  } catch (err) {
+    fail(err.message);
+  }
 
-  const rebase = gitTry(["-C", worktreeAbs, "rebase", "origin/main"]);
+  // Refresh origin's copy when there is an origin. A repository with no
+  // origin remote syncs against the local branch alone.
+  if (gitTry(["-C", worktreeAbs, "remote", "get-url", "origin"]).ok) {
+    const fetch = gitTry(["-C", worktreeAbs, "fetch", "origin", integration]);
+    if (!fetch.ok) fail(`fetch failed: ${fetch.stderr}`);
+  }
+
+  // Resolved after the fetch, so a branch that exists only on origin is seen.
+  const target = pickBaseRef(root).ref;
+
+  const rebase = gitTry(["-C", worktreeAbs, "rebase", target]);
   if (!rebase.ok) {
     gitTry(["-C", worktreeAbs, "rebase", "--abort"]);
     fail(`rebase failed and was aborted (worktree restored to pre-rebase state): ${rebase.stderr}`);
   }
-  info(`synced ${worktreeRel} on origin/main`);
+  info(`synced ${worktreeRel} on ${target}`);
 }
 
 function cmdRemove(id) {

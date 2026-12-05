@@ -2,7 +2,7 @@
 id: M-0013
 schema_version: 2
 title: L8 agy adapter, contract from base, M-0012 closeout
-state: review
+state: done
 created: 2026-12-05
 updated: 2026-12-05
 workspace:
@@ -34,7 +34,8 @@ Each of C1 to C4 is its own commit.
 
 ## Acceptance
 
-- [ ] C1: Provider "agy" (Antigravity CLI) behind the existing adapter seam.
+- [ ] C1 (not built, by ruling: agy canary failed): Provider "agy"
+      (Antigravity CLI) behind the existing adapter seam.
       First run `agy --help` and `agy models` and record what they show.
       - Prompt on stdin only: `--input-format stream-json`, one JSON line
         `{"event":"user","message":{"content":<prompt>}}`. Never `-p` with
@@ -69,6 +70,11 @@ Each of C1 to C4 is its own commit.
 - [x] C4: M-0012 closeout: tick H1-H6 and A1-A7; add the reviewer
       confirmation workpad entry verbatim; move review -> done via
       MissionTracker.
+- [x] G1: (second-pass ruling) `--contract working-tree` is refused when
+      `--mission` names a mission whose `codex.required` is true or
+      non-boolean.
+- [ ] G3 (not built, by ruling: agy canary failed): (second-pass ruling)
+      the agy provider, conditional on the G2 canary.
 
 ## Implementation notes
 
@@ -106,3 +112,12 @@ Renaming codex, findings caps, slicing, dependency enforcement, forwarding
 - G3: not built, as G2 rules. C1 stays unticked. No smoke.
 - G4: CHANGELOG [3.9.0], ARCHITECTURE rows, config README, skill, runner header and `--help`. `npm test` 591 passed, 0 failed. `npm pack --dry-run` 92 files.
 - Evidence and deviations: `_planning/M-0013-gate-report.md`, "Second pass".
+
+### 2026-12-05 17:15
+2026-12-05 Reviewer confirmation (CPO review, Claude Desktop; approved
+by Allen). PR #31 was approved on the builder's two reports, the test
+counts and passing CodeQL. The reviewer read the committed canary
+stream for secrets and, after merge, confirmed the required-mission
+--contract refusal is present on main. The diff was not otherwise read
+by the reviewer. npm test 591 passed / 0 failed, local, Windows only.
+Merged as d59092b, PR #31.

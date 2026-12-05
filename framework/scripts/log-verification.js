@@ -11,9 +11,13 @@
 //   [details]   optional JSON string with level-specific freeform fields
 //
 // Behavior:
-//   - Reads the active mission ID from .planning/active-mission (single line).
-//   - Locates the mission file under .planning/missions/<state>/M-NNNN-*.md.
-//   - Appends a JSONL record to .planning/missions/<state>/M-NNNN/verification.jsonl.
+//   - Reads the active mission ID from .planning/active-mission (single line):
+//     the checkout this script is run in first (a mission worktree has its
+//     own), then the project root's (lib/review-target.js, M-0014 B).
+//   - Locates the mission file under .planning/missions/<state>/M-NNNN-*.md,
+//     in the same order: the invoking checkout, then the project root.
+//   - Appends a JSONL record to <state>/M-NNNN/verification.jsonl beside the
+//     mission file copy that was found.
 //   - Graceful degradation: if the active-mission file is missing/unreadable,
 //     the mission cannot be located, or the log cannot be written, this script
 //     prints a warning to stderr and exits 0 — it never fails the caller.
@@ -25,24 +29,11 @@
 const fs = require("fs");
 const path = require("path");
 
-const { MissionTracker } = require("../lib/mission-tracker.js");
+const reviewTarget = require("../lib/review-target.js");
 
 const PREFIX = "log-verification:";
 
-const LEVEL_NAMES = {
-  "L0":   "Build",
-  "L0.5": "Auto Code Review",
-  "L1":   "Static Analysis",
-  "L1.5": "Documentation Drift",
-  "L2":   "Unit Tests",
-  "L2.5": "Coverage Gate",
-  "L3":   "Integration Tests",
-  "L4":   "UI Integration",
-  "L5":   "Security Scan",
-  "L6":   "E2E / Browser",
-  "L7":   "Visual Regression",
-  "L8":   "Adversarial Review",
-};
+const { LEVEL_NAMES } = reviewTarget;
 
 const OUTCOMES = new Set(["pass", "fail", "skip"]);
 
@@ -64,22 +55,6 @@ function findRepoRoot(start) {
     const parent = path.dirname(dir);
     if (parent === dir) return null;
     dir = parent;
-  }
-}
-
-function appendRecord(file, record) {
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-  } catch (err) {
-    warn(`could not create ${path.dirname(file)}: ${err.message}`);
-    return false;
-  }
-  try {
-    fs.appendFileSync(file, JSON.stringify(record) + "\n");
-    return true;
-  } catch (err) {
-    warn(`could not append to ${file}: ${err.message}`);
-    return false;
   }
 }
 
@@ -123,38 +98,28 @@ function main() {
     return;
   }
 
-  const tracker = new MissionTracker({
-    root: path.join(root, ".planning", "missions"),
-  });
+  const projectRoot = reviewTarget.findProjectRoot(root);
+  const active = reviewTarget.resolveActiveMission({ invokingRoot: root, projectRoot, warn });
 
-  const id = tracker.getActiveMission();
-  if (!id) {
+  if (!active.id) {
     warn("no active mission — skipping log");
     return;
   }
-
-  const mission = tracker.findMissionById(id);
-  if (!mission) {
-    warn(`active mission ${id} not found in .planning/missions/ — skipping log`);
+  if (!active.mission) {
+    warn(`active mission ${active.id} not found in .planning/missions/ — skipping log`);
     return;
   }
 
-  const logFile = tracker.getVerificationLogPath(id);
-
   const durationEnv = process.env.VERIFICATION_DURATION_MS;
-  const duration_ms = durationEnv && /^\d+$/.test(durationEnv) ? Number(durationEnv) : null;
+  const durationMs = durationEnv && /^\d+$/.test(durationEnv) ? Number(durationEnv) : null;
 
-  const record = {
-    timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-    level,
-    level_name: LEVEL_NAMES[level],
-    outcome,
-    duration_ms,
-    details,
-    summary,
-  };
+  const record = reviewTarget.buildVerificationRecord({ level, outcome, summary, details, durationMs });
 
-  appendRecord(logFile, record);
+  try {
+    reviewTarget.appendVerificationRecord(active.mission, record);
+  } catch (err) {
+    warn(`could not append to ${reviewTarget.verificationLogPath(active.mission)}: ${err.message}`);
+  }
 }
 
 try {

@@ -96,7 +96,7 @@ node scripts/log-verification.js L2.5 pass \
   '{"runner":"vitest","threshold":80,"lines":82,"branches":78,"functions":85}'
 ```
 
-The helper resolves the active mission ID by reading `.planning/active-mission` (a one-line file written when a mission transitions to `doing`).
+The helper resolves the active mission ID by reading `.planning/active-mission` (a one-line file written when a mission transitions to `doing`): the checkout it is run in first — a mission worktree has its own — then the main checkout's. The mission file is located in the same order, and the record is appended beside the copy that was found.
 
 ### Graceful degradation contract
 

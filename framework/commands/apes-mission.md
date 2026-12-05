@@ -27,6 +27,8 @@ node scripts/mission-cli.js show       <M-NNNN>
 node scripts/mission-cli.js move       <M-NNNN> <new-state>
 node scripts/mission-cli.js workpad    <M-NNNN> "<note>"
 node scripts/mission-cli.js update     <M-NNNN> --field <key>=<value>
+node scripts/mission-cli.js record-merge <M-NNNN> [--commit <sha>]
+node scripts/mission-cli.js record-merge <M-NNNN> --none --reason "<text>"
 node scripts/mission-cli.js deps       <M-NNNN>
 node scripts/mission-cli.js can-transition <M-NNNN> <new-state>
 node scripts/mission-cli.js next-id
@@ -170,6 +172,31 @@ fields atomically with the file move. Allowed transitions:
 | done    | (terminal)             | Done is immutable                         |
 | canceled| (terminal)             | Canceled never reopens                    |
 
+### Closing a mission (`review` → `done`)
+
+The CLI refuses `move <id> done` until the mission records how it left
+review. **Closeout order** — four steps, in this order:
+
+1. **Merge** the mission's pull request into the integration branch, and
+   update the local copy of that branch.
+2. **Record the merge:**
+
+   ```bash
+   node scripts/mission-cli.js record-merge "$ID"                 # the integration branch's tip is the merge
+   node scripts/mission-cli.js record-merge "$ID" --commit <sha>  # other work has landed since
+   ```
+
+   The branch comes from the mission's `workspace.branch` and the
+   integration branch from `.dos-apes/project-config.json`; neither can
+   be passed. Exit `3` means the merge could not be verified — print the
+   message and stop; do not work around it.
+3. **Move the mission to done:** `node scripts/mission-cli.js move "$ID" done`.
+4. **Delete the branch** only after step 2 — `record-merge` needs it.
+
+A mission that closes without a merge replaces step 2 with
+`node scripts/mission-cli.js record-merge "$ID" --none --reason "<text>"`.
+The reason is required. See `missions.md` → Merge record.
+
 ### Preconditions to check before invoking `move`
 
 The CLI enforces FSM legality but **does not** validate semantic
@@ -285,7 +312,8 @@ node scripts/mission-worktree.js create M-0001
 /apes-evidence M-0001
 /apes-mission move M-0001 review
 
-# 7. Approve and land
+# 7. Approve and land: merge the PR, record the merge, then close
+node scripts/mission-cli.js record-merge M-0001
 /apes-mission move M-0001 done
 
 # OR — reject and send back

@@ -35,7 +35,7 @@ All four verbs are invoked as `node scripts/mission-worktree.js <verb> [args]` f
 node scripts/mission-worktree.js create M-0001
 ```
 
-Reads `.planning/missions/<state>/M-0001-*.md`, extracts `workspace.branch` and `workspace.worktree` from frontmatter (defaulting to `feat/m-0001-<slug>` and `.worktrees/M-0001`), then runs `git worktree add`. Base ref is `origin/main` if available, otherwise `main`. Refuses if the worktree path already exists.
+Reads `.planning/missions/<state>/M-0001-*.md`, extracts `workspace.branch` and `workspace.worktree` from frontmatter (defaulting to `feat/m-0001-<slug>` and `.worktrees/M-0001`), then runs `git worktree add`. The base is the integration branch: `integration_branch` in `.dos-apes/project-config.json` (default `main`), taken from the local branch when it exists, otherwise from `origin/<branch>`. A value that is not a plain branch name refuses the verb. Refuses if the worktree path already exists.
 
 The mission file may be in any state when `create` runs — typically `todo` (about to start) or `doing` (already in flight). The script does not move the mission file; that is the orchestrator's job.
 
@@ -45,9 +45,9 @@ The mission file may be in any state when `create` runs — typically `todo` (ab
 node scripts/mission-worktree.js sync M-0001
 ```
 
-Fetches `origin/main` and rebases the worktree's branch on top of it. **Refuses** if the worktree has uncommitted changes (rebase would clobber them). On rebase conflict, runs `git rebase --abort` to restore the worktree to its pre-rebase state and exits non-zero — the worktree is *never* left in a partial-rebase state.
+Fetches the integration branch from `origin` (when there is an `origin` remote) and rebases the worktree's branch on top of it: on the local branch when it exists, otherwise on `origin/<branch>`. Fast-forward your local integration branch first if you want origin's latest. **Refuses** if the worktree has uncommitted changes (rebase would clobber them). On rebase conflict, runs `git rebase --abort` to restore the worktree to its pre-rebase state and exits non-zero — the worktree is *never* left in a partial-rebase state.
 
-Use `sync` before submitting a mission to `review` so the diff lands cleanly on top of the latest `main`.
+Use `sync` before submitting a mission to `review` so the diff lands cleanly on top of the latest integration branch.
 
 ### remove
 
@@ -61,6 +61,8 @@ Removes the worktree directory and unregisters it from git. Two preconditions, b
 2. The worktree must have no uncommitted changes. Anything else → exit non-zero.
 
 If the worktree directory is already gone (manually deleted, machine wiped, etc.), `remove` runs `git worktree prune` to clean up the registry and exits zero.
+
+**Closeout order.** `remove` comes at the end of closing a mission, and the branch outlives the worktree until the merge is on record: (1) merge the pull request into the integration branch; (2) `node scripts/mission-cli.js record-merge M-0001` (or `--none --reason "<text>"` when nothing was merged); (3) move the mission to `done`; (4) `remove` the worktree and, if you want, delete the branch. `record-merge` replays the branch tip to prove the merge, so a branch deleted before step 2 cannot be recorded as merged. See `missions.md` → Merge record.
 
 ### list
 

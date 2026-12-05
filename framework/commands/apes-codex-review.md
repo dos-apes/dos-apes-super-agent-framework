@@ -17,7 +17,7 @@ Before this command can do anything but report a skip:
 2. **Authenticated.** Run `codex login` once per machine (Codex), or sign in to the Copilot CLI (Copilot).
 3. **L8 enabled.** `.dos-apes/codex-review-config.json` must have `"enabled": true`. Use `/apes-codex-review --enable` to flip it.
 4. **Readiness verified.** For `codex`, `node scripts/codex-check.js` must report `{"ok": true}`: the configured model has to honor `--output-schema`. For `copilot`, the binary has to answer `--version`. Cached for 24 hours per provider and model.
-5. **Inside a git repo** with a `main` (or other configured `diff_base`) branch ahead of which this branch has commits.
+5. **Inside a git repo** with a `main` branch (or the branch named by `integration_branch` in `.dos-apes/project-config.json`, or by `diff_base`) ahead of which this branch has commits.
 
 If any prerequisite is missing, the underlying scripts fail open with a `skipped` result — they will not crash the session.
 
@@ -56,7 +56,7 @@ Read `$ARGUMENTS`. Determine which subcommand was invoked using these rules, top
 4. Contains `--loop` → handle in STEP 6 (loop mode).
 5. Otherwise → handle in STEP 5 (single-shot mode).
 
-Extract `--mission <id>` and `--base <ref>` if present and pass them through to the underlying scripts.
+Extract `--mission <id>` and `--base <ref>` if present and pass them through to the underlying scripts. Do **not** add `--base` when the caller did not give one: without it the scripts use the project's integration branch (`.dos-apes/project-config.json`), and a pinned base would override it.
 
 ---
 
@@ -103,17 +103,19 @@ cat .dos-apes/codex-reviews/result.json 2>/dev/null || echo "(no review run yet)
 
 ## STEP 5 — Single-shot mode (default)
 
-Invoke `scripts/codex-review.js` with `--base <ref>` (default `main`). The script handles all the prerequisite logic and emits a JSON result.
+Invoke `scripts/codex-review.js`. Without `--base` the diff base is the project's integration branch (`integration_branch` in `.dos-apes/project-config.json`, local branch first, then `origin/<branch>`), then the reviewer config's `diff_base`. The script handles all the prerequisite logic and emits a JSON result.
 
 ```bash
-node scripts/codex-review.js --base main
+node scripts/codex-review.js
 ```
 
 Or with a mission:
 
 ```bash
-node scripts/codex-review.js --base main --mission M-0042
+node scripts/codex-review.js --mission M-0042
 ```
+
+Only when the caller passed `--base <ref>`, forward it: `node scripts/codex-review.js --base <ref>`.
 
 After it returns:
 
@@ -169,19 +171,19 @@ Invoke `scripts/codex-review-loop.js`. The loop will:
 5. Re-review. Repeat up to `max_iterations` (default 3).
 
 ```bash
-node scripts/codex-review-loop.js --base main
+node scripts/codex-review-loop.js
 ```
 
 With overrides:
 
 ```bash
-node scripts/codex-review-loop.js --base main --mission M-0042 --max-iterations 5
+node scripts/codex-review-loop.js --mission M-0042 --max-iterations 5
 ```
 
 Report-only (skip the fix step):
 
 ```bash
-node scripts/codex-review-loop.js --base main --no-fix
+node scripts/codex-review-loop.js --no-fix
 ```
 
 After the loop returns, **read `.dos-apes/codex-reviews/result.json`** and surface the terminal state to the user. The six terminal states are documented in `.claude/skills/cross-model-review.md` — refer to that skill for the per-state user-visible signal.

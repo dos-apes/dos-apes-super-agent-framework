@@ -6,6 +6,206 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] — 2026-12-05
+
+The **merge-provenance release**. One mission ships: M-0014, in three parts.
+A project can name its integration branch; the L8 review, its loop and the
+verification log resolve the mission file and the head to review through one
+resolver, so they behave the same from the main checkout and from a mission
+worktree; and a mission cannot close until it records how it left review.
+M-0013 is closed out.
+
+### Breaking
+
+- **`review → done` needs a merge record.** `mission-cli.js move <id> done`
+  (and `MissionTracker.moveMissionState` / `canTransition`) now refuses a
+  mission that has no valid `merge` block in its frontmatter.
+- **Migration.** A mission that is in `review/` when you upgrade needs one
+  of these before it can close:
+
+  ```bash
+  # its branch was merged into the integration branch
+  node scripts/mission-cli.js record-merge M-NNNN [--commit <sha>]
+  # it closes without a merge
+  node scripts/mission-cli.js record-merge M-NNNN --none --reason "<text>"
+  ```
+
+  The first form verifies the merge against git and needs the mission
+  branch to still exist; if the branch is already deleted, restore it or use
+  `--none --reason`. Missions already in `done/` or `canceled/` are not
+  touched and need nothing.
+- **Closeout order is now: merge, `record-merge`, move to done, then delete
+  the branch.** Deleting the branch first makes the merge unrecordable.
+- **A required review is diffed against the integration branch only.** For
+  a mission that requires L8 the base is `integration_branch` from the main
+  checkout's `.dos-apes/project-config.json`, else `main`, resolved locally
+  first and then as `origin/<branch>`. The reviewer config's `diff_base` is
+  ignored. `--base` is accepted only when it resolves to the same commit
+  as that ref; anything else exits 1 (`refused: "base"`) naming both.
+  **Migration:** drop `--base` from required reviews, or set
+  `integration_branch` to the branch you review against.
+- **A required review needs the workspace declared in the main checkout's
+  copy of the mission.** When the main checkout has its own copy of a
+  mission that requires L8 and that copy has no `workspace` block, a review
+  started from the mission's worktree exits 1 (`refused: "workspace"`).
+  **Migration:** declare `workspace.branch` in the main checkout's copy. A
+  mission that exists only in its worktree is unchanged.
+- **A merged mission is not reviewable.** When the mission's `merge` block
+  says `merged: true`, `codex-review.js` exits 2 with "already merged as
+  <sha>; review precedes merge". **Migration:** run the review before
+  `record-merge`.
+- **A required review has no working-tree fallback.** For a mission whose
+  `codex.required` is `true` or non-boolean (in any copy of the mission),
+  `.dos-apes/codex-review-config.json`, `codex-review-prompt.md` and
+  `codex-review-schema.json` must all be tracked at the base revision. If
+  one is not, `codex-review.js` exits 1 (`refused: "required_base"`), names
+  the missing file and says it must be on the integration branch first.
+  **Migration:** commit the three files to the integration branch before
+  running a required review. Missions that do not require L8, and reviews
+  without `--mission`, keep the fallback.
+- **The `merge` frontmatter key is reserved.** A mission file that already
+  uses a top-level `merge` key for something else fails validation on its
+  next write.
+
+**Other behaviour changes consumers will notice.**
+
+- **The L8 entry in the verification log goes to the reviewed mission.**
+  It used to go to whichever mission was active. A review of one mission
+  run while another was active was logged against the wrong one.
+- **A review started in a mission worktree reads that worktree.** The
+  mission file, the reviewer config, the prompt template and the schema
+  come from the worktree when it has them, and the codex block and workpad
+  entry are written to the worktree's copy of the mission. Files tracked at
+  the base revision still win (3.8.0, 3.9.0).
+- **A worktree can tighten its own review, not relax it.** Its config
+  cannot turn L8 off when the main checkout enables it; `codex.required`
+  holds when either copy of the mission declares it; and the loop now
+  treats a malformed `codex.required` as required, as the runner does.
+- **Without `--base`, a configured `integration_branch` outranks the
+  reviewer config's `diff_base`.** A project that does not set the key sees
+  no change. The branch is resolved locally first, then as
+  `origin/<branch>`; when neither exists the review is refused, naming both.
+- **`/apes-codex-review`, `/apes-build` and `/apes-verify` no longer pass
+  `--base main`.** The configured integration branch applies. A project
+  without `.dos-apes/project-config.json` falls through to `diff_base` for
+  reviews that are not required (see `codex-review-config.README.md`, Known
+  limits); required reviews use `main`.
+- **A review without `--mission` reviews the checkout it was started in.**
+  From a mission worktree that is the worktree's `HEAD`, not the main
+  checkout's. `head_source` is `invoking-checkout`.
+- **A `merge` block never changes which head or base is reviewed.** See
+  Breaking for a mission already merged.
+- **The loop's fix step runs in the checkout whose `HEAD` is under
+  review:** the mission's worktree when the mission declares one and that
+  path is a worktree root, otherwise the checkout the loop was started in.
+  It is the main checkout only when that is the one. The loop's result
+  carries `fix_cwd_source` (`mission-worktree` or `invoking-checkout`). A
+  mission worktree that is not checked out on the reviewed branch is not
+  touched: the loop ends `no-progress`, naming the branch found and the
+  branch expected.
+- **`mission-worktree.js sync` rebases on the integration branch, local
+  first, then `origin/<branch>`**, and no longer fails when the repository
+  has no `origin` remote.
+
+**Measured on this release.** Full `npm test`: 807 passed / 0 failed, local
+run on Windows.
+
+### Added — M-0014 A: integration branch
+
+- **`.dos-apes/project-config.json`** with one key,
+  `{ "integration_branch": "<name>" }`. The installer copies a template
+  naming `main` when the file is absent, and asks no new question.
+- **New shipped `lib/project-config.js`.** `getIntegrationBranch(root)`
+  returns the configured branch, or `main` when the file or the key is
+  absent or unreadable. A value that does not match `^[A-Za-z0-9._/-]+$`,
+  or that starts with `-`, is refused by every caller.
+- **`mission-worktree.js`** cuts worktrees from, and `sync` rebases on, the
+  integration branch; **`evidence-packet.js`** diffs against it. Both
+  prefer the local branch, then `origin/<branch>`.
+- **`codex-review.js` base order:** `--base`, then `integration_branch`
+  (when the key is set), then the reviewer config's `diff_base`. Every
+  record carries `base_source`: `flag`, `integration_branch`, `diff_base`
+  or `default`. A required review skips the first and third: see Breaking.
+  Reviews read the
+  integration branch from the main checkout's project config only, so a
+  branch cannot choose its own base, and resolve it local-then-origin like
+  every other use; neither ref existing is a refusal.
+
+### Changed — M-0014 B: one review-target resolver
+
+- **New shipped `lib/review-target.js`**, used by `codex-review.js`,
+  `codex-review-loop.js` and `log-verification.js`.
+- **Mission lookup:** the invoking worktree's planning directory, then the
+  project root's. A mission that exists only on its branch is found when
+  the review runs from that worktree.
+- **Review head, in order:** the mission's `workspace.branch` when that ref
+  resolves; else `HEAD` of the declared worktree when that path is a
+  worktree root; else the project root's `HEAD`. Without `--mission` the
+  head is the invoking checkout's `HEAD`. A `merge` block plays no part.
+- **A required review comes from the base or not at all.** See Breaking.
+- **The fix step runs where the reviewed `HEAD` is** (`fix_cwd_source`).
+- **The declared worktree path** must be relative, inside the project root,
+  without a `..` segment, matching `^[A-Za-z0-9._/-]+$`. Anything else, or
+  a plain directory at that path, degrades to the project root with a
+  warning.
+- **The loop's fixer-progress check reads the same head.** A fix committed
+  on the mission branch counts as progress from either checkout.
+- **Writes follow the mission copy that was found:** the codex block, the
+  loop's workpad entry and the L8 verification entry, the last in that
+  mission's own companion directory.
+- **Every review record carries `mission_source`**
+  (`invoking-worktree`, `project-root`, `none`) **and `head_source`**
+  (`workspace-branch`, `declared-worktree`, `project-root`,
+  `invoking-checkout`), **and `head_sha` and `head_ref`**: the exact commit
+  reviewed and the ref it was reached by. All four are also on the stdout
+  envelope and in the L8 log entry.
+
+### Added — M-0014 C: merge provenance
+
+- **Frontmatter block `merge`**, validated on every write:
+  `{ merged: true, commit, branch_tip, integration_branch, merged_at }` or
+  `{ merged: false, reason }`.
+- **`mission-cli.js record-merge <id> [--commit <sha>]`.** The mission
+  branch comes only from the mission's `workspace.branch` and the
+  integration branch only from project config; a flag that supplies either
+  is rejected. The candidate defaults to the integration branch's tip. The
+  merge is recorded only when the declared branch resolves, the candidate is
+  contained in the integration branch, the branch carries a tree change from
+  its fork point, the candidate's tree differs from its first parent's,
+  replaying the branch tip onto that parent with
+  `git merge-tree --write-tree` changes the parent's tree and reproduces the
+  candidate's tree exactly, and no other mission already records that
+  commit. If the replay cannot be run, it refuses. Needs git 2.38 or newer.
+  When it refuses while `origin/<branch>` is ahead of the local integration
+  branch, the message says to pull first.
+- **`record-merge <id> --none --reason "<text>"`** records
+  `merged: false`. A non-empty reason is required.
+- **`canTransition` refuses `review → done` without a valid block**, with a
+  message giving both commands. The codex gate still applies.
+- **The block has no other writer.** `update --field merge=…`,
+  `updateFrontmatter` and `writeMission` refuse to add, change or remove it.
+- **Docs:** `missions.md`, `apes-mission.md` and `worktrees.md` state the
+  closeout order.
+
+### Changed — M-0014 K: M-0013 closeout
+
+- M-0013 moved `review → done` with the reviewer confirmation in its
+  workpad. C1 and G3 are marked not built, by ruling: the agy canary failed.
+
+### Tests — M-0014
+
+- `integration-branch.test.js` (new, 39 tests), `review-target.test.js`
+  (new, 91 tests), `merge-provenance.test.js` (new, 75 tests), in fixture
+  repositories with real git worktrees and real merges (squash, merge
+  commit, fast-forward). `cli.test.js` +6, `mission-closeout.test.js` +5.
+- Seven `mission-tracker.test.js` tests that moved a mission
+  `review → done` without a merge record now seed one; one
+  `review-target.test.js` test written earlier in the mission, which let a
+  worktree config turn L8 off, was reversed.
+- Three required-mission fixtures in `codex-review-contract.test.js` and
+  `codex-review-hardening.test.js` now track the config, prompt and schema
+  at the base.
+
 ## [3.9.0] — 2026-12-04
 
 The **review-contract release**. One mission ships: M-0013. The prompt

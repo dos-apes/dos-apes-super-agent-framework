@@ -57,7 +57,7 @@ To review with the working-tree copies on purpose, for example while you are
 changing the template itself, pass `--contract working-tree`:
 
 ```bash
-node scripts/codex-review.js --base main --contract working-tree
+node scripts/codex-review.js --contract working-tree
 ```
 
 The record then says `contract_source: "working-tree"`. The flag changes the
@@ -158,8 +158,16 @@ severities are reported in the final summary but do not extend the loop.
 Valid values: `"low"`, `"medium"`, `"high"`, `"critical"`.
 
 ### `diff_base` *(string, default `"main"`)*
-Git ref the reviewer diffs against. Override per-branch when working off a
-release branch (e.g. `"release/2026-q2"`).
+Git ref the reviewer diffs against when neither `--base` nor the project's
+integration branch supplies one. The order is: `--base`, then
+`integration_branch` in the main checkout's `.dos-apes/project-config.json`
+when that file sets it (a mission worktree's copy is never read), then
+`diff_base`. Every review record says which one was used
+(`base_source`: `flag`, `integration_branch`, `diff_base` or `default`). A
+review of a mission that requires L8 ignores `diff_base` and takes `--base`
+only when it names the integration branch's commit: see Trust model. New installs
+get a `project-config.json` naming `main`, so on those `diff_base` is only
+reached if the key is removed.
 
 ### `timeout_seconds` *(integer, default `300`)*
 Per-invocation timeout in seconds. Each iteration of the loop spawns a new
@@ -184,8 +192,72 @@ and printed to stdout. Beside the reviewer's own fields (`verdict`,
 | `effort_used`     | The reasoning effort that actually ran, or `cli-default`           |
 | `settings_source` | `base` or `working-tree` — where the settings above came from      |
 | `contract_source` | `base`, `working-tree` or `mixed` — where the prompt template and the schema came from (3.9.0) |
+| `base_source`     | `flag`, `integration_branch`, `diff_base` or `default` — what supplied the diff base |
 | `base_sha`        | The merge-base commit the diff and the settings were taken against |
+| `mission_source`  | `invoking-worktree`, `project-root` or `none` — which copy of the mission file was read |
+| `head_sha`, `head_ref` | the exact commit reviewed, and the ref it was reached by (a branch name, or `HEAD` for a detached checkout) |
+| `head_source`     | `workspace-branch`, `declared-worktree`, `project-root`, or `invoking-checkout` (no mission) — what was reviewed |
 | `prompt_chars`    | Length of the prompt sent to the reviewer                          |
+
+### Where a review looks
+
+The same rules apply to `codex-review.js`, `codex-review-loop.js` and
+`log-verification.js`, whether they are started in the main checkout or in
+a mission worktree:
+
+- **Mission file.** The planning directory of the checkout the command was
+  started in, then the main checkout's. A mission that exists only on its
+  branch is found from that branch's worktree.
+- **Head.** The mission's `workspace.branch` when that ref resolves; else
+  `HEAD` of its declared `workspace.worktree` when that path is the root of
+  a git worktree of this repository; else the main checkout's `HEAD`. A
+  `merge` block never changes the head or the base. A mission whose block
+  says `merged: true` is not reviewable: the run exits 2 with "already
+  merged as <sha>; review precedes merge". The
+  declared worktree path must be relative, inside the project, without a
+  `..` segment, and match `^[A-Za-z0-9._/-]+$`; anything else, or a plain
+  directory at that path, falls back to the main checkout with a warning.
+  Without `--mission` the head is the `HEAD` of the checkout the command
+  was started in — from a worktree, that worktree's.
+- **Working-tree files.** The reviewer config, the prompt template and the
+  schema are read from the checkout the command was started in when it has
+  them, else from the main checkout. (Files tracked at the base revision
+  still win, as described above.) The integration branch is always read
+  from the main checkout's `project-config.json`.
+- **A branch can tighten its own review, not relax it.** A worktree's files
+  sit on the branch under review. Its config cannot turn L8 off when the
+  main checkout's config enables it; `codex.required` holds when either
+  copy of the mission declares it; and when the main checkout has a copy of
+  the mission, its `workspace` block decides what is reviewed.
+- **A required review comes from the base, or is refused.** For a mission
+  whose `codex.required` is `true` or non-boolean, the reviewer config, the
+  prompt template and the schema must all be tracked at the base revision.
+  There is no working-tree fallback: if one is missing the run exits 1 with
+  `refused: "required_base"`, names the file, and says to commit it to the
+  integration branch first. Other reviews keep the fallback above.
+- **A required review's base is the integration branch only.**
+  `integration_branch` from the main checkout's project config, else
+  `main`, local branch first, then `origin/<branch>`. `diff_base` is
+  ignored. `--base` is accepted only when it resolves to the same commit;
+  otherwise the run exits 1 with `refused: "base"`, naming both.
+- **A required review's branch comes from the main checkout's copy of the
+  mission.** When the main checkout has its own copy and that copy has no
+  `workspace` block, the run exits 1 with `refused: "workspace"` and says
+  to declare it there. A mission that exists only in its worktree is
+  unchanged.
+- **Writes.** The codex block, the loop's workpad entry and the L8
+  verification entry go to the mission copy that was found, and to that
+  mission's own `<state>/<id>/` directory. Review files and `result.json`
+  stay under the main checkout's `.dos-apes/codex-reviews/`.
+- **Fix step.** The loop runs the fixer in the checkout whose `HEAD` is
+  under review: the mission's declared worktree when that path is a
+  worktree root, else the checkout the loop was started in. It records
+  which in `fix_cwd_source` (`mission-worktree` or `invoking-checkout`). A
+  mission worktree that is not checked out on the reviewed branch is left
+  alone: the loop ends `no-progress`, naming the branch found and the
+  branch expected. It
+  decides whether the fixer made progress by re-reading the same head, so a
+  fix committed on the mission branch counts from either checkout.
 
 The reviewer's output is validated the same way for every provider, against
 the review schema (`.dos-apes/codex-review-schema.json`, from the place
@@ -199,6 +271,41 @@ Two rules hold whatever the schema says: `verdict` is `accept`, `revise`
 or `reject`, and `line_range.start` is not after `line_range.end`.
 Output that fails is `invalid_output`: it is not retried and no record is
 written.
+
+## Trust model
+
+What a **required** review (a mission with `codex.required`) guarantees:
+
+- The reviewer settings, the contract (prompt template and schema) and the
+  diff base all come from the integration branch: the settings and the
+  contract as committed at the merge-base with it, the base as
+  `integration_branch` in the main checkout's `project-config.json`, else
+  `main`.
+- None of them can be lowered from the branch under review. Its own config,
+  prompt, schema, `diff_base`, mission copy or `--base` cannot turn the
+  review off, point it at another base or swap the contract; a mismatch is
+  a refusal, not a fallback.
+
+What it does not guarantee:
+
+- The runner, the provider adapters and every input live in the same
+  repository. Whoever can change the integration branch, or the scripts on
+  disk, can change the review. This is a guard against a branch relaxing
+  its own review, not against the repository's owner.
+- Without worktrees the branch **is** the working copy: the scripts that
+  run and the main checkout's `project-config.json` are the branch's own.
+  The base-revision rules still hold; "the main checkout's copy" then means
+  the branch's.
+- It says nothing about the quality of the review itself.
+
+Every record carries `base_sha`, `base_source`, `settings_source`,
+`contract_source`, `mission_source` and `head_source`, so a reviewer can
+check where each input came from. For a required review expect
+`settings_source: base`, `contract_source: base`, `base_source`
+`integration_branch` or `default`, and a `base_sha` that is on the
+integration branch. A mission that exists only in its worktree declares its
+workspace on the branch itself, so there the branch names what is reviewed;
+`head_sha`, `head_ref` and `base_sha` identify exactly what was reviewed.
 
 ## Failures
 
@@ -230,13 +337,20 @@ directory are arguments) contains one of `& | < > ^ % ! ( )`.
   example a project under `C:UsersName (Work)${T}. Move the project or
   point `TEMP` at a path without those characters, or install the reviewer
   as a native executable.
-- **Pass `--base` explicitly.** Reviewer settings are read from the
-  merge-base of the diff base and the reviewed branch, but the diff base
-  itself falls back to `diff_base` in the **working-tree** config when
-  `--base` is not given. A branch that edits `diff_base` therefore moves the
-  commit the settings are read from. `/apes-codex-review` passes
-  `--base main`; do the same in any script or CI job that calls
-  `codex-review.js` or `codex-review-loop.js` directly.
+- **Set `integration_branch`.** Reviewer settings are read from the
+  merge-base of the diff base and the reviewed branch. The diff base is
+  `--base`, then `integration_branch` in the main checkout's
+  `.dos-apes/project-config.json`, then `diff_base` in the
+  **working-tree** reviewer config. Since 4.0.0 the shipped commands
+  (`/apes-codex-review`, `/apes-build`, `/apes-verify`) no longer pass
+  `--base main`, so the configured branch applies. A project **without**
+  `project-config.json` (installed before 4.0.0 and not re-installed)
+  therefore falls through to `diff_base`, which a branch can edit, moving
+  the commit the settings are read from. This affects only reviews that
+  are not required: a required review ignores `diff_base` and uses `main`.
+  Create the file
+  (`{ "integration_branch": "main" }`) or pass `--base` in any script or
+  CI job that calls `codex-review.js` or `codex-review-loop.js` directly.
 - **`--contract working-tree` is refused only for a mission that requires
   L8.** With `--mission` naming a mission whose `codex.required` is `true`
   or non-boolean, the flag exits 1 and no review runs. In every other case

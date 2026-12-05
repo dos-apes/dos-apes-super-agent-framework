@@ -74,8 +74,14 @@ function seedMission(root, state, id, extras = {}) {
     state,
     created: "2026-05-01",
     updated: "2026-05-01",
+    // M-0014 C4: review → done needs a merge record. Fixtures seeded in
+    // review carry one so the tests here keep exercising what they are about
+    // (the FSM, the codex gate); pass { merge: null } to seed without it. The
+    // merge gate itself is covered in merge-provenance.test.js.
+    ...(state === "review" ? { merge: { merged: false, reason: "test fixture" } } : {}),
     ...extras,
   };
+  if (fm.merge === null) delete fm.merge;
   const text = `---\n${parser.serializeFrontmatter(fm)}\n---\n\n## Workpad\n`;
   const file = path.join(root, state, `${id}-${slug}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });

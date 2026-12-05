@@ -383,7 +383,7 @@ group("G1 — --contract working-tree is refused for a mission that requires L8"
 
   test("codex.required: true with the default contract still reviews, from the base", () => {
     const fake = h.installFakeReviewer("copilot");
-    const proj = h.makeProject(tracked({ id: "M-0001", codex: { required: true } }));
+    const proj = h.makeProject({ ...tracked({ id: "M-0001", codex: { required: true } }), baseConfig: COPILOT });
     const res = run(proj, fake);
     assert.strictEqual(res.status, 0, h.describe(res));
     assert.strictEqual(res.record.contract_source, "base");
@@ -391,7 +391,7 @@ group("G1 — --contract working-tree is refused for a mission that requires L8"
 
   test("codex.required: true with --contract base spelled out still reviews", () => {
     const fake = h.installFakeReviewer("copilot");
-    const proj = h.makeProject(tracked({ id: "M-0001", codex: { required: true } }));
+    const proj = h.makeProject({ ...tracked({ id: "M-0001", codex: { required: true } }), baseConfig: COPILOT });
     const res = run(proj, fake, ["--contract", "base"]);
     assert.strictEqual(res.status, 0, h.describe(res));
     assert.strictEqual(res.record.contract_source, "base");
