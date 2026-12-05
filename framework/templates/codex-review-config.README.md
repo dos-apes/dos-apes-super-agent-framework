@@ -195,6 +195,7 @@ and printed to stdout. Beside the reviewer's own fields (`verdict`,
 | `base_source`     | `flag`, `integration_branch`, `diff_base` or `default` — what supplied the diff base |
 | `base_sha`        | The merge-base commit the diff and the settings were taken against |
 | `mission_source`  | `invoking-worktree`, `project-root` or `none` — which copy of the mission file was read |
+| `head_sha`, `head_ref` | the exact commit reviewed, and the ref it was reached by (a branch name, or `HEAD` for a detached checkout) |
 | `head_source`     | `workspace-branch`, `declared-worktree`, `project-root`, or `invoking-checkout` (no mission) — what was reviewed |
 | `prompt_chars`    | Length of the prompt sent to the reviewer                          |
 
@@ -239,6 +240,11 @@ a mission worktree:
   `main`, local branch first, then `origin/<branch>`. `diff_base` is
   ignored. `--base` is accepted only when it resolves to the same commit;
   otherwise the run exits 1 with `refused: "base"`, naming both.
+- **A required review's branch comes from the main checkout's copy of the
+  mission.** When the main checkout has its own copy and that copy has no
+  `workspace` block, the run exits 1 with `refused: "workspace"` and says
+  to declare it there. A mission that exists only in its worktree is
+  unchanged.
 - **Writes.** The codex block, the loop's workpad entry and the L8
   verification entry go to the mission copy that was found, and to that
   mission's own `<state>/<id>/` directory. Review files and `result.json`
@@ -246,7 +252,10 @@ a mission worktree:
 - **Fix step.** The loop runs the fixer in the checkout whose `HEAD` is
   under review: the mission's declared worktree when that path is a
   worktree root, else the checkout the loop was started in. It records
-  which in `fix_cwd_source` (`mission-worktree` or `invoking-checkout`). It
+  which in `fix_cwd_source` (`mission-worktree` or `invoking-checkout`). A
+  mission worktree that is not checked out on the reviewed branch is left
+  alone: the loop ends `no-progress`, naming the branch found and the
+  branch expected. It
   decides whether the fixer made progress by re-reading the same head, so a
   fix committed on the mission branch counts from either checkout.
 
@@ -294,7 +303,9 @@ Every record carries `base_sha`, `base_source`, `settings_source`,
 check where each input came from. For a required review expect
 `settings_source: base`, `contract_source: base`, `base_source`
 `integration_branch` or `default`, and a `base_sha` that is on the
-integration branch.
+integration branch. A mission that exists only in its worktree declares its
+workspace on the branch itself, so there the branch names what is reviewed;
+`head_sha`, `head_ref` and `base_sha` identify exactly what was reviewed.
 
 ## Failures
 

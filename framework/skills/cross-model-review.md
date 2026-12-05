@@ -35,7 +35,7 @@ The same holds for what the reviewer is asked. The prompt template and the revie
 
 **It does not guarantee** more than that. The runner and all its inputs live in the repository, so whoever can change the integration branch or the scripts on disk can change the review. Without worktrees the branch is the working copy, and the scripts and project config that run are the branch's own.
 
-**Check the record.** Every record carries `base_sha`, `base_source`, `settings_source`, `contract_source`, `mission_source` and `head_source`. For a required review expect `settings_source: base`, `contract_source: base`, `base_source` of `integration_branch` or `default`, and a `base_sha` on the integration branch. Do not pass `--base` or edit `diff_base` to get a required review through.
+**Check the record.** Every record carries `base_sha`, `base_source`, `settings_source`, `contract_source`, `mission_source` and `head_source`. A mission that exists only in its worktree declares its workspace on the branch itself, so there the branch names what is reviewed; `head_sha`, `head_ref` and `base_sha` identify exactly what was reviewed. For a required review expect `settings_source: base`, `contract_source: base`, `base_source` of `integration_branch` or `default`, and a `base_sha` on the integration branch. Do not pass `--base` or edit `diff_base` to get a required review through.
 
 ## When this skill is loaded
 

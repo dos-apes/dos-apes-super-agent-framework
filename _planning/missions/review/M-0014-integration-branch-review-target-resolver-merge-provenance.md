@@ -125,3 +125,6 @@ provider, acting on the P3 smoke findings.
 
 ### 2026-12-05 18:17
 Builder report (Claude Code, unattended). Parts K, A, B and C landed, each in its own commit, in that order: 0c64609 (K), 2d93b85 + 62b0570 (A), 69f2881 + d07b76f + 6f643db (B), 9d3255e (C). The three fix commits answer automated security-review findings raised during the run: the integration branch is read from the main checkout only (62b0570); a mission worktree may tighten its own review but not relax it (d07b76f); the loop's codex.required check fails closed (6f643db). Red first: K 5/5, A 29/31 (+4/6 installer), B 28/46 with the lib alone (+6, +1 for the fixes), C 64/71. npm test 757 passed / 0 failed, local, Windows. Version 4.0.0 (Part C landed; review -> done is breaking). Per-AC evidence, deviations and open questions: _planning/M-0014-gate-report.md.
+
+### 2026-12-05 20:54
+Final pass (T1-T6) landed: npm test 807 passed / 0 failed, local, Windows. The last reviewer verdict on this branch was revise (run 3: 0 critical, 2 high). Both high findings were addressed in the final pass and were not re-reviewed, by maintainer ruling. Details: _planning/M-0014-gate-report.md sections 11-13.

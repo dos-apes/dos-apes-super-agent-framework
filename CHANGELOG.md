@@ -44,6 +44,12 @@ M-0013 is closed out.
   as that ref; anything else exits 1 (`refused: "base"`) naming both.
   **Migration:** drop `--base` from required reviews, or set
   `integration_branch` to the branch you review against.
+- **A required review needs the workspace declared in the main checkout's
+  copy of the mission.** When the main checkout has its own copy of a
+  mission that requires L8 and that copy has no `workspace` block, a review
+  started from the mission's worktree exits 1 (`refused: "workspace"`).
+  **Migration:** declare `workspace.branch` in the main checkout's copy. A
+  mission that exists only in its worktree is unchanged.
 - **A merged mission is not reviewable.** When the mission's `merge` block
   says `merged: true`, `codex-review.js` exits 2 with "already merged as
   <sha>; review precedes merge". **Migration:** run the review before
@@ -93,12 +99,15 @@ M-0013 is closed out.
   review:** the mission's worktree when the mission declares one and that
   path is a worktree root, otherwise the checkout the loop was started in.
   It is the main checkout only when that is the one. The loop's result
-  carries `fix_cwd_source` (`mission-worktree` or `invoking-checkout`).
+  carries `fix_cwd_source` (`mission-worktree` or `invoking-checkout`). A
+  mission worktree that is not checked out on the reviewed branch is not
+  touched: the loop ends `no-progress`, naming the branch found and the
+  branch expected.
 - **`mission-worktree.js sync` rebases on the integration branch, local
   first, then `origin/<branch>`**, and no longer fails when the repository
   has no `origin` remote.
 
-**Measured on this release.** Full `npm test`: 796 passed / 0 failed, local
+**Measured on this release.** Full `npm test`: 807 passed / 0 failed, local
 run on Windows.
 
 ### Added — M-0014 A: integration branch
@@ -147,8 +156,9 @@ run on Windows.
 - **Every review record carries `mission_source`**
   (`invoking-worktree`, `project-root`, `none`) **and `head_source`**
   (`workspace-branch`, `declared-worktree`, `project-root`,
-  `invoking-checkout`). Both are also on the stdout envelope and in the L8
-  log entry.
+  `invoking-checkout`), **and `head_sha` and `head_ref`**: the exact commit
+  reviewed and the ref it was reached by. All four are also on the stdout
+  envelope and in the L8 log entry.
 
 ### Added — M-0014 C: merge provenance
 
@@ -185,7 +195,7 @@ run on Windows.
 ### Tests — M-0014
 
 - `integration-branch.test.js` (new, 39 tests), `review-target.test.js`
-  (new, 80 tests), `merge-provenance.test.js` (new, 75 tests), in fixture
+  (new, 91 tests), `merge-provenance.test.js` (new, 75 tests), in fixture
   repositories with real git worktrees and real merges (squash, merge
   commit, fast-forward). `cli.test.js` +6, `mission-closeout.test.js` +5.
 - Seven `mission-tracker.test.js` tests that moved a mission

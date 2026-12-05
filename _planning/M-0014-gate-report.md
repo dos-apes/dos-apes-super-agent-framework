@@ -493,3 +493,63 @@ each needs a mission file or a worktree in a particular state.
    including `codex.required`. The Trust model sections say inputs live in
    the repository; they do not spell this case out.
 3. Section 11.6 question 2 and first-pass questions 1, 7, 8 and 9 stand.
+
+## 13. Final pass
+
+Fourth pass on the same branch and PR #32, 2026-12-05, on the maintainer's
+rulings T1–T6. No smoke run, as ruled.
+
+The last reviewer verdict on this branch was revise (run 3: 0 critical, 2 high). Both high findings were addressed in the final pass and were not re-reviewed, by maintainer ruling.
+
+### 13.1 Summary
+
+| Item | Result |
+|------|--------|
+| Items landed | T1–T6, all. None reverted |
+| `npm test` | 807 passed / 0 failed, exit 0, local, Windows 11 (second fix pass: 796) |
+| Tests | `review-target.test.js` 80 → 91: 11 added |
+| Red before the change | 9 of the 11; "a worktree-only required mission is unchanged" and "a mission that does not require L8 is unchanged" were already true |
+| `npm pack --dry-run` | 95 files, unchanged; no test file or fixture |
+| Smoke | Not run |
+
+### 13.2 Items
+
+| Item | What changed | Evidence |
+|------|--------------|----------|
+| T1 | `resolveReviewTarget` reports `root_workspace_missing` (the main checkout has its own copy of the mission and that copy has no `workspace` block). For a mission that requires L8 the runner refuses on it: exit 1, `refused: "workspace"`, saying to declare `workspace.branch` in the main checkout's copy. | 6 tests (group "T1"): refused with no workspace in the main checkout's copy; refused when the worktree's copy names a decoy branch; refused when only the main checkout's copy is required; with a workspace in the main checkout's copy, its branch is reviewed even when the worktree's copy names a decoy; worktree-only required mission unchanged; non-required mission unchanged. No reviewer call and no record on a refusal. |
+| T2 | `fixCheckoutMismatch` (new, `lib/review-target.js`); the loop calls it before each fix step. When the fixer would run in a mission worktree that is not on the reviewed branch, the fixer is not started and the loop ends `no-progress` with "Fix step not run: the mission worktree is on branch <found> (or detached), but the review is of branch <expected>". | 2 tests: worktree switched to `feat/elsewhere`, and worktree detached. In both the fake fixer's log is empty, the worktree's `HEAD` is unchanged, and the message names both. |
+| T3 | Every review record, the stdout envelope and the L8 log entry carry `head_sha` (the commit) and `head_ref` (the branch reviewed; for a `HEAD`-based head the branch that checkout is on, or `HEAD` when detached). They did not before. | 3 tests (group "T3"): mission review (record, envelope, log entry); no mission from a worktree; detached checkout. |
+| T4 | One sentence added to the Trust model section of `codex-review-config.README.md` and of `cross-model-review.md`. The README's record-field table, "Where a review looks" and fix-step text also updated. | — |
+| T5 | This section; the statement above is also in M-0014's workpad. | — |
+| T6 | CHANGELOG `[4.0.0]`: one Breaking entry (T1), the fix-step and record-field entries, counts. | — |
+
+### 13.3 Deviations and interpretations in this pass
+
+1. **T1, scope of "the main checkout has a copy".** The refusal applies
+   when the review found the mission in another checkout (the worktree) and
+   the main checkout has its own copy without a `workspace` block. It does
+   **not** apply when the mission is read from the main checkout itself —
+   started there, or started in a worktree that has no copy. In that case
+   no branch-held declaration is in play: the head is the main checkout's
+   `HEAD`, as before. Read literally, T1 would also refuse those, which
+   would refuse every required review of a mission without a `workspace`
+   block in a project that does not use worktrees. Conservative option
+   taken; the maintainer may want the literal reading.
+2. **T1, non-required missions.** Unchanged: when the main checkout's copy
+   has no workspace, the worktree copy's is still used.
+3. **T2, terminal state.** "No new modes": the loop ends in the existing
+   `no-progress` state, exit code as for any `no-progress`, with the
+   message above. The check runs before every fix step, not once.
+4. **T2, when it applies.** Only when the fixer's cwd is the mission
+   worktree and the head is a branch (`head_source: workspace-branch`).
+   When the head is the worktree's own `HEAD` (`declared-worktree`) the
+   worktree is what is reviewed, whatever it has checked out.
+5. **T3, `head_sha` timing.** Read when the target is resolved, immediately
+   before the diff; the diff itself still names the branch.
+6. **T3, `head_ref` for a detached checkout** is the literal `HEAD`.
+
+### 13.4 Open after this pass
+
+1. Deviation 1 above.
+2. The two run-3 findings were addressed by T1 and T2 and not re-reviewed.
+3. Section 12.6 questions 2 and 3 stand.
