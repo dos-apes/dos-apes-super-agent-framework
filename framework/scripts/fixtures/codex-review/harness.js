@@ -195,7 +195,11 @@ function makeProject(options = {}) {
 // installFakeReviewer() results to put on PATH; `env` adds FAKE_REVIEWER_*.
 // Returns the spawnSync result plus `json` (last stdout line parsed, or null)
 // and `elapsedMs`.
-function runReview(proj, { fakes = [], env = {}, args = [] } = {}) {
+//
+// `base` is the --base value; null omits the flag so the runner resolves the
+// base itself (M-0014 A3). `cwd` runs the review from another directory, e.g.
+// a mission worktree of `proj` (M-0014 Part B).
+function runReview(proj, { fakes = [], env = {}, args = [], base = "main", cwd } = {}) {
   const outPath = path.join(proj.root, "review-out.json");
   try { fs.unlinkSync(outPath); } catch (_) {}
   const PATH = [...fakes.map((f) => f.dir), pathWithoutRealReviewers()].join(path.delimiter);
@@ -204,8 +208,8 @@ function runReview(proj, { fakes = [], env = {}, args = [] } = {}) {
   const t0 = Date.now();
   const res = spawnSync(
     process.execPath,
-    [REVIEW_SCRIPT, "--base", "main", "--out", outPath, ...args],
-    { cwd: proj.root, env: childEnv, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }
+    [REVIEW_SCRIPT, ...(base === null ? [] : ["--base", base]), "--out", outPath, ...args],
+    { cwd: cwd || proj.root, env: childEnv, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }
   );
   res.elapsedMs = Date.now() - t0;
   res.outPath = outPath;

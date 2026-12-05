@@ -467,6 +467,77 @@ group("installer — L8 config (M-0008)", () => {
   });
 });
 
+// ─── Installer — project config (M-0014 A4) ──────────────────────────────────
+//
+// .dos-apes/project-config.json names the integration branch. A new install
+// gets the template ("main"); an existing file is never rewritten; the
+// installer asks no question about it.
+
+group("installer — project config (M-0014 A4)", () => {
+  const { spawnSync } = require("child_process");
+  const CLI = path.join(__dirname, "cli.js");
+  const TEMPLATE = path.join(REAL_FRAMEWORK_DIR, "templates", "project-config.json");
+
+  function install() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dos-apes-cli-pc-"));
+    tmpRoots.push(dir);
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    return dir;
+  }
+
+  function runInstaller(dir) {
+    const res = spawnSync(process.execPath,
+      [CLI, "--local", "--yes", "--greenfield", "--no-ci"],
+      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    assert.strictEqual(res.status, 0, `installer failed: ${res.stderr || res.stdout}`);
+    return res;
+  }
+
+  test("the shipped template sets integration_branch to \"main\" and nothing else", () => {
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(TEMPLATE, "utf8")), { integration_branch: "main" });
+  });
+
+  test("a fresh install receives the template unchanged", () => {
+    const dir = install();
+    runInstaller(dir);
+    const installed = path.join(dir, ".dos-apes", "project-config.json");
+    assert.ok(fs.existsSync(installed), "project-config.json was not installed");
+    assert.ok(fs.readFileSync(installed).equals(fs.readFileSync(TEMPLATE)),
+      "installed project config must be the template, byte for byte");
+  });
+
+  test("an existing project config is left byte-identical", () => {
+    const dir = install();
+    const cfgDir = path.join(dir, ".dos-apes");
+    fs.mkdirSync(cfgDir);
+    const existing = Buffer.from('{\n  "integration_branch": "develop"\n}\n');
+    fs.writeFileSync(path.join(cfgDir, "project-config.json"), existing);
+    runInstaller(dir);
+    assert.ok(fs.readFileSync(path.join(cfgDir, "project-config.json")).equals(existing),
+      "the installer must never rewrite a project's existing project config");
+  });
+
+  test("the installed lib reads the installed config", () => {
+    const dir = install();
+    runInstaller(dir);
+    const lib = require(path.join(dir, "lib", "project-config.js"));
+    assert.deepStrictEqual(lib.readIntegrationBranch(dir), { branch: "main", configured: true });
+  });
+
+  test("the installer asks no integration-branch question", () => {
+    const src = fs.readFileSync(CLI, "utf8");
+    const asks = src.split(/\r?\n/).filter((l) => /\bask(Choice|MultiChoice)?\(/.test(l) && /integration/i.test(l));
+    assert.deepStrictEqual(asks, []);
+  });
+
+  test("the lib and the template are in the package files whitelist", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    for (const f of ["framework/lib/project-config.js", "framework/templates/project-config.json"]) {
+      assert.ok(pkg.files.includes(f), `missing from files: ${f}`);
+    }
+  });
+});
+
 // ─── Summary ─────────────────────────────────────────────────────────────────
 
 cleanupFixtures();

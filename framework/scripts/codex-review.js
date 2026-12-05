@@ -23,8 +23,12 @@
 //   4. Verify readiness of that provider + model (cache-first; see the
 //      adapter's checkReady in codex-providers.js). Not ready → skip
 //      (fail-open).
-//   5. A --mission that cannot be resolved exits 2. Compute diff vs --base
-//      (overrides config.diff_base, default 'main'). Empty diff without
+//   5. A --mission that cannot be resolved exits 2. Compute diff vs the base:
+//      --base, else `integration_branch` from .dos-apes/project-config.json
+//      when a project config sets it, else config.diff_base (default 'main').
+//      The record says which one supplied it (base_source: flag |
+//      integration_branch | diff_base — M-0014 A3). An integration_branch
+//      that is not a plain branch name refuses the run. Empty diff without
 //      --mission → skip "no changes" (exit 0). With --mission, an empty diff
 //      exits 2 unless the mission is done or canceled, which skip
 //      "no changes".
@@ -43,8 +47,8 @@
 //      .dos-apes/codex-reviews/<stamp>.json), append an L8 entry to the
 //      mission verification log if applicable, print the record to stdout.
 //      The record carries provider, model, effort_used, settings_source,
-//      contract_source, base_sha and prompt_chars beside the reviewer's own
-//      fields.
+//      contract_source, base_source, base_sha and prompt_chars beside the
+//      reviewer's own fields.
 //
 // Exit codes:
 //   0  review completed (any verdict) OR skipped (skipped:true in stdout)
@@ -84,6 +88,7 @@ const parser = require("../lib/mission-parser.js");
 // existing consumers of codex-review.js (M-0011 AC-5).
 const { VERDICT_TO_LAST_VERDICT } = require("../lib/mission-schema.js");
 const { loadCodexConfig } = require("./codex-config.js");
+const { readIntegrationBranch, resolveReviewBase } = require("../lib/project-config.js");
 const {
   PROVIDER_NAMES,
   DEFAULT_PROVIDER,
@@ -111,6 +116,27 @@ function findProjectRoot() {
 }
 
 const PROJECT_ROOT = findProjectRoot();
+
+// The checkout the review was started from: a mission worktree's root, or the
+// project root itself. Falls back to the project root outside a work tree.
+function findInvokingRoot() {
+  try {
+    const top = execFileSync(
+      "git", ["rev-parse", "--show-toplevel"],
+      { encoding: "utf8", cwd: process.cwd(), stdio: ["ignore", "pipe", "ignore"] }
+    ).trim();
+    return top ? path.resolve(top) : PROJECT_ROOT;
+  } catch {
+    return PROJECT_ROOT;
+  }
+}
+
+const INVOKING_ROOT = findInvokingRoot();
+// Where a project config is looked for, in order: the invoking checkout, then
+// the project root.
+const PROJECT_CONFIG_ROOTS = INVOKING_ROOT === PROJECT_ROOT
+  ? [PROJECT_ROOT]
+  : [INVOKING_ROOT, PROJECT_ROOT];
 const DOS_APES_DIR = path.join(PROJECT_ROOT, ".dos-apes");
 const CONFIG_PATH = path.join(DOS_APES_DIR, "codex-review-config.json");
 const PROMPT_PATH = path.join(DOS_APES_DIR, "codex-review-prompt.md");
@@ -193,6 +219,8 @@ function printHelp() {
     "                                    [--contract base|working-tree]\n" +
     "\n" +
     "Single-shot L8 review pass. Reads config from .dos-apes/.\n" +
+    "Base: --base, else integration_branch (.dos-apes/project-config.json),\n" +
+    "else the reviewer config's diff_base.\n" +
     "Skips silently when disabled, the reviewer is unavailable, or the diff is empty.\n" +
     "\n" +
     "--contract  where the prompt template and review schema are read from.\n" +
@@ -944,6 +972,7 @@ function logMissionVerification(missionId, review, outputPath) {
     effort_used: review.effort_used,
     settings_source: review.settings_source,
     contract_source: review.contract_source,
+    base_source: review.base_source,
     base_sha: review.base_sha,
     prompt_chars: review.prompt_chars,
   });
@@ -1052,7 +1081,25 @@ function main() {
     return emit({ skipped: true, reason }, 0);
   }
 
-  const base = args.base || config.diff_base || DEFAULT_CONFIG.diff_base;
+  // The base: --base, then the project's integration branch, then the
+  // reviewer config's diff_base (M-0014 A3). The integration branch is
+  // validated even when --base makes it unused here — a project config that
+  // carries an unsafe value is a reason to stop, not something to step around.
+  let base;
+  let base_source;
+  try {
+    for (const root of PROJECT_CONFIG_ROOTS) readIntegrationBranch(root);
+    ({ base, base_source } = resolveReviewBase({
+      flag: args.base,
+      roots: PROJECT_CONFIG_ROOTS,
+      diffBase: config.diff_base || DEFAULT_CONFIG.diff_base,
+    }));
+  } catch (err) {
+    if (err && err.code === "INVALID_INTEGRATION_BRANCH") {
+      return refuse("integration_branch", err.message);
+    }
+    throw err;
+  }
 
   // Load mission first so we can pin the diff to its branch from frontmatter
   // instead of HEAD. From the main checkout HEAD is on `main` (== base) and
@@ -1236,6 +1283,7 @@ function main() {
     effort_used: review.effort_used,
     settings_source,
     contract_source,
+    base_source,
     base_sha,
     prompt_chars: prompt.length,
   });

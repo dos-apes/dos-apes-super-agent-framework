@@ -35,6 +35,7 @@ const { execFileSync, spawnSync } = require("child_process");
 
 const { MissionTracker } = require("../lib/mission-tracker.js");
 const { loadCodexConfig } = require("./codex-config.js");
+const { readIntegrationBranch, resolveReviewBase } = require("../lib/project-config.js");
 
 // ─── Paths ──────────────────────────────────────────────────────────────────
 
@@ -54,6 +55,25 @@ function findProjectRoot() {
 }
 
 const PROJECT_ROOT = findProjectRoot();
+
+// The checkout the loop was started from: a mission worktree's root, or the
+// project root itself.
+function findInvokingRoot() {
+  try {
+    const top = execFileSync(
+      "git", ["rev-parse", "--show-toplevel"],
+      { encoding: "utf8", cwd: process.cwd(), stdio: ["ignore", "pipe", "ignore"] }
+    ).trim();
+    return top ? path.resolve(top) : PROJECT_ROOT;
+  } catch {
+    return PROJECT_ROOT;
+  }
+}
+
+const INVOKING_ROOT = findInvokingRoot();
+const PROJECT_CONFIG_ROOTS = INVOKING_ROOT === PROJECT_ROOT
+  ? [PROJECT_ROOT]
+  : [INVOKING_ROOT, PROJECT_ROOT];
 const DOS_APES_DIR = path.join(PROJECT_ROOT, ".dos-apes");
 const CONFIG_PATH = path.join(DOS_APES_DIR, "codex-review-config.json");
 const REVIEWS_DIR = path.join(DOS_APES_DIR, "codex-reviews");
@@ -588,7 +608,22 @@ function main() {
   }
 
   const maxIterations = args.maxIterations || Number(config.max_iterations) || DEFAULT_CONFIG.max_iterations;
-  const base = args.base || config.diff_base || DEFAULT_CONFIG.diff_base;
+  // Same order as codex-review.js (M-0014 A3): --base, the project's
+  // integration branch, the reviewer config's diff_base. Only an explicit
+  // --base is forwarded; otherwise the runner resolves the same value itself
+  // and records where it came from.
+  let base;
+  try {
+    for (const root of PROJECT_CONFIG_ROOTS) readIntegrationBranch(root);
+    ({ base } = resolveReviewBase({
+      flag: args.base,
+      roots: PROJECT_CONFIG_ROOTS,
+      diffBase: config.diff_base || DEFAULT_CONFIG.diff_base,
+    }));
+  } catch (err) {
+    warn(err && err.message ? err.message : String(err));
+    process.exit(1);
+  }
   const severities = Array.isArray(config.loop_on_severity) && config.loop_on_severity.length
     ? config.loop_on_severity
     : DEFAULT_CONFIG.loop_on_severity;
@@ -608,7 +643,7 @@ function main() {
     // file reflects activity even if the iteration ends in failure mode.
     bumpLastRunAt(args.mission);
 
-    const inv = invokeReview({ base, mission: args.mission, iteration });
+    const inv = invokeReview({ base: args.base, mission: args.mission, iteration });
     if (inv.error) {
       warn(inv.error);
       process.exit(1);

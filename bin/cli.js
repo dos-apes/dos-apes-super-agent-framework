@@ -1063,6 +1063,19 @@ _Add requirements here or run /apes-build with a PRD._
     }
   }
 
+  // ── 8b-2. Project config (.dos-apes/project-config.json) ──
+  // Names the integration branch ("main" in the template). Copied only when
+  // absent: a project that set another branch keeps it. No prompt question.
+  {
+    const src = path.join(FRAMEWORK_DIR, "templates", "project-config.json");
+    const dest = path.join(dosApesDir, "project-config.json");
+    if (fs.existsSync(src) && !fs.existsSync(dest)) {
+      fs.copyFileSync(src, dest);
+      printStep("Project config", "project-config.json → .dos-apes/ (integration branch: main)");
+      totalFiles += 1;
+    }
+  }
+
   if (codexCount > 0) {
     printStep("Codex L8", `${codexCount} files → .dos-apes/ (disabled by default)`);
     totalFiles += codexCount;

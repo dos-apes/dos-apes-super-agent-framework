@@ -17,7 +17,7 @@ Before this command can do anything but report a skip:
 2. **Authenticated.** Run `codex login` once per machine (Codex), or sign in to the Copilot CLI (Copilot).
 3. **L8 enabled.** `.dos-apes/codex-review-config.json` must have `"enabled": true`. Use `/apes-codex-review --enable` to flip it.
 4. **Readiness verified.** For `codex`, `node scripts/codex-check.js` must report `{"ok": true}`: the configured model has to honor `--output-schema`. For `copilot`, the binary has to answer `--version`. Cached for 24 hours per provider and model.
-5. **Inside a git repo** with a `main` (or other configured `diff_base`) branch ahead of which this branch has commits.
+5. **Inside a git repo** with a `main` branch (or the branch named by `integration_branch` in `.dos-apes/project-config.json`, or by `diff_base`) ahead of which this branch has commits.
 
 If any prerequisite is missing, the underlying scripts fail open with a `skipped` result — they will not crash the session.
 

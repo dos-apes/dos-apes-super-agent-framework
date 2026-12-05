@@ -35,7 +35,7 @@ All four verbs are invoked as `node scripts/mission-worktree.js <verb> [args]` f
 node scripts/mission-worktree.js create M-0001
 ```
 
-Reads `.planning/missions/<state>/M-0001-*.md`, extracts `workspace.branch` and `workspace.worktree` from frontmatter (defaulting to `feat/m-0001-<slug>` and `.worktrees/M-0001`), then runs `git worktree add`. Base ref is `origin/main` if available, otherwise `main`. Refuses if the worktree path already exists.
+Reads `.planning/missions/<state>/M-0001-*.md`, extracts `workspace.branch` and `workspace.worktree` from frontmatter (defaulting to `feat/m-0001-<slug>` and `.worktrees/M-0001`), then runs `git worktree add`. The base is the integration branch: `integration_branch` in `.dos-apes/project-config.json` (default `main`), taken from the local branch when it exists, otherwise from `origin/<branch>`. A value that is not a plain branch name refuses the verb. Refuses if the worktree path already exists.
 
 The mission file may be in any state when `create` runs — typically `todo` (about to start) or `doing` (already in flight). The script does not move the mission file; that is the orchestrator's job.
 
@@ -45,9 +45,9 @@ The mission file may be in any state when `create` runs — typically `todo` (ab
 node scripts/mission-worktree.js sync M-0001
 ```
 
-Fetches `origin/main` and rebases the worktree's branch on top of it. **Refuses** if the worktree has uncommitted changes (rebase would clobber them). On rebase conflict, runs `git rebase --abort` to restore the worktree to its pre-rebase state and exits non-zero — the worktree is *never* left in a partial-rebase state.
+Fetches the integration branch from `origin` (when there is an `origin` remote) and rebases the worktree's branch on top of it: on the local branch when it exists, otherwise on `origin/<branch>`. Fast-forward your local integration branch first if you want origin's latest. **Refuses** if the worktree has uncommitted changes (rebase would clobber them). On rebase conflict, runs `git rebase --abort` to restore the worktree to its pre-rebase state and exits non-zero — the worktree is *never* left in a partial-rebase state.
 
-Use `sync` before submitting a mission to `review` so the diff lands cleanly on top of the latest `main`.
+Use `sync` before submitting a mission to `review` so the diff lands cleanly on top of the latest integration branch.
 
 ### remove
 

@@ -18,6 +18,10 @@
 //   verification.jsonl   (copy)
 //   diff-stats.txt       (git diff --stat merge-base...branch)
 //   diff.patch           (git diff merge-base...branch)
+//                        The merge-base is taken against the integration
+//                        branch: `integration_branch` in
+//                        .dos-apes/project-config.json (default "main"), local
+//                        branch first, then origin/<branch> (M-0014 A2)
 //   auto-review.md       (copy of most recent L0.5 auto-review, if any)
 //   screenshots/         (copy of L7 artifacts, if present)
 //
@@ -31,6 +35,7 @@ const fs = require("fs");
 const path = require("path");
 
 const { MissionTracker } = require("../lib/mission-tracker.js");
+const { resolveIntegrationRef, getIntegrationBranch } = require("../lib/project-config.js");
 
 const PREFIX = "evidence-packet:";
 
@@ -125,14 +130,11 @@ function defaultBranch(id) {
 
 // ─── Diff computation ───────────────────────────────────────────────────────
 
-function pickMainRef() {
-  if (gitTry(["show-ref", "--verify", "--quiet", "refs/remotes/origin/main"]).ok) {
-    return "origin/main";
-  }
-  if (gitTry(["show-ref", "--verify", "--quiet", "refs/heads/main"]).ok) {
-    return "main";
-  }
-  return null;
+// The integration branch as a ref (local first, then origin's), or null when
+// it exists in neither place. Throws on an unsafe configured name.
+function pickMainRef(root) {
+  const resolved = resolveIntegrationRef(root);
+  return resolved ? resolved.ref : null;
 }
 
 // `excludeGlob` names this mission's evidence directory in every lane,
@@ -144,15 +146,16 @@ function pickMainRef() {
 // under any <state>/<id>/evidence/, not only review/ (M-0011 R2). `top`
 // anchors the pathspec at the repository root regardless of cwd; `glob`
 // makes `*` match one path segment and `**` everything beneath.
-function computeDiff(branch, excludeGlob) {
+function computeDiff(root, branch, excludeGlob) {
   const pathspec = excludeGlob ? ["--", `:(top,exclude,glob)${excludeGlob}`] : [];
   const branchExists = gitTry(["rev-parse", "--verify", "--quiet", branch]).ok;
   if (!branchExists) {
     return { error: `branch "${branch}" not found locally` };
   }
-  const mainRef = pickMainRef();
+  const mainRef = pickMainRef(root);
   if (!mainRef) {
-    return { error: "neither origin/main nor main exists locally" };
+    const name = getIntegrationBranch(root);
+    return { error: `neither ${name} nor origin/${name} exists locally` };
   }
   const mb = gitTry(["merge-base", branch, mainRef]);
   if (!mb.ok) {
@@ -313,6 +316,13 @@ function cmdGenerate(id) {
     fail(`invalid mission ID "${id}" — must match M-NNNN`);
   }
 
+  // An unsafe integration_branch refuses the run before anything is written.
+  try {
+    getIntegrationBranch(root);
+  } catch (err) {
+    fail(err.message);
+  }
+
   let mission;
   try {
     mission = tracker.findMissionById(id);
@@ -359,9 +369,9 @@ function cmdGenerate(id) {
   const outDir = path.join(tracker.root, "review", id, "evidence");
   const planningRel = path.relative(root, tracker.root).split(path.sep).join("/");
 
-  // Compute diff against main, excluding this mission's packet in any lane.
+  // Compute diff against the integration branch, excluding this mission's packet in any lane.
   const branch = meta.branch || defaultBranch(id);
-  const diff = computeDiff(branch, `${planningRel}/*/${id}/evidence/**`);
+  const diff = computeDiff(root, branch, `${planningRel}/*/${id}/evidence/**`);
 
   // Acceptance status from workpad checkboxes.
   const accStatus = acceptanceStatus(meta.body, meta.acceptance);
