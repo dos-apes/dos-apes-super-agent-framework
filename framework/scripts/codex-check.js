@@ -4,10 +4,17 @@
 // Verifies the Codex CLI is installed, authenticated, and that the configured
 // model honors --output-schema (required by the structured-findings parser).
 //
-// Usage: node scripts/codex-check.js
+// This is the readiness check of the "codex" provider. Other providers carry
+// their own check in codex-providers.js (M-0012).
+//
+// Usage: node scripts/codex-check.js [--model <id>]
+//   --model  check this model instead of the one in the working-tree config.
+//            codex-review.js passes the model it resolved from the base
+//            revision, which is the one that will actually review.
 // Output: single JSON object to stdout — { ok, code, message, model }
 // Exit codes: 0=ready, 1=cli missing, 2=not authenticated,
-//             3=model lacks structured-output support, 4=network/timeout.
+//             3=model lacks structured-output support, 4=network/timeout,
+//             5=model is not a plain token (refused before anything is run).
 
 "use strict";
 
@@ -16,6 +23,8 @@ const os = require("os");
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
 
+const { quoteForCmd } = require("./codex-providers.js");
+
 const PROJECT_ROOT = process.cwd();
 const CONFIG_PATH = path.join(PROJECT_ROOT, ".dos-apes", "codex-review-config.json");
 const CAPABILITIES_PATH = path.join(PROJECT_ROOT, ".dos-apes", "codex-capabilities.json");
@@ -23,6 +32,9 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const IS_WINDOWS = process.platform === "win32";
 
 const DEFAULT_MODEL = "gpt-6.1-sol";
+// Same rule as codex-review.js (M-0012 H2): the model becomes an argv entry,
+// and on Windows argv goes through cmd.exe.
+const SAFE_MODEL_RE = /^[A-Za-z0-9._:-]+$/;
 const VERSION_TIMEOUT_MS = 5_000;
 const AUTH_TIMEOUT_MS = 30_000;
 const CAPABILITY_TIMEOUT_MS = 90_000;
@@ -52,16 +64,12 @@ function readConfig() {
 
 // ─── Codex invocation helpers ───────────────────────────────────────────────
 
-// Quote args containing whitespace when running through cmd.exe so the prompt
-// stays a single argv entry. POSIX shells don't need this since shell:false.
-function quoteArg(arg) {
-  if (!IS_WINDOWS) return arg;
-  if (!/[\s"]/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '\\"')}"`;
-}
-
+// On Windows codex is run through cmd.exe (shell:true), so args containing
+// whitespace are quoted to stay a single argv entry. The quoting lives in
+// codex-providers.js — one copy, shared with the review runner. With
+// shell:false (everywhere else) args are passed as-is.
 function runCodex(args, timeoutMs) {
-  return spawnSync("codex", args.map(quoteArg), {
+  return spawnSync("codex", IS_WINDOWS ? args.map(quoteForCmd) : args, {
     encoding: "utf8",
     timeout: timeoutMs,
     shell: IS_WINDOWS, // resolves codex.cmd via PATHEXT on Windows
@@ -199,6 +207,8 @@ function readCache(model) {
     if (!fs.existsSync(CAPABILITIES_PATH)) return null;
     const data = JSON.parse(fs.readFileSync(CAPABILITIES_PATH, "utf8"));
     if (!data || data.model !== model) return null;
+    // Entries written before M-0012 carry no provider and are codex's.
+    if (data.provider !== undefined && data.provider !== "codex") return null;
     if (data.supports_output_schema !== true) return null;
     const verified = Date.parse(data.verified_at);
     if (!Number.isFinite(verified)) return null;
@@ -213,6 +223,7 @@ function writeCache(model) {
   try {
     fs.mkdirSync(path.dirname(CAPABILITIES_PATH), { recursive: true });
     const payload = {
+      provider: "codex",
       model,
       supports_output_schema: true,
       verified_at: new Date().toISOString(),
@@ -225,9 +236,29 @@ function writeCache(model) {
 
 // ─── Main ───────────────────────────────────────────────────────────────────
 
+function modelFromArgs(argv) {
+  const i = argv.indexOf("--model");
+  return i >= 0 ? argv[i + 1] : undefined;
+}
+
 function main() {
   const config = readConfig();
-  const model = (typeof config.model === "string" && config.model.trim()) || DEFAULT_MODEL;
+  const requested = modelFromArgs(process.argv.slice(2));
+  const model = requested !== undefined
+    ? requested
+    : (typeof config.model === "string" && config.model.trim()) || DEFAULT_MODEL;
+
+  if (typeof model !== "string" || !SAFE_MODEL_RE.test(model)) {
+    emit(
+      {
+        ok: false,
+        code: 5,
+        message: `model must match ${SAFE_MODEL_RE} — got ${JSON.stringify(model)}; refusing to run codex with it`,
+        model: String(model),
+      },
+      5
+    );
+  }
 
   const version = checkVersion();
   if (!version.ok) {

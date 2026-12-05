@@ -346,17 +346,21 @@ L8 introduces a new pattern: a *second* model reviews the diff produced by the *
 | Fails open            | Any L0–L7 success must end in a green pyramid verdict regardless of L8 state (offline, disabled, rate-limited). L8 produces evidence, not gates. |
 | Severity-gated loop   | `scripts/codex-review-loop.js` only re-iterates on high/critical findings (configurable). Low/medium are reported but never auto-fixed. |
 | Six terminal states   | `accepted`, `partial-success`, `findings-reported`, `exhausted`, `no-progress`, `skipped` — each maps to a distinct downstream action in `/apes-verify` and `/apes-build`. |
-| Cross-platform stdin  | The loop passes prompts via positional args under ~7KB and switches to spawnSync stdin (`-`) above that threshold to clear the Windows cmd.exe argv ceiling — uniform across PowerShell/cmd/bash. |
+| Provider seam (3.8.0) | `scripts/codex-providers.js` holds one adapter per reviewer CLI (`codex`, `copilot`): binary names, `buildArgs`, `preparePrompt`, `readReview`, `checkReady`. `codex-review.js` selects it from the explicit config key `provider` and applies one shared validator to every provider's output. Verdicts from different providers or models are not comparable within one mission. |
+| Settings from base (3.8.0) | Reviewer settings are read from the config at the merge-base (`git show <merge-base>:.dos-apes/codex-review-config.json`), falling back to the working tree only when the file is untracked there; the record's `settings_source` says which. The sandbox is forced `read-only`. |
+| Classified failures (3.8.0) | A failed review exits 1 with a machine-readable `kind` and the observed duration. `timeout` means `ETIMEDOUT` only; a signal without it is `terminated`. |
+| Cross-platform stdin  | The prompt always goes on the reviewer's stdin via spawnSync `input` (3.8.0; earlier releases passed it positionally under ~7KB), which has no argv ceiling and keeps diff text out of cmd.exe — uniform across PowerShell/cmd/bash. |
 
 **Files involved:**
 
 - `scripts/codex-check.js` — prerequisite verifier
 - `scripts/codex-review.js` — single-shot review primitive
+- `scripts/codex-providers.js` — reviewer-CLI adapters (`codex`, `copilot`)
 - `scripts/codex-review-loop.js` — review-fix-review loop driver
 - `framework/skills/cross-model-review.md` — consumer protocol (triage / fix / terminal states)
 - `framework/commands/apes-codex-review.md` — slash command (single-shot, `--loop`, `--enable`/`--disable`/`--status`)
 - `.dos-apes/codex-review-{config.json,prompt.md,schema.json}` — runtime artifacts (per-project, BOM-free)
-- `.dos-apes/codex-capabilities.json` — capability cache (24h TTL, keyed on model)
+- `.dos-apes/codex-capabilities.json` — readiness cache (24h TTL, keyed on provider + model)
 
 The mission verification log (`log-verification.js`) recognizes `L8` as `Adversarial Review` so L8 results land in `verification.jsonl` alongside the other levels — the evidence-packet generator's required-levels check sees it like any other.
 
@@ -489,6 +493,7 @@ framework/
 │   ├── evidence-packet.js           # Generate the proof-of-work bundle
 │   ├── codex-check.js               # L8 — prerequisite check + capability cache
 │   ├── codex-review.js              # L8 — single-shot review primitive
+│   ├── codex-providers.js           # L8 — reviewer-CLI adapters (codex, copilot)
 │   └── codex-review-loop.js         # L8 — review-fix-review loop driver
 ├── ci/                              # 3 CI workflows
 │   ├── weekly-quality.yml
@@ -538,6 +543,7 @@ Plus: `bin/cli.js`, `package.json`, `assets/banner.txt`, `README.md`, `LICENSE`
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 3.8.0 | 2026-12 | L8 runner hardening and provider seam (M-0012). The prompt always goes on the reviewer's stdin; `provider`, `model`, `reasoning_effort` and `sandbox` must be plain tokens and shell-unsafe arguments are refused; failures are classified into six kinds (`launch_failed`, `timeout`, `terminated`, `input_too_large`, `nonzero_exit`, `invalid_output`) with the observed duration; the effort-downgrade retry fires only on a genuine rejection and never for a `codex.required` mission; reviewer settings are read from the base revision and the sandbox is forced `read-only`. The reviewer CLI sits behind an adapter interface (`codex-providers.js`) with a GitHub Copilot CLI adapter beside Codex, one shared output validator, per-provider readiness, and provenance fields on every review record. |
 | 3.7.0 | 2026-12 | Governance and dogfood-fix release (M-0007, M-0008, M-0011). M-0007 made `codex.required` a completion gate: a mission that declares it cannot move `review → done` without an `accepted` L8 verdict or a valid human adjudication. M-0008 moved the L8 default reviewer to `gpt-6.1-sol` at `high` reasoning. M-0011 fixed defects found by dogfooding 3.6.0: evidence packets no longer embed their own earlier packets, the L8 prompt fills each placeholder once in a single pass, the frontmatter parser strips inline comments and a non-boolean `codex.required` fails closed, `codex-review.js` exits 2 on an unresolvable `--mission` or an empty diff for a non-terminal mission, and a `git mv` state move stages the rewritten mission file. |
 | 3.6.0 | 2026-08 | Permission-hardening release (M-0001 through M-0004), shipping on the beta channel with `latest` pinned at 3.0.0. M-0001 replaced the inverted v1 permission template with a least-privilege deny→ask→allow policy plus a PreToolUse guard hook. M-0002 scoped `allowed-tools` frontmatter across all 18 commands and 15 skills and added the L1 drift-guard (`allowed-tools-guard.test.js`). M-0003 rewrote the bodies underneath: a shipped deny-collision fixed, 18 inline `node -e` segments replaced by six named helper scripts, 11 `git checkout` sites migrated to `git switch`, bare-form and env-prefix sweeps across 9 sites. M-0004 fixed the main-branch guard to resolve state from the target path's worktree rather than the session cwd, hardened `mission-cli move` for untracked companion files, and added a reverse packaging assertion. |
 | 3.5.1 | 2026-05 | L8 hardening patch. Five defects in the Codex cross-model review pipeline plus two YAML-authoring papercuts. Notably: the OpenAI structured-output schema was rejected with HTTP 400 because `required` must be a superset of `properties` keys (optionality is a `["T","null"]` union), which had blocked 100% of L8 reviews; and `PROJECT_ROOT` derived from `process.cwd()` resolved `.dos-apes/` against the worktree rather than the main checkout, now resolved via `git rev-parse --git-common-dir`. No API changes. |
