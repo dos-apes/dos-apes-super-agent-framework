@@ -369,6 +369,7 @@ These fire automatically — no agent cooperation required:
 | Hook | Trigger | Action |
 |------|---------|--------|
 | `guard-main-branch.sh` | PreToolUse (Edit/Write) | Blocks edits on main branch |
+| `run-hook.js` | Launches the two PreToolUse guards | Runs the guard with a bash that actually works; with none, blocks (exit 2) instead of failing open |
 | `track-modified-files.sh` | PostToolUse (Edit/Write) | Tracks files for auto-review |
 | `check-coverage.sh` | On verify | Enforces 80% coverage threshold |
 | `check-secrets.sh` | On verify | Detects leaked secrets (gitleaks) |
@@ -428,6 +429,7 @@ project-root/
 │   └── mission-tracker.js       # MissionTracker — identity, state, deps, workpad, authoring
 ├── scripts/                     # 19 hook + helper scripts
 │   ├── guard-main-branch.sh
+│   ├── run-hook.js              # Runs a guard with a bash that works; blocks when none does
 │   ├── hook-format-and-stage.sh
 │   ├── hook-typecheck.sh
 │   ├── hook-test-related.sh

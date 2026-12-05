@@ -6,6 +6,124 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] — 2026-12-05
+
+The **hook-runner release**. One mission ships: M-0015, in three parts. The
+two PreToolUse guards no longer fail open when the `bash` on PATH cannot run
+anything; this repository gets its own CI; and M-0014 is closed out with the
+first real `record-merge`. Nothing is breaking.
+
+### Action needed on an existing install
+
+**An existing install keeps its old hook lines.** The installer never
+overwrites `.claude/settings.json`, so upgrading does not move your two
+guards onto the runner. Until you change them by hand they keep the defect
+described under Fixed. To move them:
+
+1. Re-run the installer (`npx dos-apes-super-agent --local`). It copies
+   `scripts/run-hook.js` and leaves `.claude/settings.json` alone.
+2. In `.claude/settings.json`, under `hooks.PreToolUse`, replace the two
+   guard `command` values. Old:
+
+   ```json
+   "command": "bash scripts/guard-main-branch.sh",
+   "command": "bash scripts/guard-forbidden-commands.sh",
+   ```
+
+   New (paste these two lines over them):
+
+   ```json
+   "command": "node scripts/run-hook.js --blocking scripts/guard-main-branch.sh",
+   "command": "node scripts/run-hook.js --blocking scripts/guard-forbidden-commands.sh",
+   ```
+
+   Leave `type`, `timeout` and every other hook as they are. The shipped
+   policy denies the agent edits to `.claude/settings.json`, so this is a
+   change you make yourself.
+
+A new install gets the new lines.
+
+### Fixed — M-0015 A: a broken bash made the guards fail open
+
+- **The defect.** The guards were launched as `bash scripts/<guard>.sh`.
+  When the `bash` first on PATH is not a working POSIX bash, the hook
+  command exits 1 without running the script. Claude Code treats exit 1 from
+  a hook as a non-blocking error; only exit 2 blocks. So the edit on `main`
+  or the forbidden command went ahead. The known case is Windows with
+  `C:\Windows\System32\bash.exe` (the WSL launcher) ahead of Git Bash on
+  PATH and no usable WSL distribution. Reproduced with a fake `bash` that
+  exits 1, and with the real launcher: exit 1 from both guards on input
+  each must block.
+- **New shipped `scripts/run-hook.js`** (Node built-ins only):
+  `node scripts/run-hook.js [--blocking] scripts/<name>.sh [args...]`.
+  It finds a working POSIX bash, runs the script with stdin, stdout and
+  stderr passed through, and exits with the script's exit code.
+  - **Candidates on Windows, in order:** `CLAUDE_CODE_GIT_BASH_PATH` when
+    it names a file; Git for Windows' own bash, derived from where `git` is
+    installed (`<root>\bin\bash.exe`, then `<root>\usr\bin\bash.exe`, for
+    each `git.exe` on PATH); then every `bash.exe` on PATH.
+    **Elsewhere:** every executable `bash` on PATH.
+  - **A candidate counts only if it runs `bash -c "echo ok"`** and prints
+    `ok` within 3 seconds. A launcher that exists but cannot run anything
+    is skipped, wherever it sits on PATH.
+  - **`--blocking` and no working bash: exit 2**, with one line on stderr
+    naming the script and each candidate tried. Without `--blocking`:
+    exit 1. `--blocking` never changes the exit code of a script that ran.
+- **`settings.json` launches both guards through
+  `node scripts/run-hook.js --blocking scripts/<guard>.sh`.** The other
+  hooks keep `bash scripts/*.sh 2>/dev/null || true`: they are advisory and
+  fail open by design.
+
+**Behaviour changes you will notice.**
+
+- **With no working bash, every Edit, Write and Bash call is blocked**, with
+  the runner's one-line reason, where before every call was let through
+  unchecked. Install Git for Windows, or set `CLAUDE_CODE_GIT_BASH_PATH`.
+- **The guards start Node once more per call.** Measured locally on
+  Windows: about 0.3 s added. Hook timeouts are unchanged (5 s and 10 s).
+- **Not changed:** a guard script that is missing still does not block
+  (bash exits 127, and the runner returns it). A `--no-hooks` install has
+  no `scripts/` at all, so blocking there would stop every call.
+
+### Added — M-0015 B: CI for this repository (M-0010)
+
+- **`.github/workflows/test.yml`** runs `npm test` on pull requests to
+  `main` and on pushes to `main`: `ubuntu-latest` and `windows-latest`,
+  Node 22 and 24. `permissions: contents: read`, no secrets, no install
+  step. `actions/checkout` (v7.0.1) and `actions/setup-node` (v7.2.0) are
+  pinned to full commit SHAs.
+- **It does not ship.** `.github/` is not in `package.json` `files`; a
+  packaging test asserts nothing under `.github/` is in the tarball. It is
+  this repository's CI, not one of the `framework/ci/` workflows installed
+  into user projects.
+- **First run of the suite on Linux.** It exposed no defect: 861 passed /
+  0 failed on Linux, 865 / 0 on Windows (four tests are Windows-only, one
+  is POSIX-only). The `engines` field is unchanged and Node 18 and 20 are
+  not tested.
+
+### Changed — tests
+
+- **The guard suites use the runner's resolver** (`findBash`). With no
+  working bash they fail once, on one line, with exit 1. They used to print
+  "guard tests skipped" and exit 0 when `bash` was missing, and to fail
+  once per test (64 failures) when `bash` was present but broken.
+- **New:** `run-hook.test.js` (42 on Windows, 41 on Linux),
+  `repo-ci.test.js` (10). **Extended:** `mission-closeout.test.js` 9 → 14,
+  `cli.test.js` 33 → 34.
+
+**Measured on this release.** Full `npm test`: 865 passed / 0 failed on
+Windows (local, and CI on windows-latest with Node 22 and 24); 861 passed /
+0 failed on ubuntu-latest with Node 22 and 24.
+
+### Closed out
+
+- **M-0014** moved `review → done`. `recordMerge("M-0014", { commit:
+  "ac3f73d" })` verified the squash merge by tree and wrote the `merge`
+  block: the first use of `record-merge` on a real mission.
+- **M-0010** (CI for this repository) moved to `review`. Its negative
+  control and the decision on making the check required are left to the
+  maintainer.
+
 ## [4.0.0] — 2026-12-05
 
 The **merge-provenance release**. One mission ships: M-0014, in three parts.
