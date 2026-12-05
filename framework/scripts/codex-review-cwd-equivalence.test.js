@@ -211,16 +211,30 @@ function makeProject({ missionBranch, withWorktree }) {
   return { root, missionId, missionPath, missionBranch };
 }
 
-// Stage framework/scripts/codex-review.js + framework/lib/* into the fixture so
-// the loop's `REVIEW_SCRIPT = path.join(PROJECT_ROOT, "scripts", "codex-review.js")`
-// resolves. Only codex-review.js is needed — codex-check.js is bypassed by the
-// fresh capability cache, and log-verification.js is a graceful no-op when missing.
+// Every sibling module codex-review.js loads with require("./x.js"). Derived
+// from the source so a module added later is staged without touching this
+// test (M-0012 F2: the fixture used to copy codex-review.js alone, so the
+// staged script died on its first missing module and "exits non-zero" passed
+// for that reason, not because the doing-guard fired).
+function reviewScriptSiblings() {
+  const src = fs.readFileSync(REVIEW_SCRIPT, "utf8");
+  return [...src.matchAll(/require\("\.\/([^"/]+\.js)"\)/g)].map((m) => m[1]);
+}
+
+// Stage framework/scripts/codex-review.js, every sibling module it requires,
+// and framework/lib/* into the fixture so the loop's
+// `REVIEW_SCRIPT = path.join(PROJECT_ROOT, "scripts", "codex-review.js")`
+// resolves and LOADS. codex-check.js is bypassed by the fresh capability
+// cache, and log-verification.js is a graceful no-op when missing.
 function stageFrameworkScripts(root) {
   const scriptsDir = path.join(root, "scripts");
   const libDir = path.join(root, "lib");
   fs.mkdirSync(scriptsDir, { recursive: true });
   fs.mkdirSync(libDir, { recursive: true });
   fs.copyFileSync(REVIEW_SCRIPT, path.join(scriptsDir, "codex-review.js"));
+  for (const f of reviewScriptSiblings()) {
+    fs.copyFileSync(path.join(__dirname, f), path.join(scriptsDir, f));
+  }
   for (const f of fs.readdirSync(LIB_DIR)) {
     if (f.endsWith(".js")) {
       fs.copyFileSync(path.join(LIB_DIR, f), path.join(libDir, f));
@@ -451,12 +465,32 @@ group("Loop forwarding: codex-review-loop.js propagates the doing-guard, not 'sk
     stageFrameworkScripts(proj.root);
 
     const res = runLoop({ cwd: proj.root, missionId: proj.missionId, stubDir });
+    const detail = `exit ${res.status}\nstderr: ${res.stderr}\nstdout: ${res.stdout}`;
 
-    assert.notStrictEqual(
-      res.status, 0,
-      `loop must exit non-zero when single-shot doing-guard fires; got 0\n` +
-      `stderr: ${res.stderr}\nstdout: ${res.stdout}`
+    // The staged script must have loaded: a missing module also exits
+    // non-zero, and must not be mistaken for the guard (M-0012 F2).
+    assert(
+      !/Cannot find module|MODULE_NOT_FOUND/.test(res.stderr),
+      `staged codex-review.js failed to load — the fixture is incomplete\n${detail}`
     );
+    assert(reviewScriptSiblings().length >= 2, "expected codex-review.js to require sibling modules");
+    for (const f of reviewScriptSiblings()) {
+      assert(fs.existsSync(path.join(proj.root, "scripts", f)), `fixture is missing scripts/${f}`);
+    }
+
+    // The specific outcome: single-shot exits 2 on the doing-guard, and the
+    // loop reports exactly that as a script error (exit 1), with the guard's
+    // own message, and no terminal payload.
+    assert.strictEqual(res.status, 1, `loop must exit 1 when the single-shot doing-guard fires\n${detail}`);
+    assert(
+      /codex-review-loop: codex-review\.js exited 2\./.test(res.stderr),
+      `loop must report that single-shot exited 2\n${detail}`
+    );
+    assert(
+      new RegExp(`mission ${proj.missionId} is in doing/ but the diff vs main is empty`).test(res.stderr),
+      `loop must forward the doing-guard message\n${detail}`
+    );
+    assert.strictEqual(res.stdout.trim(), "", `no terminal payload may be emitted\n${detail}`);
     assert(
       !/"state"\s*:\s*"skipped"/.test(res.stdout),
       `regression: loop emitted state:"skipped" terminal (Bug #4) — stdout: ${res.stdout}`

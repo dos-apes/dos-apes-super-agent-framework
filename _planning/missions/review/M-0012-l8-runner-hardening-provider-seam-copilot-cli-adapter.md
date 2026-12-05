@@ -110,3 +110,11 @@ prompt/schema source, dependency enforcement.
 - `npm test`: 522 passed / 0 failed, local run on Windows.
 - Release prep is on this branch: package.json 3.8.0, CHANGELOG [3.8.0], ARCHITECTURE version row.
 - Full per-AC evidence, deviations and the Copilot smoke result: `_planning/M-0012-gate-report.md`.
+
+### 2026-12-05 01:22
+**Fix pass F1-F4.**
+
+- F1: `validateReview` enforces the schema's type, enum, minimum, maximum and required for declared properties (top level, per finding, `line_range`), plus `line_range.start <= line_range.end`. 27 new tests, 23 red before the change.
+- F2: the cwd-equivalence "Loop forwarding" test stages every module `codex-review.js` requires and asserts the guard's own outcome; shown red with the guard disabled.
+- F3: "Known limits" section in `codex-review-config.README.md`; CHANGELOG fix-pass block.
+- `npm test`: 549 passed / 0 failed. Evidence: addendum in `_planning/M-0012-gate-report.md`.

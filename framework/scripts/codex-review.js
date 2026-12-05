@@ -575,11 +575,90 @@ function isReasoningEffortRejection(result, key = "model_reasoning_effort") {
   return lines.some((line) => line.toLowerCase().includes(needle) && REJECTION_WORD_RE.test(line));
 }
 
-// ─── Shared review validator (M-0012 A4) ────────────────────────────────────
+// ─── Shared review validator (M-0012 A4, F1) ────────────────────────────────
+
+const JSON_TYPE_CHECKS = {
+  string: (v) => typeof v === "string",
+  number: (v) => typeof v === "number" && Number.isFinite(v),
+  integer: (v) => Number.isInteger(v),
+  boolean: (v) => typeof v === "boolean",
+  null: (v) => v === null,
+  array: (v) => Array.isArray(v),
+  object: (v) => v !== null && typeof v === "object" && !Array.isArray(v),
+};
+
+function show(value) {
+  const text = JSON.stringify(value);
+  return text === undefined ? String(value) : text.slice(0, 80);
+}
+
+// Check `value` against the subset of JSON Schema this runner enforces:
+// type, enum, minimum, maximum, required — recursing through `properties`
+// (declared properties only) and `items`. Every other keyword is ignored,
+// including ones a full validator would act on (additionalProperties,
+// pattern, maxItems, …). Returns null or a message naming the path.
+function checkAgainstSchema(value, node, where) {
+  if (node === null || typeof node !== "object" || Array.isArray(node)) return null;
+  const at = where || "the review";
+
+  if (node.type !== undefined) {
+    const types = (Array.isArray(node.type) ? node.type : [node.type])
+      .filter((t) => Object.prototype.hasOwnProperty.call(JSON_TYPE_CHECKS, t));
+    if (types.length > 0 && !types.some((t) => JSON_TYPE_CHECKS[t](value))) {
+      return `${at} must be of type ${types.join(" | ")} — got ${show(value)}`;
+    }
+  }
+  if (Array.isArray(node.enum) && !node.enum.some((allowed) => allowed === value)) {
+    return `${at} must be one of ${node.enum.map(show).join(" | ")} — got ${show(value)}`;
+  }
+  if (typeof value === "number") {
+    if (typeof node.minimum === "number" && value < node.minimum) {
+      return `${at} must be >= ${node.minimum} — got ${show(value)}`;
+    }
+    if (typeof node.maximum === "number" && value > node.maximum) {
+      return `${at} must be <= ${node.maximum} — got ${show(value)}`;
+    }
+  }
+
+  if (JSON_TYPE_CHECKS.object(value)) {
+    if (Array.isArray(node.required)) {
+      for (const key of node.required) {
+        if (!Object.prototype.hasOwnProperty.call(value, key)) {
+          return `${at} is missing required key '${key}'`;
+        }
+      }
+    }
+    if (JSON_TYPE_CHECKS.object(node.properties)) {
+      for (const key of Object.keys(node.properties)) {
+        if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+        const problem = checkAgainstSchema(value[key], node.properties[key], where ? `${where}.${key}` : key);
+        if (problem) return problem;
+      }
+    }
+  }
+  if (Array.isArray(value) && node.items !== undefined) {
+    for (let i = 0; i < value.length; i++) {
+      const problem = checkAgainstSchema(value[i], node.items, `${where}[${i}]`);
+      if (problem) return problem;
+    }
+  }
+  return null;
+}
 
 // One validator, after the adapter's readReview, for every provider. Returns
-// null when `data` is a usable review, else a message. `schema` is the parsed
-// review schema; its `required` lists name the keys to demand.
+// null when `data` is a usable review, else a message. Three layers:
+//
+//   1. A floor that holds whatever the schema file says: the review is an
+//      object with the required top-level keys, verdict is accept | revise |
+//      reject, findings is an array of objects carrying the schema's required
+//      keys.
+//   2. The schema's own value constraints (checkAgainstSchema): type, enum,
+//      minimum, maximum and required, at the top level, per finding, and
+//      inside line_range. Codex enforces the schema at the API; Copilot only
+//      reads it in the prompt, so without this a wrong-cased severity or a
+//      string confidence would be recorded and could slip past the loop's
+//      severity gate.
+//   3. line_range.start <= line_range.end, which the schema cannot express.
 function validateReview(data, schema) {
   if (data === null || typeof data !== "object" || Array.isArray(data)) {
     return "review is not a JSON object";
@@ -606,6 +685,17 @@ function validateReview(data, schema) {
     }
     for (const key of findingRequired) {
       if (!has(f, key)) return `review findings[${i}] is missing required key '${key}'`;
+    }
+  }
+
+  const problem = checkAgainstSchema(data, schema, "");
+  if (problem) return `review: ${problem}`;
+
+  for (let i = 0; i < data.findings.length; i++) {
+    const range = data.findings[i].line_range;
+    if (range === null || typeof range !== "object") continue;
+    if (typeof range.start === "number" && typeof range.end === "number" && range.start > range.end) {
+      return `review: findings[${i}].line_range has start ${range.start} after end ${range.end}`;
     }
   }
   return null;

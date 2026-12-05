@@ -140,10 +140,17 @@ and printed to stdout. Beside the reviewer's own fields (`verdict`,
 | `base_sha`        | The merge-base commit the diff and the settings were taken against |
 | `prompt_chars`    | Length of the prompt sent to the reviewer                          |
 
-The reviewer's output is validated the same way for every provider: the
-schema's required top-level keys, a `verdict` of `accept`, `revise` or
-`reject`, `findings` as an array, and the schema's required keys on every
-finding. Output that fails is not retried and no record is written.
+The reviewer's output is validated the same way for every provider, against
+`.dos-apes/codex-review-schema.json`. Presence: the schema's required
+top-level keys, and its required keys on every finding and inside
+`line_range`. Values: for each property the schema declares, its `type`,
+`enum`, `minimum` and `maximum` — so a `severity` of `"HIGH"` or
+`"blocker"`, a `confidence` given as a string or outside 0 to 1, or a
+non-string `summary` is rejected. Other schema keywords are not enforced.
+Two rules hold whatever the schema says: `verdict` is `accept`, `revise`
+or `reject`, and `line_range.start` is not after `line_range.end`.
+Output that fails is `invalid_output`: it is not retried and no record is
+written.
 
 ## Failures
 
@@ -164,6 +171,29 @@ A refused setting prints `{ "error": true, "refused": "<field>", ... }`
 instead. On Windows, a reviewer installed as a `.cmd` shim runs under
 `cmd.exe`; the run is refused if any argument (the schema path and the temp
 directory are arguments) contains one of `& | < > ^ % ! ( )`.
+
+## Known limits
+
+- **Windows `.cmd` shim and special characters in paths.** Installed
+  through npm, both `codex` and `copilot` are `.cmd` shims that run under
+  `cmd.exe`. The schema path (inside the project) and the reviewer's output
+  file (inside the temp directory) are passed as arguments, so a project path
+  or temp path containing any of `& | < > ^ % ! ( )` refuses the run, for
+  example a project under `C:UsersName (Work)${T}. Move the project or
+  point `TEMP` at a path without those characters, or install the reviewer
+  as a native executable.
+- **Pass `--base` explicitly.** Reviewer settings are read from the
+  merge-base of the diff base and the reviewed branch, but the diff base
+  itself falls back to `diff_base` in the **working-tree** config when
+  `--base` is not given. A branch that edits `diff_base` therefore moves the
+  commit the settings are read from. `/apes-codex-review` passes
+  `--base main`; do the same in any script or CI job that calls
+  `codex-review.js` or `codex-review-loop.js` directly.
+- **Copilot readiness proves the binary runs, nothing more.**
+  `copilot --version` answering does not show that you are signed in or
+  that your account can use the configured model. Either problem appears
+  only when a review is attempted, as a failed review (usually
+  `nonzero_exit`), and the 24-hour readiness cache does not prevent it.
 
 ## Capability cache
 

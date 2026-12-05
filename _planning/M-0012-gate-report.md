@@ -372,3 +372,160 @@ Subject: `M-0012: L8 runner hardening, provider seam, Copilot CLI adapter (3.8.0
 
 The body lists H1 to H6, A1 to A7, the release prep and the test counts; see
 `git show 7a49e56`.
+
+## Addendum: fix pass
+
+Follow-up to the first gate, on the same branch and PR (#30). Items F1 to
+F4. Same overrides as before: committed and pushed to the PR branch; not
+merged, tagged or published. Sections 1 to 11 above describe the tree at
+`7a49e56` and are left as written; where this addendum differs, it wins. In
+particular the `npm test` total is now 549, and deviation D12 and the smoke
+finding in section 7 are answered by F1.
+
+### Result
+
+| Item | Result |
+|------|--------|
+| `npm test` | 549 passed, 0 failed, exit 0 (local, Windows 11, Node v24.19.0) |
+| New tests in this pass | 27, all in `codex-review-providers.test.js` (49 → 76) |
+| Tests changed | 1: "Loop forwarding" in `codex-review-cwd-equivalence.test.js` (strengthened, not reversed) |
+| `npm pack --dry-run` | 92 files, unchanged; no tests or fixtures |
+
+### F1: validateReview enforces values
+
+Code: `framework/scripts/codex-review.js`, new `checkAgainstSchema` and a
+rewritten `validateReview`. Nothing provider-specific: the one validator
+still runs after `readReview` for every provider.
+
+- Constraints are read from `.dos-apes/codex-review-schema.json` for the
+  declared properties: `type` (a name or a list of names), `enum`,
+  `minimum`, `maximum`, `required`. It recurses through `properties` and
+  `items`, so it covers the top level, each finding, and `line_range`.
+- Every other schema keyword is ignored. Tested with `pattern`, `maxLength`,
+  `maxItems`, an `x-vendor` key and `additionalProperties`.
+- `line_range.start <= line_range.end` is checked in addition, whatever the
+  schema says.
+- A violation returns a message naming the path (for example
+  `findings[1].severity`); the runner reports it as `invalid_output`, exit 1,
+  no record, no retry.
+
+Tests: group "F1 — validateReview enforces the schema's value constraints",
+27 tests.
+
+| Case from the item | Test | Red before | Green after |
+|--------------------|------|-----------|-------------|
+| severity "HIGH" | `rejects severity "HIGH" (enum is case-sensitive)`; end to end for codex and copilot | failed | pass |
+| severity "blocker" | `rejects severity "blocker" (not in the enum)` | failed | pass |
+| confidence as a string | `rejects confidence as a string`; end to end for codex and copilot | failed | pass |
+| confidence out of range | `rejects confidence above the maximum`, `... below the minimum` | failed | pass |
+| non-string summary | `rejects non-string summary` | failed | pass |
+| line_range with a string | `rejects line_range.start as a string` | failed | pass |
+| start > end | `rejects line_range.start > line_range.end`; end to end for codex and copilot | failed | pass |
+| valid review still passes, codex and copilot | `codex: a fully valid review with findings still passes`, `copilot: ...`, plus one unit test | passed | pass |
+
+Red run, against the validator as committed in `7a49e56`: 23 of the 27
+failed. The 4 that passed are the three "valid review still passes" tests
+and "unknown schema keywords are ignored", all of which describe behaviour
+the old validator already had. After the change: 27 of 27, and the file as a
+whole 76 of 76.
+
+Each of the six end-to-end tests (three violations for each provider)
+asserts exit 1, kind `invalid_output`, exactly one reviewer invocation, and
+no record file.
+
+Beyond the cases listed in the item I added: category outside the enum,
+non-integer `line_range.end`, `line_range.start` below the minimum,
+`line_range` missing `end`, `line_range` not an object, non-string `file`,
+`suggested_fix` of a type outside `string | null`, constraints following a
+modified schema, and a bare schema.
+
+### F2: "Loop forwarding" test
+
+Code: `framework/scripts/codex-review-cwd-equivalence.test.js` only.
+
+- `stageFrameworkScripts` now copies every sibling module `codex-review.js`
+  requires. The list is derived from the script's own `require("./x.js")`
+  calls (today `codex-config.js` and `codex-providers.js`), so a module added
+  later is staged without editing the test.
+- The test asserts the specific outcome: no "Cannot find module" on stderr;
+  the required modules exist in the fixture; loop exit code 1; stderr
+  contains `codex-review-loop: codex-review.js exited 2.`; stderr contains
+  `mission M-0099 is in doing/ but the diff vs main is empty`; stdout is
+  empty; no `"state":"skipped"`.
+
+Red with the guard disabled. I disabled the doing-guard in a working copy of
+`codex-review.js` (prefixed its condition with `false &&`), ran the suite,
+and restored the file from a byte-compared backup; the disabled guard was
+never staged.
+
+| Test version | Guard enabled | Guard disabled |
+|--------------|---------------|----------------|
+| Old (as on `7a49e56`) | pass | **pass** (vacuous: the staged script crashed on a missing module either way) |
+| New | pass | **fail**: "loop must exit 1 when the single-shot doing-guard fires", observed exit 0 with stdout `{"state":"skipped",...,"message":"no changes"}` |
+
+With the guard disabled the three single-shot guard tests in the same file
+failed too, as they should. Suite with the guard in place: 9 of 9.
+
+### F3: docs
+
+- `framework/templates/codex-review-config.README.md`: new "Known limits"
+  section with the three items asked for: paths containing
+  `& | < > ^ % ! ( )` under a Windows `.cmd` shim are refused; pass `--base`
+  explicitly because `diff_base` is read from the working tree; Copilot
+  readiness proves the binary runs, not sign-in or model access.
+- `CHANGELOG.md`: a "Fixed — M-0012 fix pass" block under `[3.8.0]` with a
+  line for F1 (and one each for F2 and F3).
+
+### F4: npm test
+
+Exit 0, 549 passed, 0 failed.
+
+| Suite | Passed | Change from first gate |
+|-------|--------|------------------------|
+| `mission-parser.test.js` | 49 | |
+| `mission-tracker.test.js` | 92 | |
+| `codex-review.test.js` | 27 | |
+| `codex-review-hardening.test.js` | 43 | |
+| `codex-review-providers.test.js` | 76 | +27 (F1) |
+| `codex-review-loop.test.js` | 30 | |
+| `codex-review-cwd-equivalence.test.js` | 9 | 1 test strengthened (F2) |
+| `codex-config.test.js` | 20 | |
+| `evidence-packet.test.js` | 4 | |
+| `guard-forbidden-commands.test.js` | 54 | |
+| `guard-main-branch.test.js` | 10 | |
+| `allowed-tools-guard.test.js` | 108 | |
+| `bin/cli.test.js` | 27 | |
+| **Total** | **549** | +27 |
+
+### Deviations in this pass
+
+**FD1. A floor is kept beside the schema.** F1 says to read the constraints
+from the schema file. I kept three checks that do not depend on it: the four
+default top-level keys when the schema declares no `required`, `verdict` in
+`accept | revise | reject`, and `findings` being an array of objects. A
+project whose schema file is minimal (the cwd-equivalence fixture uses
+`{"type":"object"}`) would otherwise accept anything.
+
+**FD2. `additionalProperties` is not enforced.** The shipped schema sets it
+to `false`; F1 lists five keywords and says the rest are ignored, so an
+extra key in a reviewer's output is still accepted and recorded.
+
+**FD3. Type names outside JSON Schema's seven are ignored**, like any other
+unknown content, instead of failing the review.
+
+**FD4. Docs touched beyond the item.** Besides the "Known limits" section I
+rewrote the README paragraph that described the validator (it said presence
+only) and the "validated more strictly" bullet in the CHANGELOG lead, and
+updated the CHANGELOG's measured test count to 549.
+
+**FD5. The test keeps its old name** ("loop on doing/ mission with empty
+diff exits non-zero and emits no skipped state") although it now asserts
+exit 1 exactly.
+
+### Not done in this pass
+
+- No second smoke run. The F1 fix was prompted by the smoke finding, but the
+  real Copilot CLI was not re-run against the new validator; the evidence is
+  the fake-binary tests.
+- Known limit 1 of section 10 (the diff base is not trusted) is documented by
+  F3, not fixed.

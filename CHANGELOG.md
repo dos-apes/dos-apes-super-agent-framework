@@ -32,8 +32,10 @@ adapter beside Codex. Names stay `codex` everywhere; nothing is renamed.
   containing one of `& | < > ^ % ! ( )`, which includes a project or temp
   path with parentheses.
 - **Reviewer output is validated more strictly.** A verdict outside
-  `accept | revise | reject`, or a finding missing a key the schema requires,
-  is now `invalid_output` (exit 1, no record). It used to be recorded.
+  `accept | revise | reject`, a finding missing a key the schema requires, or
+  a value that breaks the schema's `type`, `enum`, `minimum` or `maximum`
+  (a `severity` of `"HIGH"`, a string `confidence`) is now `invalid_output`
+  (exit 1, no record). It used to be recorded.
 - **A failed review prints a JSON line on stdout** with a `kind`, where
   stdout used to be empty, and a `maxBuffer` kill is no longer reported as a
   timeout. The exit code is still 1.
@@ -48,7 +50,7 @@ adapter beside Codex. Names stay `codex` everywhere; nothing is renamed.
 mission.** Every review record now names its `provider`, `model` and
 `effort_used` so a mixed history is visible.
 
-**Measured on this release.** Full `npm test`: 522 passed / 0 failed, local
+**Measured on this release.** Full `npm test`: 549 passed / 0 failed, local
 run. No CI workflow runs the suite yet (M-0010).
 
 ### Changed — M-0012 Phase 1: L8 runner hardening
@@ -129,6 +131,28 @@ run. No CI workflow runs the suite yet (M-0010).
   the `cross-model-review` skill, `/apes-codex-review`, README and
   ARCHITECTURE document the provider key, settings-from-base, the failure
   kinds, and the comparability rule.
+
+### Fixed — M-0012 fix pass
+
+- **F1: the shared validator enforces values, not just presence.**
+  `validateReview` now reads `type`, `enum`, `minimum`, `maximum` and
+  `required` from `.dos-apes/codex-review-schema.json` for every declared
+  property, at the top level, per finding, and inside `line_range`, and
+  additionally requires `line_range.start <= line_range.end`. Other schema
+  keywords are ignored. This matters most for Copilot, which only reads the
+  schema in its prompt: a wrong-cased or invented `severity` was recorded and
+  could slip past the loop's severity gate. Found by the 3.8.0 Copilot smoke
+  review. Any violation is `invalid_output`: one invocation, no record, no
+  retry.
+- **F2: the loop-forwarding regression test can no longer pass on a crash.**
+  Its fixture copied `codex-review.js` without the modules it requires, so
+  the staged script died on load and "exits non-zero" held for that reason.
+  The fixture now stages every required module, and the test asserts the
+  guard's own outcome: loop exit 1, "codex-review.js exited 2", and the
+  doing-guard message.
+- **F3: `codex-review-config.README.md` gains a "Known limits" section**
+  (special characters in paths under a Windows `.cmd` shim; pass `--base`
+  explicitly; what Copilot readiness does and does not prove).
 
 ### Tests — M-0012
 

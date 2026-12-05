@@ -442,6 +442,112 @@ group("A4 — one validator for every provider", () => {
   });
 });
 
+// ─── F1 — the validator enforces values, not just presence ─────────────────
+
+group("F1 — validateReview enforces the schema's value constraints", () => {
+  const schema = JSON.parse(h.DEFAULT_SCHEMA);
+  const validate = (data, sch = schema) => codexReview.validateReview(data, sch);
+  const withFinding = (patch) => ({ ...REVISE, findings: [FINDING, { ...FINDING, ...patch }] });
+
+  // name, review, text the message must contain
+  const VIOLATIONS = [
+    ['severity "HIGH" (enum is case-sensitive)', withFinding({ severity: "HIGH" }), "findings[1].severity"],
+    ['severity "blocker" (not in the enum)', withFinding({ severity: "blocker" }), "findings[1].severity"],
+    ["category outside the enum", withFinding({ category: "style" }), "findings[1].category"],
+    ["confidence as a string", { ...REVISE, confidence: "0.7" }, "confidence"],
+    ["confidence above the maximum", { ...REVISE, confidence: 1.5 }, "confidence"],
+    ["confidence below the minimum", { ...REVISE, confidence: -0.1 }, "confidence"],
+    ["non-string summary", { ...REVISE, summary: { text: "x" } }, "summary"],
+    ["line_range.start as a string", withFinding({ line_range: { start: "1", end: 2 } }), "findings[1].line_range.start"],
+    ["line_range.end not an integer", withFinding({ line_range: { start: 1, end: 2.5 } }), "findings[1].line_range.end"],
+    ["line_range.start below the minimum", withFinding({ line_range: { start: 0, end: 2 } }), "findings[1].line_range.start"],
+    ["line_range missing end", withFinding({ line_range: { start: 1 } }), "findings[1].line_range"],
+    ["line_range not an object", withFinding({ line_range: "1-2" }), "findings[1].line_range"],
+    ["line_range.start > line_range.end", withFinding({ line_range: { start: 9, end: 3 } }), "findings[1].line_range"],
+    ["non-string file", withFinding({ file: 7 }), "findings[1].file"],
+    ["suggested_fix of a type outside string|null", withFinding({ suggested_fix: 5 }), "findings[1].suggested_fix"],
+  ];
+
+  for (const [name, review, where] of VIOLATIONS) {
+    test(`rejects ${name}`, () => {
+      const msg = validate(review);
+      assert.ok(typeof msg === "string" && msg.length > 0, "expected a violation message, got null");
+      assert.ok(msg.includes(where), `message must name ${where}; got: ${msg}`);
+    });
+  }
+
+  test("a fully valid review passes, including null suggested_fix and start == end", () => {
+    assert.strictEqual(validate(REVISE), null);
+    assert.strictEqual(validate({ verdict: "accept", confidence: 0, summary: "", findings: [] }), null);
+    assert.strictEqual(validate({ verdict: "reject", confidence: 1, summary: "s", findings: [
+      { ...FINDING, severity: "critical", suggested_fix: "do x", line_range: { start: 3, end: 40 } },
+    ] }), null);
+  });
+
+  test("constraints come from the schema file, not from constants in the runner", () => {
+    const custom = JSON.parse(h.DEFAULT_SCHEMA);
+    custom.properties.findings.items.properties.severity.enum = ["blocker", "nit"];
+    custom.properties.confidence.maximum = 100;
+    assert.strictEqual(validate({ ...withFinding({ severity: "blocker" }), findings: [{ ...FINDING, severity: "blocker" }], confidence: 55 }, custom), null);
+    assert.ok(validate(REVISE, custom).includes("findings[0].severity"), "'high' is not in the custom enum");
+  });
+
+  test("unknown schema keywords are ignored", () => {
+    const custom = JSON.parse(h.DEFAULT_SCHEMA);
+    custom.properties.summary.pattern = "^never-matches$";
+    custom.properties.summary.maxLength = 1;
+    custom.properties.findings.maxItems = 0;
+    custom["x-vendor"] = { anything: true };
+    assert.strictEqual(validate(REVISE, custom), null);
+    // additionalProperties is not one of the enforced keywords either.
+    assert.strictEqual(validate({ ...REVISE, extra: 1 }, custom), null);
+  });
+
+  test("a schema that declares nothing still gets the built-in floor (keys, verdict, findings array)", () => {
+    const bare = { type: "object" };
+    assert.strictEqual(validate(REVISE, bare), null);
+    assert.ok(validate({ ...REVISE, verdict: "wibble" }, bare));
+    assert.ok(validate({ ...REVISE, findings: {} }, bare));
+    assert.ok(/line_range/.test(validate(withFinding({ line_range: { start: 9, end: 3 } }), bare) || ""),
+      "start <= end holds whatever the schema says");
+  });
+
+  const END_TO_END = [
+    ['severity "HIGH"', withFinding({ severity: "HIGH" }), /severity/],
+    ["confidence as a string", { ...REVISE, confidence: "0.7" }, /confidence/],
+    ["start > end", withFinding({ line_range: { start: 9, end: 3 } }), /line_range/],
+  ];
+  const PROVIDER_SETUP = {
+    codex: () => ({}),
+    copilot: () => ({ config: { provider: "copilot", model: "mai-code-2" }, cache: freshCache("copilot", "mai-code-2") }),
+  };
+
+  for (const provider of ["codex", "copilot"]) {
+    for (const [name, review, re] of END_TO_END) {
+      test(`${provider}: ${name} → invalid_output, one invocation, no record`, () => {
+        const fake = h.installFakeReviewer(provider);
+        const proj = h.makeProject(PROVIDER_SETUP[provider]());
+        const res = h.runReview(proj, { fakes: [fake], env: { FAKE_REVIEWER_RESPONSE: JSON.stringify(review) } });
+        assert.strictEqual(res.status, 1, h.describe(res));
+        assert.strictEqual(res.json && res.json.kind, "invalid_output", h.describe(res));
+        assert.ok(re.test(res.json.message), res.json.message);
+        assert.strictEqual(h.readLog(fake.log).length, 1, "a validation failure must not be retried");
+        assert.strictEqual(res.record, null, "no record for an invalid review");
+      });
+    }
+
+    test(`${provider}: a fully valid review with findings still passes`, () => {
+      const fake = h.installFakeReviewer(provider);
+      const proj = h.makeProject(PROVIDER_SETUP[provider]());
+      const res = h.runReview(proj, { fakes: [fake], env: { FAKE_REVIEWER_RESPONSE: JSON.stringify(REVISE) } });
+      assert.strictEqual(res.status, 0, h.describe(res));
+      assert.strictEqual(res.record.verdict, "revise");
+      assert.deepStrictEqual(res.record.findings, [FINDING]);
+      assert.strictEqual(res.record.provider, provider);
+    });
+  }
+});
+
 // ─── A5 — readiness per provider ────────────────────────────────────────────
 
 group("A5 — readiness check per provider, cache keyed by provider+model", () => {
