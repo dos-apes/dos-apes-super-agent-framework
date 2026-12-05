@@ -388,3 +388,108 @@ meeting F6.
 3. A required mission cannot be reviewed in a project that keeps
    `.dos-apes/` out of git (F1). That is the ruling; it is in the CHANGELOG
    under Breaking.
+
+## 12. Second fix pass
+
+Third pass on the same branch and PR #32, 2026-12-05, on the maintainer's
+rulings S1–S7. Where this section differs from sections 1–11, this section
+is current. In particular F5 (section 11) is withdrawn.
+
+### 12.1 Summary
+
+| Item | Result |
+|------|--------|
+| Items landed | S1–S5, all. S6 run. None reverted |
+| `npm test` | 796 passed / 0 failed, exit 0, local, Windows 11 (fix pass: 785) |
+| Tests | `review-target.test.js` 69 → 80: 5 F5 tests removed, 16 added, 3 changed |
+| Red before the change | 14 |
+| `npm pack --dry-run` | 95 files, unchanged; 271.8 kB packed; no test file or fixture |
+| Smoke (third) | Real codex, once: verdict `revise`; 0 critical, 2 high, 0 medium, 0 low; 219 s. Listed in 12.5, not acted on |
+| Second-smoke findings | All three addressed by S1, S2, S3; none is reported again |
+
+### 12.2 Commits
+
+| Commit | Items | What |
+|--------|-------|------|
+| `0633efa` | S1, S2, S3 | Merged missions not reviewable; required base is the integration branch; fixer cwd |
+| `64d5783` | S4, S5 | Trust model sections; CHANGELOG `[4.0.0]` |
+
+### 12.3 Per-item evidence
+
+| Item | Evidence |
+|------|----------|
+| S1 | Removed from `lib/review-target.js`: `recordedMergeRange`, the integration-ref helper it used, the merge branch of `resolveReviewHead`, `base_override`, and the merge half of `missionForHead`. Removed from the runner: the `merge-parent` override. Added: `mergedAs` (12 lines) and a 4-line exit in the runner. Tests: `merged: true` exits 2 with "already merged as <sha>; review precedes merge", no reviewer call, no record — with the block in the main checkout's copy, in the worktree's copy only, in the main checkout's copy only when started from the worktree, and with `--base`; `merged: false` does not block; the resolver returns the branch head and no `base_override`; the strings `merge-commit`, `merge-parent` and `base_override` are absent from the runner and the resolver. |
+| S2 | `resolveRequiredReviewBase` (new, `lib/project-config.js`), called by the runner for a mission that requires L8. 9 tests (group "S2"): `diff_base` naming the branch tip is ignored, from the main checkout's config and from the worktree's; a configured `integration_branch` is used (`base_source: integration_branch`), else `main` (`default`); `--base main` and `--base <same sha>` accepted; `--base` on another commit refused (exit 1, `refused: "base"`, both names in the message); `--base` that does not resolve refused; integration branch resolving nowhere refused naming both refs, with and without `--base`; required only in the main checkout's copy still applies from the worktree; non-required and no-mission reviews keep `flag` and `diff_base`. |
+| S3 | `resolveFixCwd` falls back to the invoking checkout; `fix_cwd_source` is `mission-worktree` or `invoking-checkout` (`project-root` is gone). Test: a loop with no `--mission` started in a worktree — the fake fixer runs there, its commit is on that worktree's branch, the main checkout's `HEAD` does not move, and the loop ends `accepted` on iteration 2. Also: an unknown or absent mission, or a mission without a worktree, started from a second worktree, never yields the main checkout. |
+| S4 | "Trust model" section in `codex-review-config.README.md` (before Failures) and in `cross-model-review.md` (before "When this skill is loaded"): what a required review guarantees, what it does not, and the six record fields to check. |
+| S5 | CHANGELOG `[4.0.0]`: two Breaking entries added (required base; merged mission not reviewable), the F5 entry replaced, fixer cwd and counts updated. Also `missions.md`, ARCHITECTURE rows, the README's `diff_base` field, record-field table, "Where a review looks" and Known limits, and three script headers. |
+
+### 12.4 Deviations and interpretations in this pass
+
+1. **S1, which copy.** `merged: true` in either copy — the one found or the
+   main checkout's — makes the mission unreviewable. A branch can therefore
+   block its own review by claiming a merge; it cannot get one accepted.
+2. **S1, the loop.** The loop was not changed: it starts the runner, which
+   exits 2, and the loop reports that as it reports any runner exit 2. Not
+   tested separately.
+3. **S1, no commit in the block.** A `merged: true` block without a commit
+   prints "already merged as (no commit recorded)". The schema already
+   rejects such a block on write.
+4. **S2, `base_source`.** `integration_branch` when the key is set,
+   `default` when the fallback `main` is used; never `flag` or `diff_base`
+   for a required review, even when an accepted `--base` was given.
+5. **S2, where the check runs.** After the mission is resolved, before the
+   merge-base. The integration branch is read from the main checkout's
+   project config only, as before.
+6. **S2, the loop's packet.** The loop still computes its own base name for
+   the feedback packet with the non-required order, so for a required
+   mission whose `diff_base` differs the packet can name a different base
+   than the one reviewed. The review itself is unaffected. Left as is.
+7. **S3, the mission's worktree is not checked against the reviewed
+   branch.** As ruled: "the mission's worktree when the resolver found
+   one". See smoke finding 2.
+8. **Net size.** The pass prefers deletion as asked, but S2 adds a function
+   and the two doc sections add text: `lib/review-target.js` shrank, the
+   branch diff grew from +5255 to +5589 lines, most of it tests and docs.
+9. **Smoke timeout.** Again 1800 s in the scratch clone; the run took
+   219 s.
+
+### 12.5 Third smoke
+
+Same setup as sections 5 and 11.5: scratch clone, branch at `64d5783`,
+local `main` at `d59092b`, framework installed with
+`node bin/cli.js --local --yes --brownfield --no-ci`, `enabled: true`, then
+`node scripts/codex-review.js` with no flags. Provider `codex`, model
+`gpt-6.1-sol`, effort `high` (`effort_used: high`).
+
+- **Record.** `base_source: integration_branch`, `base_sha: d59092b…`,
+  `mission_source: none`, `head_source: invoking-checkout`,
+  `prompt_chars: 383022`. Diff: 41 files, +5589 / −320.
+- **Result.** Exit 0. Verdict **`revise`**, confidence 0.94. **219 s**.
+- **Findings by severity.** critical 0, **high 2**, medium 0, low 0.
+
+Reviewer summary: "The resolver can redirect a required review to unrelated
+content and run fixes on a different branch from the one reviewed."
+
+| # | Severity | Category | Where | Finding (reviewer's words, shortened) | Suggested fix |
+|---|----------|----------|-------|----------------------------------------|---------------|
+| 1 | high | security | `framework/lib/review-target.js` 390–396 | When the root mission has no workspace block, the worktree copy's branch declaration is kept. Workspace is optional, so a valid required mission can acquire a branch-controlled `workspace.branch` pointing to an unrelated decoy branch. The root's `codex.required` still applies, but the runner reviews the decoy diff and can record its acceptance against the original mission. | When a root copy exists, make its workspace authoritative even when absent: drop the worktree-supplied workspace and use the trusted fallback, or refuse until a trusted workspace is declared. |
+| 2 | high | correctness | `framework/lib/review-target.js` 430–432 | `checkDeclaredWorktree` verifies repository membership but not which branch that worktree has checked out. If the declared worktree has since switched branch or detached, the fixer is sent to that checkout; fixes modify unrelated work and the loop reports no progress. | Match the fix checkout's attached branch to the resolved review head before launching the fixer; use a matching checkout or refuse. |
+
+**Not acted on**, as instructed. Builder's reading, not verified by tests:
+finding 1 describes code from the first pass (`d07b76f`) that this pass did
+not touch — the main checkout's `workspace` block wins only when it has
+one. Finding 2 is deviation 7. Both are narrower than the previous run's:
+each needs a mission file or a worktree in a particular state.
+
+### 12.6 Open questions after this pass
+
+1. The two findings in 12.5: fix before merge, or a follow-up mission?
+   Finding 1 needs a ruling: when the main checkout's copy declares no
+   workspace, ignore the worktree copy's (review the main checkout's
+   `HEAD`, usually an empty diff from a worktree) or refuse.
+2. The mission file itself is only trusted when the main checkout has a
+   copy. A mission that exists only on its branch is read from the branch,
+   including `codex.required`. The Trust model sections say inputs live in
+   the repository; they do not spell this case out.
+3. Section 11.6 question 2 and first-pass questions 1, 7, 8 and 9 stand.
