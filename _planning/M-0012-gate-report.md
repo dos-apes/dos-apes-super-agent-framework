@@ -529,3 +529,9 @@ exit 1 exactly.
   the fake-binary tests.
 - Known limit 1 of section 10 (the diff base is not trusted) is documented by
   F3, not fixed.
+
+### CodeQL alert (js/incomplete-sanitization, codex-providers.js quoteForCmd)
+
+- Fix: a double quote in any shell argument now refuses the spawn (added to the H2 unsafe set; `quoteForCmd` also throws on one), a run of backslashes before the closing quote is doubled, the command path is always quoted, and `codex-check.js` imports `quoteForCmd` from `codex-providers.js` instead of keeping its own copy (`codex-providers.js` is still in `package.json` `files`; the packaging tests pass; pack is still 92 files).
+- Tests: 7 new in `codex-review-hardening.test.js` (43 → 50), group "H2 — quoting for cmd.exe is complete"; 6 of the 7 were red before the fix, the seventh (a shim in a directory with a space, Windows-only) already passed because paths with spaces were quoted before.
+- `npm test`: 556 passed, 0 failed. Deviation: the double-quote "zero spawns" test calls `spawnBinary` directly, because no setting or Windows path can carry a double quote into the runner's arguments end to end.

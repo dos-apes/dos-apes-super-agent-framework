@@ -50,7 +50,7 @@ adapter beside Codex. Names stay `codex` everywhere; nothing is renamed.
 mission.** Every review record now names its `provider`, `model` and
 `effort_used` so a mixed history is visible.
 
-**Measured on this release.** Full `npm test`: 549 passed / 0 failed, local
+**Measured on this release.** Full `npm test`: 556 passed / 0 failed, local
 run. No CI workflow runs the suite yet (M-0010).
 
 ### Changed — M-0012 Phase 1: L8 runner hardening
@@ -150,6 +150,13 @@ run. No CI workflow runs the suite yet (M-0010).
   The fixture now stages every required module, and the test asserts the
   guard's own outcome: loop exit 1, "codex-review.js exited 2", and the
   doing-guard message.
+- **Quoting for `cmd.exe` is complete (CodeQL `js/incomplete-sanitization`).**
+  `quoteForCmd` escaped `"` but not a trailing backslash, so an argument such
+  as `C:some dir` swallowed its closing quote. A run of backslashes before
+  the closing quote is now doubled, a double quote in any shell argument
+  refuses the spawn (it joins the H2 unsafe set), and the command path is
+  always quoted. `codex-check.js` uses the same function from
+  `codex-providers.js` instead of a private copy.
 - **F3: `codex-review-config.README.md` gains a "Known limits" section**
   (special characters in paths under a Windows `.cmd` shim; pass `--base`
   explicitly; what Copilot readiness does and does not prove).

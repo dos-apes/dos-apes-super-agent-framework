@@ -38,8 +38,8 @@ function git(cwd, ...args) {
 
 // Install a fake reviewer named `name` ("codex" | "copilot"). Returns the
 // directory to put on PATH and the invocation log path.
-function installFakeReviewer(name) {
-  const dir = mkdtemp(`fake-${name}-`);
+function installFakeReviewer(name, dirPrefix) {
+  const dir = mkdtemp(dirPrefix || `fake-${name}-`);
   if (IS_WINDOWS) {
     fs.writeFileSync(
       path.join(dir, `${name}.cmd`),

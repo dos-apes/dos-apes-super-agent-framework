@@ -23,6 +23,8 @@ const os = require("os");
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
 
+const { quoteForCmd } = require("./codex-providers.js");
+
 const PROJECT_ROOT = process.cwd();
 const CONFIG_PATH = path.join(PROJECT_ROOT, ".dos-apes", "codex-review-config.json");
 const CAPABILITIES_PATH = path.join(PROJECT_ROOT, ".dos-apes", "codex-capabilities.json");
@@ -62,16 +64,12 @@ function readConfig() {
 
 // ─── Codex invocation helpers ───────────────────────────────────────────────
 
-// Quote args containing whitespace when running through cmd.exe so the prompt
-// stays a single argv entry. POSIX shells don't need this since shell:false.
-function quoteArg(arg) {
-  if (!IS_WINDOWS) return arg;
-  if (!/[\s"]/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '\\"')}"`;
-}
-
+// On Windows codex is run through cmd.exe (shell:true), so args containing
+// whitespace are quoted to stay a single argv entry. The quoting lives in
+// codex-providers.js — one copy, shared with the review runner. With
+// shell:false (everywhere else) args are passed as-is.
 function runCodex(args, timeoutMs) {
-  return spawnSync("codex", args.map(quoteArg), {
+  return spawnSync("codex", IS_WINDOWS ? args.map(quoteForCmd) : args, {
     encoding: "utf8",
     timeout: timeoutMs,
     shell: IS_WINDOWS, // resolves codex.cmd via PATHEXT on Windows

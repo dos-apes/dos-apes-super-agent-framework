@@ -37,15 +37,15 @@ const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
-const IS_WINDOWS = process.platform === "win32";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const VERSION_TIMEOUT_MS = 15_000;
 const CODEX_CHECK_TIMEOUT_MS = 120_000;
 
-// cmd.exe metacharacters. Any argument carrying one refuses a shell spawn
-// (M-0012 H2): quoting does not neutralise % or ! under cmd.exe, so the rule
-// is refusal, not escaping.
-const SHELL_UNSAFE_RE = /[&|<>^%!()]/;
+// cmd.exe metacharacters, plus the double quote. Any argument carrying one
+// refuses a shell spawn (M-0012 H2): quoting does not neutralise % or ! under
+// cmd.exe, and a double quote cannot be escaped in a way cmd.exe and the
+// argument parser both honour, so the rule is refusal, not escaping.
+const SHELL_UNSAFE_RE = /[&|<>^%!()"]/;
 
 // ─── Binary resolution ──────────────────────────────────────────────────────
 
@@ -90,10 +90,30 @@ function resolveBinary(names, { env = process.env, platform = process.platform }
 
 // ─── Spawn ──────────────────────────────────────────────────────────────────
 
+// Wrap `value` in double quotes for a cmd.exe command line. A run of
+// backslashes immediately before the closing quote is doubled: the Windows
+// argument parser reads `\"` as an escaped quote, so `C:\some dir\` quoted
+// naively would swallow the closing quote and run into the next argument.
+// Backslashes anywhere else are literal and are left alone.
+function wrapInQuotes(value) {
+  return `"${value.replace(/\\+$/, (run) => run + run)}"`;
+}
+
+// Quote one argument for a shell spawn through cmd.exe. The single copy of
+// this logic: codex-check.js imports it. Only call it for a shell spawn —
+// with shell:false, arguments are passed as-is and must not be quoted.
+//
+// An argument with no whitespace is returned untouched. A double quote cannot
+// be carried safely (cmd.exe and the argument parser disagree on how it is
+// escaped), so it is refused rather than escaped: findShellUnsafeArg reports
+// it before a spawn, and this function throws if it is reached anyway.
 function quoteForCmd(arg) {
-  if (!IS_WINDOWS) return arg;
-  if (!/[\s"]/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '\\"')}"`;
+  const text = String(arg);
+  if (text.includes('"')) {
+    throw new Error(`refusing to quote an argument containing a double quote for cmd.exe: ${text}`);
+  }
+  if (!/\s/.test(text)) return text;
+  return wrapInQuotes(text);
 }
 
 // First argument a shell spawn must not carry, or null.
@@ -114,7 +134,8 @@ function spawnBinary(binary, args, opts = {}) {
   }
   const started = Date.now();
   const result = spawnSync(
-    binary.useShell ? quoteForCmd(binary.command) : binary.command,
+    // The command path is always quoted for a shell spawn, spaces or not.
+    binary.useShell ? wrapInQuotes(binary.command) : binary.command,
     binary.useShell ? args.map(quoteForCmd) : args,
     { encoding: "utf8", windowsHide: true, ...opts, shell: binary.useShell }
   );
@@ -353,6 +374,7 @@ module.exports = {
   getProvider,
   resolveBinary,
   spawnBinary,
+  quoteForCmd,
   findShellUnsafeArg,
   readReadinessCache,
   writeReadinessCache,

@@ -145,6 +145,71 @@ group("H2 — settings are validated; shell arguments are refused when unsafe", 
   }
 });
 
+// ─── H2 follow-up — cmd.exe quoting (CodeQL js/incomplete-sanitization) ─────
+
+group("H2 — quoting for cmd.exe is complete", () => {
+  const providers = require("./codex-providers.js");
+  const R = String.raw;
+  const BS = "\\"; // one backslash
+
+  test('findShellUnsafeArg flags a double quote', () => {
+    assert.strictEqual(providers.findShellUnsafeArg(["exec", 'a"b', "-"]), 'a"b');
+    assert.strictEqual(providers.findShellUnsafeArg(['"']), '"');
+  });
+
+  test("a shell spawn with a double quote in an argument is refused with zero spawns", () => {
+    const fake = h.installFakeReviewer("codex");
+    const shim = path.join(fake.dir, h.IS_WINDOWS ? "codex.cmd" : "codex");
+    const run = providers.spawnBinary(
+      { command: shim, useShell: true, found: true },
+      ["exec", 'say "hi"', "-"],
+      { input: "", env: { ...process.env, FAKE_REVIEWER_LOG: fake.log } }
+    );
+    assert.strictEqual(run.unsafeArg, 'say "hi"', JSON.stringify(run));
+    assert.strictEqual(run.result, undefined, "nothing may have been spawned");
+    assert.strictEqual(h.readLog(fake.log).length, 0, "the fake reviewer must not have run");
+  });
+
+  test("quoteForCmd is exported and refuses a double quote outright", () => {
+    assert.strictEqual(typeof providers.quoteForCmd, "function");
+    assert.throws(() => providers.quoteForCmd(R`C:\a "b"\c`), /double quote/);
+  });
+
+  // R`...` is String.raw: every backslash below is one literal backslash.
+  test("C:\\some dir\\ is quoted with the trailing backslash doubled", () => {
+    assert.strictEqual(providers.quoteForCmd(R`C:\some dir` + BS), R`"C:\some dir` + BS + BS + '"');
+    // A run of trailing backslashes is doubled as a whole.
+    assert.strictEqual(providers.quoteForCmd(R`C:\some dir` + BS + BS), R`"C:\some dir` + BS.repeat(4) + '"');
+  });
+
+  test("a backslash mid-string is unchanged, quoted or not", () => {
+    assert.strictEqual(providers.quoteForCmd(R`C:\Users\a\schema.json`), R`C:\Users\a\schema.json`);
+    assert.strictEqual(providers.quoteForCmd(R`C:\some dir\schema.json`), R`"C:\some dir\schema.json"`);
+    assert.strictEqual(providers.quoteForCmd(R`C:\nospace` + BS), R`C:\nospace` + BS,
+      "an argument that needs no quotes is passed through untouched");
+    assert.strictEqual(providers.quoteForCmd("--available-tools="), "--available-tools=");
+    assert.strictEqual(providers.quoteForCmd("echo ready"), '"echo ready"');
+  });
+
+  test("codex-check.js has no quoting function of its own", () => {
+    const src = fs.readFileSync(path.join(__dirname, "codex-check.js"), "utf8");
+    assert.ok(!/function\s+quoteArg\b/.test(src), "codex-check.js must not keep a private copy");
+    assert.ok(/require\("\.\/codex-providers\.js"\)/.test(src), "it must use the one in codex-providers.js");
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8"));
+    assert.ok(pkg.files.includes("framework/scripts/codex-providers.js"));
+  });
+
+  if (h.IS_WINDOWS) {
+    test("a reviewer shim in a directory with a space still runs (command path is always quoted)", () => {
+      const fake = h.installFakeReviewer("codex", "fake dir ");
+      const proj = h.makeProject();
+      const res = h.runReview(proj, { fakes: [fake] });
+      assert.strictEqual(res.status, 0, h.describe(res));
+      assert.strictEqual(h.readLog(fake.log).length, 1);
+    });
+  }
+});
+
 // ─── H3 — failure classification ────────────────────────────────────────────
 
 group("H3 — failures are classified into a machine-readable kind", () => {
