@@ -1,0 +1,429 @@
+"use strict";
+//
+// review-target.js — one resolver for "which mission file, which head" when a
+// review or a verification log is run from the main checkout or from a
+// mission worktree (M-0014 Part B). Used by codex-review.js,
+// codex-review-loop.js and log-verification.js so the three cannot disagree.
+//
+// Two roots matter:
+//   project root    the main checkout (parent of the shared .git directory)
+//   invoking root   the checkout the command was started from — a mission
+//                   worktree's root, or the project root itself
+//
+// Exports:
+//   findProjectRoot(cwd)                 → absolute path
+//   findInvokingRoot(cwd, projectRoot)   → absolute path
+//   samePath(a, b)                       → boolean
+//   findMission({ id, invokingRoot, projectRoot, warn })
+//        → { mission, mission_source }
+//   checkDeclaredWorktree(rel, projectRoot)
+//        → { ok: true, abs } | { ok: false, reason }
+//   resolveReviewHead({ mission, invokingRoot, projectRoot, warn })
+//        → { head, head_source, cwd, rev }
+//   readHeadSha(headInfo)                → sha | null
+//   resolveReviewTarget({ missionId, invokingRoot, projectRoot, warn })
+//        → { mission, mission_source, head, head_source, cwd, rev }
+//   preferInvoking(relPath, invokingRoot, projectRoot)  → absolute path
+//   trackerFor(mission)                  → MissionTracker on the copy's tree
+//   verificationLogPath(mission)         → absolute path
+//   buildVerificationRecord({ level, outcome, summary, details, durationMs })
+//   appendVerificationRecord(mission, record)           → path written
+//   resolveActiveMission({ invokingRoot, projectRoot, warn })
+//        → { id, active_source, mission, mission_source }
+//   LEVEL_NAMES, PLANNING_DIR
+//
+// B1  Mission lookup: the invoking root's planning directory first, then the
+//     project root's. mission_source: "invoking-worktree" | "project-root" |
+//     "none". A mission that exists only on its branch is found when the
+//     command runs from that branch's worktree.
+// B2  Review head, in order (head_source in brackets):
+//       - the mission records a merge              [integration-branch]
+//       - the mission's workspace.branch resolves  [workspace-branch]
+//       - the declared worktree is a worktree root [declared-worktree]
+//       - the project root's HEAD                  [project-root]
+// B3  The declared worktree path must be relative, inside the project root,
+//     without a ".." segment, matching ^[A-Za-z0-9._/-]+$, and be the ROOT of
+//     a git worktree of this repository. Anything else degrades to the
+//     project root with a warning. A plain directory is not a worktree.
+// B5  A mission record carries `missions_root`: every write for that mission
+//     (codex block, workpad, verification log) goes to the copy that was
+//     found, never to another checkout's.
+//
+// Zero npm dependencies.
+//
+
+const fs = require("fs");
+const path = require("path");
+const { spawnSync } = require("child_process");
+
+const { MissionTracker } = require("./mission-tracker.js");
+const parser = require("./mission-parser.js");
+const { resolveIntegrationRef } = require("./project-config.js");
+
+const PLANNING_DIR = ".planning";
+const SAFE_PATH_RE = /^[A-Za-z0-9._/-]+$/;
+const MISSION_STATES = ["todo", "doing", "review", "done", "canceled"];
+
+const LEVEL_NAMES = Object.freeze({
+  "L0": "Build",
+  "L0.5": "Auto Code Review",
+  "L1": "Static Analysis",
+  "L1.5": "Documentation Drift",
+  "L2": "Unit Tests",
+  "L2.5": "Coverage Gate",
+  "L3": "Integration Tests",
+  "L4": "UI Integration",
+  "L5": "Security Scan",
+  "L6": "E2E / Browser",
+  "L7": "Visual Regression",
+  "L8": "Adversarial Review",
+});
+
+// ─── git + path helpers ─────────────────────────────────────────────────────
+
+function git(cwd, args) {
+  const res = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return {
+    ok: !res.error && res.status === 0,
+    stdout: (res.stdout || "").trim(),
+    stderr: (res.stderr || "").trim(),
+  };
+}
+
+function real(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch (_) {
+    return path.resolve(p);
+  }
+}
+
+function samePath(a, b) {
+  if (!a || !b) return false;
+  let x = path.normalize(real(a));
+  let y = path.normalize(real(b));
+  if (process.platform === "win32") {
+    x = x.toLowerCase();
+    y = y.toLowerCase();
+  }
+  return x === y;
+}
+
+// The main checkout. From inside a worktree `git rev-parse --git-common-dir`
+// points at the main repository's .git directory; its parent is the project
+// root. Outside a repository: cwd.
+function findProjectRoot(cwd = process.cwd()) {
+  const res = git(cwd, ["rev-parse", "--git-common-dir"]);
+  if (!res.ok || !res.stdout) return path.resolve(cwd);
+  return path.dirname(path.resolve(cwd, res.stdout));
+}
+
+// The checkout the command was started from. Falls back to the project root.
+function findInvokingRoot(cwd = process.cwd(), projectRoot = findProjectRoot(cwd)) {
+  const res = git(cwd, ["rev-parse", "--show-toplevel"]);
+  if (!res.ok || !res.stdout) return projectRoot;
+  return path.resolve(res.stdout);
+}
+
+function commonDir(cwd) {
+  const res = git(cwd, ["rev-parse", "--git-common-dir"]);
+  if (!res.ok || !res.stdout) return null;
+  return path.resolve(cwd, res.stdout);
+}
+
+// ─── B1: mission lookup ─────────────────────────────────────────────────────
+
+// Legacy filename shapes: <id>.md and <id>_<slug>.md. The canonical
+// <id>-<slug>.md is what MissionTracker.findMissionById returns.
+function findLegacyMissionFile(missionsRoot, id) {
+  for (const state of MISSION_STATES) {
+    const dir = path.join(missionsRoot, state);
+    if (!fs.existsSync(dir)) continue;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir);
+    } catch (_) {
+      continue;
+    }
+    const match = entries.find(
+      (f) => f.endsWith(".md") && (f === `${id}.md` || f.startsWith(`${id}_`)),
+    );
+    if (match) return { file: path.join(dir, match), state };
+  }
+  return null;
+}
+
+// One planning tree. Throws on duplicate-mission corruption (the tracker's
+// own error); returns null when the mission is not there.
+function locateMission(missionsRoot, id) {
+  if (!fs.existsSync(missionsRoot)) return null;
+  const tracker = new MissionTracker({ root: missionsRoot });
+  const hit = tracker.findMissionById(id);
+  if (hit) {
+    return {
+      id,
+      state: hit.state,
+      path: hit.path,
+      frontmatter: hit.frontmatter,
+      body: hit.body,
+      missions_root: missionsRoot,
+      legacy: false,
+    };
+  }
+  const legacy = findLegacyMissionFile(missionsRoot, id);
+  if (!legacy) return null;
+  const parsed = parser.parseFrontmatter(fs.readFileSync(legacy.file, "utf8"));
+  return {
+    id,
+    state: legacy.state,
+    path: legacy.file,
+    frontmatter: parsed.frontmatter || null,
+    body: parsed.body,
+    missions_root: missionsRoot,
+    legacy: true,
+  };
+}
+
+function findMission({ id, invokingRoot, projectRoot, warn = () => {} }) {
+  const none = { mission: null, mission_source: "none" };
+  if (!id) return none;
+
+  const candidates = [];
+  if (invokingRoot && !samePath(invokingRoot, projectRoot)) {
+    candidates.push({ root: invokingRoot, source: "invoking-worktree" });
+  }
+  candidates.push({ root: projectRoot, source: "project-root" });
+
+  for (const c of candidates) {
+    const missionsRoot = path.join(c.root, PLANNING_DIR, "missions");
+    let mission;
+    try {
+      mission = locateMission(missionsRoot, id);
+    } catch (err) {
+      warn(`mission lookup failed for ${id} in ${missionsRoot}: ${err.message}`);
+      continue;
+    }
+    if (mission) return { mission: { ...mission, root: c.root }, mission_source: c.source };
+  }
+  return none;
+}
+
+// ─── B3: the declared worktree ──────────────────────────────────────────────
+
+function checkDeclaredWorktree(rel, projectRoot) {
+  const no = (reason) => ({ ok: false, reason });
+  if (typeof rel !== "string" || rel === "") return no("is not a non-empty string");
+  if (
+    path.isAbsolute(rel) ||
+    path.win32.isAbsolute(rel) ||
+    rel.startsWith("/") ||
+    rel.startsWith("\\") ||
+    /^[A-Za-z]:/.test(rel)
+  ) {
+    return no("is not a relative path");
+  }
+  if (!SAFE_PATH_RE.test(rel)) return no(`does not match ${SAFE_PATH_RE}`);
+  if (rel.split("/").some((seg) => seg === "..")) return no("contains a \"..\" segment");
+
+  const rootAbs = path.resolve(projectRoot);
+  const abs = path.resolve(rootAbs, rel);
+  if (abs === rootAbs || !(abs + path.sep).startsWith(rootAbs + path.sep)) {
+    return no("does not resolve to a directory inside the project root");
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(abs);
+  } catch (_) {
+    return no("does not exist");
+  }
+  if (!stat.isDirectory()) return no("is not a directory");
+
+  // A worktree ROOT: git's own top level for that directory is the directory.
+  // A plain directory inside the main checkout reports the main checkout.
+  const top = git(abs, ["rev-parse", "--show-toplevel"]);
+  if (!top.ok || !samePath(top.stdout, abs)) {
+    return no("is a plain directory, not the root of a git worktree");
+  }
+  // …and a worktree of THIS repository, not an unrelated repository that
+  // happens to sit at that path.
+  const mine = commonDir(rootAbs);
+  const theirs = commonDir(abs);
+  if (!mine || !theirs || !samePath(mine, theirs)) {
+    return no("is the root of a different repository, not a worktree of this one");
+  }
+  return { ok: true, abs };
+}
+
+// ─── B2: the review head ────────────────────────────────────────────────────
+
+// The project config is read from the project root only: a worktree's copy
+// belongs to the branch under review and must not choose what it is compared
+// with.
+function integrationRef(projectRoot) {
+  return resolveIntegrationRef(projectRoot, { cwd: projectRoot });
+}
+
+// Returns { head, head_source, cwd, rev }:
+//   head         what to hand `git diff <base>...<head>` — a branch name or a
+//                commit SHA
+//   head_source  which rule supplied it
+//   cwd, rev     where and what to `git rev-parse` to read the head again
+//                later (the loop's progress check, B4)
+function resolveReviewHead({ mission, invokingRoot, projectRoot, warn = () => {} }) {
+  const fm = (mission && mission.frontmatter) || {};
+  const id = mission ? mission.id : null;
+
+  const merge = fm.merge;
+  if (merge && typeof merge === "object" && !Array.isArray(merge) && merge.merged === true) {
+    const ref = integrationRef(projectRoot);
+    if (ref) {
+      return { head: ref.ref, head_source: "integration-branch", cwd: projectRoot, rev: ref.ref };
+    }
+    warn(`mission ${id} records a merge but the integration branch does not resolve — ` +
+      `falling back to the mission's own workspace`);
+  }
+
+  const workspace = fm.workspace && typeof fm.workspace === "object" ? fm.workspace : {};
+
+  const branch = workspace.branch;
+  if (typeof branch === "string" && branch !== "") {
+    if (!SAFE_PATH_RE.test(branch) || branch.startsWith("-")) {
+      warn(`mission ${id}: workspace.branch ${JSON.stringify(branch)} is not a plain branch name — ignored`);
+    } else if (git(projectRoot, ["rev-parse", "--verify", "--quiet", `${branch}^{commit}`]).ok) {
+      return { head: branch, head_source: "workspace-branch", cwd: projectRoot, rev: branch };
+    }
+  }
+
+  if (mission && workspace.worktree !== undefined && workspace.worktree !== null) {
+    const check = checkDeclaredWorktree(workspace.worktree, projectRoot);
+    if (check.ok) {
+      const sha = git(check.abs, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+      if (sha.ok && sha.stdout) {
+        return { head: sha.stdout, head_source: "declared-worktree", cwd: check.abs, rev: "HEAD" };
+      }
+      warn(`mission ${id}: declared worktree ${JSON.stringify(workspace.worktree)} has no commit at HEAD — ` +
+        `using the project root's HEAD`);
+    } else {
+      warn(`mission ${id}: declared worktree ${JSON.stringify(workspace.worktree)} ${check.reason} — ` +
+        `using the project root's HEAD`);
+    }
+  }
+
+  const sha = git(projectRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  return {
+    head: sha.ok && sha.stdout ? sha.stdout : "HEAD",
+    head_source: "project-root",
+    cwd: projectRoot,
+    rev: "HEAD",
+  };
+}
+
+// The commit the head points at right now, or null.
+function readHeadSha(headInfo) {
+  if (!headInfo) return null;
+  const res = git(headInfo.cwd, ["rev-parse", "--verify", "--quiet", `${headInfo.rev}^{commit}`]);
+  return res.ok && res.stdout ? res.stdout : null;
+}
+
+function resolveReviewTarget({ missionId, invokingRoot, projectRoot, warn = () => {} }) {
+  const found = findMission({ id: missionId, invokingRoot, projectRoot, warn });
+  const head = resolveReviewHead({ mission: found.mission, invokingRoot, projectRoot, warn });
+  return { ...found, ...head };
+}
+
+// ─── B6: working-tree files ─────────────────────────────────────────────────
+
+// A working-tree file is read from the invoking checkout when it has one,
+// else from the project root (an untracked or ignored file exists only in the
+// checkout where it was written).
+function preferInvoking(relPath, invokingRoot, projectRoot) {
+  if (invokingRoot && !samePath(invokingRoot, projectRoot)) {
+    const here = path.join(invokingRoot, relPath);
+    if (fs.existsSync(here)) return here;
+  }
+  return path.join(projectRoot, relPath);
+}
+
+// ─── B5: writes go to the copy that was found ───────────────────────────────
+
+function trackerFor(mission) {
+  return new MissionTracker({ root: mission.missions_root });
+}
+
+function verificationLogPath(mission) {
+  return path.join(mission.missions_root, mission.state, mission.id, "verification.jsonl");
+}
+
+function buildVerificationRecord({ level, outcome, summary, details, durationMs } = {}) {
+  return {
+    timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    level,
+    level_name: LEVEL_NAMES[level],
+    outcome,
+    duration_ms: Number.isFinite(durationMs) ? durationMs : null,
+    details: details || {},
+    summary,
+  };
+}
+
+// Appends one JSONL record to the mission's own companion directory. Throws
+// when the directory or the file cannot be written.
+function appendVerificationRecord(mission, record) {
+  const file = verificationLogPath(mission);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, JSON.stringify(record) + "\n");
+  return file;
+}
+
+function readActiveMissionId(root) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(root, PLANNING_DIR, "active-mission"), "utf8");
+  } catch (_) {
+    return null;
+  }
+  const id = text.trim().split(/\s+/)[0] || "";
+  return /^M-\d{4}$/.test(id) ? id : null;
+}
+
+// The active mission for a command started in `invokingRoot`: that checkout's
+// own .planning/active-mission first, then the project root's. The mission
+// file is then looked up in the same order (B1).
+function resolveActiveMission({ invokingRoot, projectRoot, warn = () => {} }) {
+  let id = null;
+  let active_source = "none";
+  if (invokingRoot && !samePath(invokingRoot, projectRoot)) {
+    id = readActiveMissionId(invokingRoot);
+    if (id) active_source = "invoking-worktree";
+  }
+  if (!id) {
+    id = readActiveMissionId(projectRoot);
+    if (id) active_source = "project-root";
+  }
+  if (!id) return { id: null, active_source, mission: null, mission_source: "none" };
+  return { id, active_source, ...findMission({ id, invokingRoot, projectRoot, warn }) };
+}
+
+module.exports = {
+  PLANNING_DIR,
+  LEVEL_NAMES,
+  findProjectRoot,
+  findInvokingRoot,
+  samePath,
+  findMission,
+  checkDeclaredWorktree,
+  resolveReviewHead,
+  readHeadSha,
+  resolveReviewTarget,
+  preferInvoking,
+  trackerFor,
+  verificationLogPath,
+  buildVerificationRecord,
+  appendVerificationRecord,
+  resolveActiveMission,
+};

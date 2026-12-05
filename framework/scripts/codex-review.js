@@ -10,8 +10,18 @@
 //   1. Load .dos-apes/codex-review-config.json via codex-config.js. L8 is
 //      opt-in: skip unless the config is a parsed object with enabled:true
 //      (absent/unparseable/invalid config all skip — absence is not consent).
-//   2. Load mission frontmatter/body when --mission is given. Without
-//      --mission, no mission is loaded and the review runs standalone.
+//   2. Resolve the review target through lib/review-target.js (M-0014 B):
+//      - the mission file, when --mission is given: the invoking checkout's
+//        planning directory first, then the project root's (mission_source);
+//      - the head to review: the mission's workspace.branch when it
+//        resolves, else HEAD of its declared worktree when that path is a
+//        worktree root, else the project root's HEAD; the integration branch
+//        when the mission records a merge (head_source).
+//      Without --mission, no mission is loaded and the review runs
+//      standalone on the project root's HEAD.
+//      Working-tree files (.dos-apes/ config, prompt template, schema) are
+//      read from the invoking checkout when it has them, else from the
+//      project root.
 //   3. Resolve the reviewer settings (provider, model, reasoning_effort,
 //      sandbox, timeout_seconds, skip_paths) from the BASE revision: the
 //      config as committed at the merge-base of base and the reviewed branch,
@@ -47,10 +57,12 @@
 //      review, run the shared validator, filter findings against skip_paths.
 //   8. Write the review record to --out (or
 //      .dos-apes/codex-reviews/<stamp>.json), append an L8 entry to the
-//      mission verification log if applicable, print the record to stdout.
+//      reviewed mission's own verification log and update its codex block
+//      — on the mission copy step 2 found, never on another checkout's or
+//      on whichever mission is active — and print the record to stdout.
 //      The record carries provider, model, effort_used, settings_source,
-//      contract_source, base_source, base_sha and prompt_chars beside the
-//      reviewer's own fields.
+//      contract_source, base_source, base_sha, mission_source, head_source
+//      and prompt_chars beside the reviewer's own fields.
 //
 // Exit codes:
 //   0  review completed (any verdict) OR skipped (skipped:true in stdout)
@@ -85,7 +97,7 @@ const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
 
 const { MissionTracker } = require("../lib/mission-tracker.js");
-const parser = require("../lib/mission-parser.js");
+const reviewTarget = require("../lib/review-target.js");
 // Defined in mission-schema beside CODEX_VERDICTS; re-exported below for
 // existing consumers of codex-review.js (M-0011 AC-5).
 const { VERDICT_TO_LAST_VERDICT } = require("../lib/mission-schema.js");
@@ -102,22 +114,10 @@ const {
 
 // ─── Paths ──────────────────────────────────────────────────────────────────
 
-function findProjectRoot() {
-  // From inside a worktree, `git rev-parse --git-common-dir` points at the
-  // main repo's .git/ directory; its parent is the canonical project root.
-  try {
-    const commonDir = execFileSync(
-      "git", ["rev-parse", "--git-common-dir"],
-      { encoding: "utf8", cwd: process.cwd() }
-    ).trim();
-    const abs = path.resolve(process.cwd(), commonDir);
-    return path.dirname(abs);
-  } catch {
-    return process.cwd();
-  }
-}
-
-const PROJECT_ROOT = findProjectRoot();
+// The main checkout, and the checkout this run was started from (a mission
+// worktree's root, or the main checkout itself).
+const PROJECT_ROOT = reviewTarget.findProjectRoot(process.cwd());
+const INVOKING_ROOT = reviewTarget.findInvokingRoot(process.cwd(), PROJECT_ROOT);
 
 // The project config (integration branch) is read from the project root —
 // the main checkout — and only there. A mission worktree carries the branch's
@@ -126,13 +126,18 @@ const PROJECT_ROOT = findProjectRoot();
 // reviewer settings and contract are read from.
 const PROJECT_CONFIG_ROOTS = Object.freeze([PROJECT_ROOT]);
 const DOS_APES_DIR = path.join(PROJECT_ROOT, ".dos-apes");
-const CONFIG_PATH = path.join(DOS_APES_DIR, "codex-review-config.json");
-const PROMPT_PATH = path.join(DOS_APES_DIR, "codex-review-prompt.md");
-const SCHEMA_PATH = path.join(DOS_APES_DIR, "codex-review-schema.json");
+// Working-tree copies of the reviewer config and the review contract: the
+// invoking checkout's file when it has one, else the project root's
+// (M-0014 B6). Run artifacts and the capability cache stay under the project
+// root.
+const workingTreeFile = (name) =>
+  reviewTarget.preferInvoking(path.join(".dos-apes", name), INVOKING_ROOT, PROJECT_ROOT);
+const CONFIG_PATH = workingTreeFile("codex-review-config.json");
+const PROMPT_PATH = workingTreeFile("codex-review-prompt.md");
+const SCHEMA_PATH = workingTreeFile("codex-review-schema.json");
 const CAPABILITIES_PATH = path.join(DOS_APES_DIR, "codex-capabilities.json");
 const REVIEWS_DIR = path.join(DOS_APES_DIR, "codex-reviews");
 const CHECK_SCRIPT = path.join(PROJECT_ROOT, "scripts", "codex-check.js");
-const LOG_VERIFICATION = path.join(PROJECT_ROOT, "scripts", "log-verification.js");
 
 // Mission states in which an empty diff under --mission is expected.
 const TERMINAL_MISSION_STATES = Object.freeze(["done", "canceled"]);
@@ -271,59 +276,20 @@ function computeDiff(range) {
   return { text, stats: stat.trim() };
 }
 
-// ─── Mission loading ────────────────────────────────────────────────────────
+// ─── Mission context ────────────────────────────────────────────────────────
 //
-// Loads the active mission's body and Acceptance Criteria section to feed
-// into the Codex prompt. Best-effort: any failure (no missions tree, mission
-// not found, unreadable file) returns empty context — the review continues
-// without mission framing, since L8 is fail-open.
+// Turns the mission record lib/review-target.js found (B1) into what the
+// prompt needs: the body and its Acceptance Criteria section. A null record
+// (no --mission, or a mission that was not found) yields empty context.
 //
-// Note: this lookup is more permissive than tracker.findMissionById, which
-// requires the "M-NNNN-<slug>.md" form. Codex was sometimes called with
-// missions whose filename was just "<id>.md" or "<id>_<slug>.md", so we keep
-// a small probe here that covers those legacy shapes.
+// The lookup itself is more permissive than tracker.findMissionById: it also
+// accepts the legacy file names "<id>.md" and "<id>_<slug>.md".
 
-function loadMission(missionId) {
-  const empty = { context: "", acceptance: "", state: null, frontmatter: null };
-  const missionsRoot = path.join(PROJECT_ROOT, ".planning", "missions");
-  if (!fs.existsSync(missionsRoot)) return empty;
-
-  const tracker = new MissionTracker({ root: missionsRoot });
-
-  let mission = null;
-  try {
-    mission = tracker.findMissionById(missionId);
-  } catch (err) {
-    // Duplicate-mission corruption — surface and continue with empty context.
-    warn(`mission lookup failed for ${missionId}: ${err.message}`);
-    return empty;
-  }
-
-  let body;
-  let state = null;
-  let frontmatter = null;
-  if (mission) {
-    body = mission.body;
-    state = mission.state;
-    frontmatter = mission.frontmatter;
-  } else {
-    // Legacy filename probes: <id>.md, <id>_<slug>.md (the canonical form
-    // is <id>-<slug>.md and is what tracker.findMissionById returns).
-    const legacyFile = findLegacyMissionFile(missionsRoot, missionId);
-    if (!legacyFile) return empty;
-    let text;
-    try { text = fs.readFileSync(legacyFile, "utf8"); }
-    catch (err) {
-      warn(`could not read mission ${missionId}: ${err.message}`);
-      return empty;
-    }
-    const parsed = parser.parseFrontmatter(text);
-    body = parsed.body;
-    frontmatter = parsed.frontmatter || null;
-    // The legacy probe finds the file at <missionsRoot>/<state>/<file>; the
-    // immediate parent dir name is the canonical state.
-    state = path.basename(path.dirname(legacyFile));
-  }
+function missionContext(mission) {
+  if (!mission) return { context: "", acceptance: "", state: null, frontmatter: null };
+  const body = mission.body || "";
+  const state = mission.state;
+  const frontmatter = mission.frontmatter || null;
 
   // Extract an Acceptance Criteria section (## or ### heading). The lib's
   // extractBodySection only handles `## ` headings, so we stay with the
@@ -346,24 +312,6 @@ function loadMission(missionId) {
     state,
     frontmatter,
   };
-}
-
-function findLegacyMissionFile(missionsRoot, missionId) {
-  const states = ["todo", "doing", "review", "done", "canceled"];
-  for (const state of states) {
-    const stateDir = path.join(missionsRoot, state);
-    if (!fs.existsSync(stateDir)) continue;
-    let entries;
-    try { entries = fs.readdirSync(stateDir); } catch (_) { continue; }
-    const match = entries.find((f) =>
-      f.endsWith(".md") && (
-        f === `${missionId}.md` ||
-        f.startsWith(`${missionId}_`)
-      )
-    );
-    if (match) return path.join(stateDir, match);
-  }
-  return null;
 }
 
 // ─── Prompt building ────────────────────────────────────────────────────────
@@ -938,19 +886,19 @@ function defaultOutPath() {
 
 // ─── Mission verification log ───────────────────────────────────────────────
 
-function logMissionVerification(missionId, review, outputPath) {
-  if (!fs.existsSync(LOG_VERIFICATION)) {
-    // Helper not installed — graceful no-op.
-    return;
-  }
-
+// Appends the L8 entry to the reviewed mission's own verification log — the
+// companion directory of the mission copy the resolver found (M-0014 B5). It
+// used to be handed to log-verification.js, which logs against whichever
+// mission is ACTIVE in the checkout it runs in; a review of M-0002 started
+// while M-0001 was active was recorded as M-0001's.
+function logMissionVerification(mission, review, outputPath) {
   const verdictToOutcome = { accept: "pass", revise: "fail", reject: "fail" };
   const outcome = verdictToOutcome[review.verdict] || "fail";
 
   const findingsCount = Array.isArray(review.findings) ? review.findings.length : 0;
   const summary = `Codex L8: ${review.verdict} (confidence ${review.confidence}, ${findingsCount} finding${findingsCount === 1 ? "" : "s"})`;
-  const details = JSON.stringify({
-    mission_id: missionId,
+  const details = {
+    mission_id: mission.id,
     verdict: review.verdict,
     confidence: review.confidence,
     findings_count: findingsCount,
@@ -962,23 +910,15 @@ function logMissionVerification(missionId, review, outputPath) {
     contract_source: review.contract_source,
     base_source: review.base_source,
     base_sha: review.base_sha,
+    mission_source: review.mission_source,
+    head_source: review.head_source,
     prompt_chars: review.prompt_chars,
-  });
+  };
 
-  const result = spawnSync(process.execPath, [
-    LOG_VERIFICATION,
-    "L8",
-    outcome,
-    summary,
-    details,
-  ], { encoding: "utf8", cwd: PROJECT_ROOT });
-
-  if (result.status !== 0) {
-    // Most common cause today: log-verification.js LEVEL_NAMES does not yet
-    // include L8. Surface clearly but never fail the review.
-    const detail = (result.stderr || "").trim();
-    warn(`mission verification log skipped (helper exited ${result.status}); detail: ${detail.slice(0, 200)}`);
-  }
+  reviewTarget.appendVerificationRecord(
+    mission,
+    reviewTarget.buildVerificationRecord({ level: "L8", outcome, summary, details })
+  );
 }
 
 // ─── Post-review side effects ──────────────────────────────────────────────
@@ -988,11 +928,9 @@ function logMissionVerification(missionId, review, outputPath) {
 // on disk and the user is waiting on stdout, so a downstream hiccup must
 // never take down the review.
 //
-// 1. log-verification.js appends an L8 entry to the mission's
-//    verification.jsonl. In 3.2.0 the helper didn't recognize L8 and exited
-//    non-zero — logMissionVerification handles that internally via warn().
-//    The outer try/catch here is a belt-and-suspenders safety net in case
-//    a future change starts throwing instead of returning an error code.
+// 1. An L8 entry is appended to the mission's verification.jsonl, in the
+//    companion directory of the mission copy that was reviewed. A write
+//    failure is a warning.
 //
 // 2. MissionTracker.setCodexState writes the codex block onto the mission
 //    frontmatter (M-0005). This routes through the schema validation gate
@@ -1015,15 +953,29 @@ function countUnresolvedFindings(findings) {
   return count;
 }
 
-function recordCodexReview({ missionId, review, outputPath, projectRoot, tracker } = {}) {
+// `mission` is the record from lib/review-target.js: both side effects are
+// written to that copy's planning tree. A caller that has only an id (older
+// callers, tests) gets the project root's copy looked up; an explicit
+// `tracker` still overrides where the codex block goes.
+function recordCodexReview({ missionId, mission, review, outputPath, projectRoot, tracker } = {}) {
   // No mission target — nothing to record against.
   if (!missionId) return;
 
+  const root = projectRoot || PROJECT_ROOT;
+  let target = mission || null;
+  if (!target && !tracker) {
+    target = reviewTarget.findMission({
+      id: missionId, invokingRoot: root, projectRoot: root, warn,
+    }).mission;
+  }
+
   // Side effect 1: append L8 verification log entry.
-  try {
-    logMissionVerification(missionId, review, outputPath);
-  } catch (err) {
-    warn(`mission verification log threw: ${err && err.message ? err.message : err}`);
+  if (target) {
+    try {
+      logMissionVerification(target, review, outputPath);
+    } catch (err) {
+      warn(`mission verification log skipped: ${err && err.message ? err.message : err}`);
+    }
   }
 
   // Side effect 2: update the codex block on the mission's frontmatter.
@@ -1033,10 +985,9 @@ function recordCodexReview({ missionId, review, outputPath, projectRoot, tracker
       warn(`codex block update skipped: unrecognized verdict "${review.verdict}"`);
       return;
     }
-    const root = projectRoot || PROJECT_ROOT;
-    const t = tracker || new MissionTracker({
-      root: path.join(root, ".planning", "missions"),
-    });
+    const t = tracker || (target
+      ? reviewTarget.trackerFor(target)
+      : new MissionTracker({ root: path.join(root, ".planning", "missions") }));
     const relativePath = path.relative(root, outputPath).split(path.sep).join("/");
     t.setCodexState(missionId, {
       last_verdict,
@@ -1089,15 +1040,21 @@ function main() {
     throw err;
   }
 
-  // Load mission first so we can pin the diff to its branch from frontmatter
-  // instead of HEAD. From the main checkout HEAD is on `main` (== base) and
-  // the diff is empty — silent no-op. Pinning to workspace.branch lets the
-  // review run identically from main, a worktree, or CI.
-  const mission = args.mission
-    ? loadMission(args.mission)
-    : { context: "", acceptance: "", state: null, frontmatter: null };
+  // Resolve the mission file and the head to review in one place (M-0014 B).
+  // The mission is looked up in the invoking checkout first, then the project
+  // root; the head is pinned to the mission's branch (or its worktree, or the
+  // project root's HEAD) rather than to wherever this process happens to sit,
+  // so the review is the same from the main checkout, a worktree, or CI.
+  const target = reviewTarget.resolveReviewTarget({
+    missionId: args.mission,
+    invokingRoot: INVOKING_ROOT,
+    projectRoot: PROJECT_ROOT,
+    warn,
+  });
+  const { mission_source, head_source } = target;
+  const mission = missionContext(target.mission);
 
-  const branch = mission.frontmatter?.workspace?.branch || "HEAD";
+  const branch = target.head;
 
   // Does the mission require L8? Fail closed on a non-boolean value (M-0011
   // AC-6 semantics): only an absent, null or false flag is "not required".
@@ -1168,8 +1125,9 @@ function main() {
     process.exit(2);
   }
 
-  // branch already defaults to "HEAD" above, so the single range form is
-  // correct from main checkout, worktree, and CI alike.
+  // `branch` is a branch name or a commit SHA from the resolver, never a
+  // bare "HEAD" that depends on the cwd, so the single range form is correct
+  // from main checkout, worktree, and CI alike.
   const diffRange = `${base}...${branch}`;
 
   let diff;
@@ -1273,6 +1231,8 @@ function main() {
     contract_source,
     base_source,
     base_sha,
+    mission_source,
+    head_source,
     prompt_chars: prompt.length,
   });
 
@@ -1290,6 +1250,7 @@ function main() {
   // change that or the exit code.
   recordCodexReview({
     missionId: args.mission,
+    mission: target.mission,
     review: review.data,
     outputPath: outPath,
   });

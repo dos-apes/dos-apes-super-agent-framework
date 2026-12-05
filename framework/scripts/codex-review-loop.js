@@ -10,7 +10,16 @@
 //   1. Invoke scripts/codex-review.js (capture findings).
 //   2. Decide whether to terminate based on the result.
 //   3. If continuing: write a feedback packet, spawn Claude Code to fix,
-//      detect "no progress" by comparing HEAD before and after.
+//      detect "no progress" by comparing the REVIEW HEAD before and after:
+//      the same head codex-review.js diffs (lib/review-target.js — the
+//      mission's branch, else its worktree's HEAD, else the project root's
+//      HEAD), so a fix committed on the mission branch counts whichever
+//      checkout the loop was started from (M-0014 B4).
+//
+// The mission file is resolved the same way as in codex-review.js: the
+// invoking checkout's planning directory first, then the project root's.
+// The codex block and the workpad entry are written to that copy (B5). The
+// reviewer config is read from the invoking checkout when it has one (B6).
 //
 // Six terminal states (written to stdout as JSON and — when .dos-apes/
 // already exists — to .dos-apes/codex-reviews/result.json):
@@ -31,35 +40,26 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { execFileSync, spawnSync } = require("child_process");
+const { spawnSync } = require("child_process");
 
 const { MissionTracker } = require("../lib/mission-tracker.js");
+const reviewTarget = require("../lib/review-target.js");
 const { loadCodexConfig } = require("./codex-config.js");
 const { readIntegrationBranch, resolveReviewBase } = require("../lib/project-config.js");
 
 // ─── Paths ──────────────────────────────────────────────────────────────────
 
-function findProjectRoot() {
-  // From inside a worktree, `git rev-parse --git-common-dir` points at the
-  // main repo's .git/ directory; its parent is the canonical project root.
-  try {
-    const commonDir = execFileSync(
-      "git", ["rev-parse", "--git-common-dir"],
-      { encoding: "utf8", cwd: process.cwd() }
-    ).trim();
-    const abs = path.resolve(process.cwd(), commonDir);
-    return path.dirname(abs);
-  } catch {
-    return process.cwd();
-  }
-}
-
-const PROJECT_ROOT = findProjectRoot();
+// The main checkout, and the checkout the loop was started from.
+const PROJECT_ROOT = reviewTarget.findProjectRoot(process.cwd());
+const INVOKING_ROOT = reviewTarget.findInvokingRoot(process.cwd(), PROJECT_ROOT);
 
 // The project config is read from the project root only — see codex-review.js.
 const PROJECT_CONFIG_ROOTS = Object.freeze([PROJECT_ROOT]);
 const DOS_APES_DIR = path.join(PROJECT_ROOT, ".dos-apes");
-const CONFIG_PATH = path.join(DOS_APES_DIR, "codex-review-config.json");
+// The invoking checkout's reviewer config when it has one, else the project
+// root's — the same file codex-review.js reads (M-0014 B6).
+const CONFIG_PATH = reviewTarget.preferInvoking(
+  path.join(".dos-apes", "codex-review-config.json"), INVOKING_ROOT, PROJECT_ROOT);
 const REVIEWS_DIR = path.join(DOS_APES_DIR, "codex-reviews");
 const RESULT_PATH = path.join(REVIEWS_DIR, "result.json");
 const REVIEW_SCRIPT = path.join(PROJECT_ROOT, "scripts", "codex-review.js");
@@ -179,9 +179,11 @@ function invokeReview({ base, mission, iteration }) {
   if (base) args.push("--base", base);
   if (mission) args.push("--mission", mission);
 
+  // Run the review from the directory the loop was started in, so both
+  // resolve the same mission copy and the same working-tree files.
   const res = spawnSync(process.execPath, args, {
     encoding: "utf8",
-    cwd: PROJECT_ROOT,
+    cwd: process.cwd(),
   });
 
   if (res.error) {
@@ -237,12 +239,18 @@ function writeFeedbackPacket({ iteration, review, filtered, base, mission }) {
 
 // ─── Git helpers ────────────────────────────────────────────────────────────
 
-function gitHead() {
+// The commit the review head points at right now, or null. The head is
+// resolved exactly as codex-review.js resolves it, so "did the fixer make
+// progress" is asked of the thing that is actually reviewed — not of the
+// HEAD of whichever checkout the loop happens to run in.
+function reviewHeadSha({ missionId, projectRoot = PROJECT_ROOT, invokingRoot = INVOKING_ROOT } = {}) {
   try {
-    return execFileSync("git", ["rev-parse", "HEAD"], {
-      encoding: "utf8",
-      cwd: PROJECT_ROOT,
-    }).trim();
+    const target = reviewTarget.resolveReviewTarget({
+      missionId: missionId || null,
+      invokingRoot,
+      projectRoot,
+    });
+    return reviewTarget.readHeadSha(target);
   } catch (_) {
     return null;
   }
@@ -327,8 +335,18 @@ function spawnClaudeFix({ packetPath, missionId, iteration, timeoutMs }) {
 // kills the loop. The single hard exception is `codex.required: true`,
 // which makes a `skipped` terminal an error.
 
-function makeTracker(opts = {}) {
+// The tracker for `missionId`: rooted at the planning tree of the mission
+// copy lib/review-target.js finds — invoking checkout first, then the project
+// root (M-0014 B5). opts.tracker and opts.projectRoot (tests, embedding
+// callers) pin it explicitly, as before.
+function makeTracker(opts = {}, missionId = null) {
   if (opts.tracker) return opts.tracker;
+  if (!opts.projectRoot && missionId) {
+    const found = reviewTarget.findMission({
+      id: missionId, invokingRoot: INVOKING_ROOT, projectRoot: PROJECT_ROOT, warn,
+    });
+    if (found.mission) return reviewTarget.trackerFor(found.mission);
+  }
   const root = opts.projectRoot || PROJECT_ROOT;
   const missionsRoot = path.join(root, ".planning", "missions");
   if (!fs.existsSync(missionsRoot)) return null;
@@ -442,7 +460,7 @@ function workpadEntryForTerminal(payload, opts = {}) {
       const findings = Array.isArray(payload.open_findings) ? payload.open_findings : [];
       const finalReview = finalReviewPath(payload, opts.projectRoot) || "(none)";
       const lines = [
-        `**codex-loop** — no-progress on iteration ${payload.iteration || 0}: the fix step did not advance HEAD.`,
+        `**codex-loop** — no-progress on iteration ${payload.iteration || 0}: the fix step did not advance the review head.`,
       ];
       if (payload.message) lines.push(payload.message);
       lines.push(`${findings.length} loop-eligible finding(s) remain.`);
@@ -487,7 +505,7 @@ class RequiredSkipError extends Error {
 
 function preventRequiredSkip(payload, opts = {}) {
   if (payload.state !== "skipped" || !payload.mission) return;
-  const tracker = makeTracker(opts);
+  const tracker = makeTracker(opts, payload.mission);
   if (!tracker) return;
   let codex;
   try { codex = tracker.getCodexState(payload.mission); }
@@ -500,7 +518,7 @@ function preventRequiredSkip(payload, opts = {}) {
 // Best-effort codex block update. Logs a warning on failure; never throws.
 function recordCodexState(payload, opts = {}) {
   if (!payload.mission) return;
-  const tracker = makeTracker(opts);
+  const tracker = makeTracker(opts, payload.mission);
   if (!tracker) return;
   const update = codexBlockUpdateForTerminal(payload, opts);
   if (!update) return;
@@ -516,7 +534,7 @@ function appendMissionWorkpad(payload, opts = {}) {
   if (!payload.mission) return;
   const note = workpadEntryForTerminal(payload, opts);
   if (note === null) return;
-  const tracker = makeTracker(opts);
+  const tracker = makeTracker(opts, payload.mission);
   if (!tracker) return;
   let mission;
   try { mission = tracker.findMissionById(payload.mission); }
@@ -544,7 +562,7 @@ function recordTerminalSideEffects(payload, opts = {}) {
 // mission, missing tracker, or schema mismatch logs a warning and continues.
 function bumpLastRunAt(missionId, opts = {}) {
   if (!missionId) return;
-  const tracker = makeTracker(opts);
+  const tracker = makeTracker(opts, missionId);
   if (!tracker) return;
   try {
     tracker.setCodexState(missionId, { last_run_at: new Date().toISOString() });
@@ -728,14 +746,14 @@ function main() {
       });
     }
 
-    const headBefore = gitHead();
+    const headBefore = reviewHeadSha({ missionId: args.mission });
     const fix = spawnClaudeFix({
       packetPath,
       missionId: args.mission,
       iteration,
       timeoutMs: fixTimeoutMs,
     });
-    const headAfter = gitHead();
+    const headAfter = reviewHeadSha({ missionId: args.mission });
 
     if (!fix.ok || headBefore == null || headAfter == null || headBefore === headAfter) {
       return terminal({
@@ -751,7 +769,7 @@ function main() {
         last_packet: packetPath,
         message: !fix.ok
           ? "Claude Code fix step failed to launch or exited non-zero."
-          : "No new commits detected after Claude Code fix step.",
+          : "No new commits detected on the review head after Claude Code fix step.",
         reviews: reviewPaths,
       });
     }
@@ -773,6 +791,8 @@ module.exports = {
   appendMissionWorkpad,
   preventRequiredSkip,
   bumpLastRunAt,
+  // The review head the progress check compares (M-0014 B4).
+  reviewHeadSha,
   // Error class for the required-skip gate.
   RequiredSkipError,
 };

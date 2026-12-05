@@ -16,7 +16,7 @@ This is **L8** of the verification pyramid (see `testing.md`). It is opt-in and 
 
 ## Reviewer identity and comparability
 
-Every review record names what produced it: `provider`, `model`, `effort_used`, `settings_source`, `contract_source`, `base_sha` and `prompt_chars` sit beside `verdict` and `findings`. Read them before you read the verdict.
+Every review record names what produced it: `provider`, `model`, `effort_used`, `settings_source`, `contract_source`, `base_source`, `base_sha`, `mission_source`, `head_source` and `prompt_chars` sit beside `verdict` and `findings`. `mission_source` says which copy of the mission file was read (`invoking-worktree`, `project-root` or `none`) and `head_source` says what was reviewed (`workspace-branch`, `declared-worktree`, `project-root`, or `integration-branch` once the mission records a merge). Read them before you read the verdict.
 
 **Verdicts from different providers or models are not comparable within one mission.** Two reviewers disagree for reasons that have nothing to do with the code. Concretely:
 
@@ -154,6 +154,8 @@ These are explicit DO-NOTs. Each is a signal that the loop is being misused.
 Mission integration is **optional**. When no mission is active, skip this section — everything in "Triage" and "Fix" still applies.
 
 When a mission **is** active (`.planning/active-mission` is set and the mission file is locatable):
+
+The mission file is looked up in the checkout the review was started from first, then in the main checkout, so a mission that exists only on its branch is found from that branch's worktree. The review's codex block, its workpad entry and its L8 verification entry are written to the copy that was found, and to that mission's own `<state>/<id>/` directory — never to another checkout's copy, and never to whichever mission happens to be active.
 
 1. **Per-iteration workpad entry.** After each loop iteration, append a short entry to the mission's workpad summarizing:
    - Iteration number.

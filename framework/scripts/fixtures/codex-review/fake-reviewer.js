@@ -22,6 +22,9 @@
 //   sleep           wait $FAKE_REVIEWER_SLEEP_MS, then behave as ok
 //   flood           write $FAKE_REVIEWER_NOISE_BYTES to stdout, never a review
 //   version-fail    exit 1 on --version (otherwise ok)
+//   revise-once     the first review call answers $FAKE_REVIEWER_RESPONSE and
+//                   creates the marker file $FAKE_REVIEWER_STATE; every later
+//                   call answers the canned accept (M-0014 B4)
 //
 // `--version` always answers "fake-reviewer 1.0.0" (exit 0) except in
 // version-fail mode.
@@ -114,6 +117,16 @@ switch (mode) {
     filler(1, Number(process.env.FAKE_REVIEWER_NOISE_BYTES) || 0);
     process.exit(0);
     break;
+  case "revise-once": {
+    const marker = process.env.FAKE_REVIEWER_STATE;
+    if (marker && fs.existsSync(marker)) {
+      delete process.env.FAKE_REVIEWER_RESPONSE;
+    } else if (marker) {
+      try { fs.writeFileSync(marker, "1"); } catch (_) {}
+    }
+    respondOk();
+    break;
+  }
   default:
     respondOk();
 }
