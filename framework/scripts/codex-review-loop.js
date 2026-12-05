@@ -56,24 +56,8 @@ function findProjectRoot() {
 
 const PROJECT_ROOT = findProjectRoot();
 
-// The checkout the loop was started from: a mission worktree's root, or the
-// project root itself.
-function findInvokingRoot() {
-  try {
-    const top = execFileSync(
-      "git", ["rev-parse", "--show-toplevel"],
-      { encoding: "utf8", cwd: process.cwd(), stdio: ["ignore", "pipe", "ignore"] }
-    ).trim();
-    return top ? path.resolve(top) : PROJECT_ROOT;
-  } catch {
-    return PROJECT_ROOT;
-  }
-}
-
-const INVOKING_ROOT = findInvokingRoot();
-const PROJECT_CONFIG_ROOTS = INVOKING_ROOT === PROJECT_ROOT
-  ? [PROJECT_ROOT]
-  : [INVOKING_ROOT, PROJECT_ROOT];
+// The project config is read from the project root only — see codex-review.js.
+const PROJECT_CONFIG_ROOTS = Object.freeze([PROJECT_ROOT]);
 const DOS_APES_DIR = path.join(PROJECT_ROOT, ".dos-apes");
 const CONFIG_PATH = path.join(DOS_APES_DIR, "codex-review-config.json");
 const REVIEWS_DIR = path.join(DOS_APES_DIR, "codex-reviews");

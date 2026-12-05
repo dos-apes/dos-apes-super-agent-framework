@@ -24,8 +24,10 @@
 //      adapter's checkReady in codex-providers.js). Not ready → skip
 //      (fail-open).
 //   5. A --mission that cannot be resolved exits 2. Compute diff vs the base:
-//      --base, else `integration_branch` from .dos-apes/project-config.json
-//      when a project config sets it, else config.diff_base (default 'main').
+//      --base, else `integration_branch` from the project root's
+//      .dos-apes/project-config.json when it sets the key (the main
+//      checkout's copy, never a mission worktree's), else config.diff_base
+//      (default 'main').
 //      The record says which one supplied it (base_source: flag |
 //      integration_branch | diff_base — M-0014 A3). An integration_branch
 //      that is not a plain branch name refuses the run. Empty diff without
@@ -117,26 +119,12 @@ function findProjectRoot() {
 
 const PROJECT_ROOT = findProjectRoot();
 
-// The checkout the review was started from: a mission worktree's root, or the
-// project root itself. Falls back to the project root outside a work tree.
-function findInvokingRoot() {
-  try {
-    const top = execFileSync(
-      "git", ["rev-parse", "--show-toplevel"],
-      { encoding: "utf8", cwd: process.cwd(), stdio: ["ignore", "pipe", "ignore"] }
-    ).trim();
-    return top ? path.resolve(top) : PROJECT_ROOT;
-  } catch {
-    return PROJECT_ROOT;
-  }
-}
-
-const INVOKING_ROOT = findInvokingRoot();
-// Where a project config is looked for, in order: the invoking checkout, then
-// the project root.
-const PROJECT_CONFIG_ROOTS = INVOKING_ROOT === PROJECT_ROOT
-  ? [PROJECT_ROOT]
-  : [INVOKING_ROOT, PROJECT_ROOT];
+// The project config (integration branch) is read from the project root —
+// the main checkout — and only there. A mission worktree carries the branch's
+// own copy of the file; reading that one would let the branch under review
+// choose the base it is diffed against, and with it the revision its
+// reviewer settings and contract are read from.
+const PROJECT_CONFIG_ROOTS = Object.freeze([PROJECT_ROOT]);
 const DOS_APES_DIR = path.join(PROJECT_ROOT, ".dos-apes");
 const CONFIG_PATH = path.join(DOS_APES_DIR, "codex-review-config.json");
 const PROMPT_PATH = path.join(DOS_APES_DIR, "codex-review-prompt.md");

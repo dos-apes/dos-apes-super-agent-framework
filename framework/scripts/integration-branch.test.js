@@ -449,6 +449,38 @@ group("A3 — codex-review.js: --base, then integration_branch, then diff_base",
     assert.strictEqual(res.record.base_source, "diff_base");
   });
 
+  test("a mission worktree's own project config does not choose the base: the main checkout's does", () => {
+    // main:     initial.txt
+    // develop:  + develop.txt                (the project's integration branch)
+    // feat/x:   develop + feature.txt, and a project-config.json naming main
+    // The mission pins the review head to feat/x from either checkout.
+    const proj = h.makeProject({ mission: { id: "M-0061" } });
+    h.git(proj.root, "checkout", "-q", "-b", "develop", "main");
+    fs.writeFileSync(path.join(proj.root, "develop.txt"), "DEVELOP_ONLY_MARK\n");
+    h.git(proj.root, "add", "develop.txt");
+    h.git(proj.root, "commit", "-q", "-m", "develop work");
+    const developSha = h.git(proj.root, "rev-parse", "HEAD");
+    h.git(proj.root, "checkout", "-q", "feat/x");
+    h.git(proj.root, "rebase", "-q", "develop");
+    fs.writeFileSync(path.join(proj.root, "branch-config-marker.txt"), "x\n");
+    h.git(proj.root, "add", "branch-config-marker.txt");
+    h.git(proj.root, "commit", "-q", "-m", "branch work");
+    h.git(proj.root, "checkout", "-q", "develop");
+    writeProjectConfig(proj.root, { integration_branch: "develop" });
+
+    const wt = path.join(proj.root, ".worktrees", "wt");
+    h.git(proj.root, "worktree", "add", "-q", wt, "feat/x");
+    writeProjectConfig(wt, { integration_branch: "main" });
+
+    const fake = h.installFakeReviewer("codex");
+    const res = h.runReview(proj, { fakes: [fake], base: null, cwd: wt, args: ["--mission", "M-0061"] });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.base_source, "integration_branch");
+    assert.strictEqual(res.record.base_sha, developSha, "the base was taken from the worktree's project config");
+    const sent = h.readLog(fake.log).map((e) => e.stdin).join("\n");
+    assert.ok(!sent.includes("DEVELOP_ONLY_MARK"), "develop's own history was sent as part of the diff");
+  });
+
   test("an unsafe integration_branch is refused (exit 1, field named), reviewer never run", () => {
     const proj = h.makeProject();
     writeProjectConfig(proj.root, { integration_branch: "main && echo x" });

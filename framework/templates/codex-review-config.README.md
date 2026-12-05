@@ -160,8 +160,9 @@ Valid values: `"low"`, `"medium"`, `"high"`, `"critical"`.
 ### `diff_base` *(string, default `"main"`)*
 Git ref the reviewer diffs against when neither `--base` nor the project's
 integration branch supplies one. The order is: `--base`, then
-`integration_branch` in `.dos-apes/project-config.json` when that file sets
-it, then `diff_base`. Every review record says which one was used
+`integration_branch` in the main checkout's `.dos-apes/project-config.json`
+when that file sets it (a mission worktree's copy is never read), then
+`diff_base`. Every review record says which one was used
 (`base_source`: `flag`, `integration_branch` or `diff_base`). New installs
 get a `project-config.json` naming `main`, so on those `diff_base` is only
 reached if the key is removed.
@@ -237,10 +238,11 @@ directory are arguments) contains one of `& | < > ^ % ! ( )`.
   as a native executable.
 - **Pass `--base` explicitly.** Reviewer settings are read from the
   merge-base of the diff base and the reviewed branch, but the diff base
-  itself falls back to `integration_branch` in `.dos-apes/project-config.json`
-  and then to `diff_base`, both read from the **working tree**, when `--base`
-  is not given. A branch that edits either therefore moves the commit the
-  settings are read from. `/apes-codex-review` passes `--base main`; do the
+  itself falls back to `integration_branch` in the main checkout's
+  `.dos-apes/project-config.json` and then to `diff_base` in the
+  **working-tree** reviewer config when `--base` is not given. A branch that
+  edits `diff_base`, or a main checkout that has such a branch checked out,
+  therefore moves the commit the settings are read from. `/apes-codex-review` passes `--base main`; do the
   same in any script or CI job that calls `codex-review.js` or
   `codex-review-loop.js` directly, naming your integration branch if it is
   not `main`.
