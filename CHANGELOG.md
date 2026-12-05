@@ -36,6 +36,18 @@ M-0013 is closed out.
   touched and need nothing.
 - **Closeout order is now: merge, `record-merge`, move to done, then delete
   the branch.** Deleting the branch first makes the merge unrecordable.
+- **A required review is diffed against the integration branch only.** For
+  a mission that requires L8 the base is `integration_branch` from the main
+  checkout's `.dos-apes/project-config.json`, else `main`, resolved locally
+  first and then as `origin/<branch>`. The reviewer config's `diff_base` is
+  ignored. `--base` is accepted only when it resolves to the same commit
+  as that ref; anything else exits 1 (`refused: "base"`) naming both.
+  **Migration:** drop `--base` from required reviews, or set
+  `integration_branch` to the branch you review against.
+- **A merged mission is not reviewable.** When the mission's `merge` block
+  says `merged: true`, `codex-review.js` exits 2 with "already merged as
+  <sha>; review precedes merge". **Migration:** run the review before
+  `record-merge`.
 - **A required review has no working-tree fallback.** For a mission whose
   `codex.required` is `true` or non-boolean (in any copy of the mission),
   `.dos-apes/codex-review-config.json`, `codex-review-prompt.md` and
@@ -69,24 +81,24 @@ M-0013 is closed out.
   `origin/<branch>`; when neither exists the review is refused, naming both.
 - **`/apes-codex-review`, `/apes-build` and `/apes-verify` no longer pass
   `--base main`.** The configured integration branch applies. A project
-  without `.dos-apes/project-config.json` falls through to `diff_base`;
-  create the file (see `codex-review-config.README.md`, Known limits).
+  without `.dos-apes/project-config.json` falls through to `diff_base` for
+  reviews that are not required (see `codex-review-config.README.md`, Known
+  limits); required reviews use `main`.
 - **A review without `--mission` reviews the checkout it was started in.**
   From a mission worktree that is the worktree's `HEAD`, not the main
   checkout's. `head_source` is `invoking-checkout`.
-- **A mission that records a merge is reviewed as that merge.** The range
-  is the merge commit against its first parent, whatever `--base` says
-  (`head_source: merge-commit`, `base_source: merge-parent`). It is never an
-  empty-diff exit.
-- **The loop's fix step runs in the mission's worktree** when the mission
-  declares one and that path is a worktree root; otherwise in the project
-  root, as before. The loop's result carries `fix_cwd_source`
-  (`mission-worktree` or `project-root`).
+- **A `merge` block never changes which head or base is reviewed.** See
+  Breaking for a mission already merged.
+- **The loop's fix step runs in the checkout whose `HEAD` is under
+  review:** the mission's worktree when the mission declares one and that
+  path is a worktree root, otherwise the checkout the loop was started in.
+  It is the main checkout only when that is the one. The loop's result
+  carries `fix_cwd_source` (`mission-worktree` or `invoking-checkout`).
 - **`mission-worktree.js sync` rebases on the integration branch, local
   first, then `origin/<branch>`**, and no longer fails when the repository
   has no `origin` remote.
 
-**Measured on this release.** Full `npm test`: 785 passed / 0 failed, local
+**Measured on this release.** Full `npm test`: 796 passed / 0 failed, local
 run on Windows.
 
 ### Added — M-0014 A: integration branch
@@ -104,7 +116,8 @@ run on Windows.
 - **`codex-review.js` base order:** `--base`, then `integration_branch`
   (when the key is set), then the reviewer config's `diff_base`. Every
   record carries `base_source`: `flag`, `integration_branch`, `diff_base`
-  or `default` (and `merge-parent` for a recorded merge). Reviews read the
+  or `default`. A required review skips the first and third: see Breaking.
+  Reviews read the
   integration branch from the main checkout's project config only, so a
   branch cannot choose its own base, and resolve it local-then-origin like
   every other use; neither ref existing is a refusal.
@@ -118,14 +131,10 @@ run on Windows.
   the review runs from that worktree.
 - **Review head, in order:** the mission's `workspace.branch` when that ref
   resolves; else `HEAD` of the declared worktree when that path is a
-  worktree root; else the project root's `HEAD`. A mission that records a
-  merge is reviewed as the merge commit against its first parent; the commit
-  must be on the integration branch, and when the main checkout has a copy
-  of the mission its `merge` block is the one that counts. Without
-  `--mission` the head is the invoking checkout's `HEAD`.
+  worktree root; else the project root's `HEAD`. Without `--mission` the
+  head is the invoking checkout's `HEAD`. A `merge` block plays no part.
 - **A required review comes from the base or not at all.** See Breaking.
-- **The fix step runs in the mission's worktree** when there is one
-  (`fix_cwd_source`).
+- **The fix step runs where the reviewed `HEAD` is** (`fix_cwd_source`).
 - **The declared worktree path** must be relative, inside the project root,
   without a `..` segment, matching `^[A-Za-z0-9._/-]+$`. Anything else, or
   a plain directory at that path, degrades to the project root with a
@@ -138,7 +147,7 @@ run on Windows.
 - **Every review record carries `mission_source`**
   (`invoking-worktree`, `project-root`, `none`) **and `head_source`**
   (`workspace-branch`, `declared-worktree`, `project-root`,
-  `invoking-checkout`, `merge-commit`). Both are also on the stdout envelope and in the L8
+  `invoking-checkout`). Both are also on the stdout envelope and in the L8
   log entry.
 
 ### Added — M-0014 C: merge provenance
@@ -176,7 +185,7 @@ run on Windows.
 ### Tests — M-0014
 
 - `integration-branch.test.js` (new, 39 tests), `review-target.test.js`
-  (new, 69 tests), `merge-provenance.test.js` (new, 75 tests), in fixture
+  (new, 80 tests), `merge-provenance.test.js` (new, 75 tests), in fixture
   repositories with real git worktrees and real merges (squash, merge
   commit, fast-forward). `cli.test.js` +6, `mission-closeout.test.js` +5.
 - Seven `mission-tracker.test.js` tests that moved a mission

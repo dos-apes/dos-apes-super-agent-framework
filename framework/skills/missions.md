@@ -179,7 +179,7 @@ If the replay cannot be run, the merge is refused. The check is by content: a sq
 - When other work has landed on the integration branch since, name the merge commit with `--commit <sha>`.
 - A merge that was edited by hand while merging, or that took only part of the branch, does not reproduce and is refused. Close such a mission with `--none --reason` and say what happened.
 - The integration branch is resolved locally first, then as `origin/<branch>`: pull it after merging on the host. A refusal says so when `origin/<branch>` is ahead of the local branch.
-- Once the merge is recorded, an L8 review of the mission covers exactly that merge: the merge commit against its first parent.
+- Review precedes merge: once the merge is recorded the mission can no longer be given an L8 review (the runner exits 2, "already merged as <sha>").
 
 **The `review → done` gate.** `MissionTracker.canTransition()` refuses `review → done` without a valid `merge` block, and its message gives both commands. The codex gate ([below](#the-required-true-completion-gate)) still applies; both must pass.
 

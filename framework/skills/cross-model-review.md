@@ -16,7 +16,7 @@ This is **L8** of the verification pyramid (see `testing.md`). It is opt-in and 
 
 ## Reviewer identity and comparability
 
-Every review record names what produced it: `provider`, `model`, `effort_used`, `settings_source`, `contract_source`, `base_source`, `base_sha`, `mission_source`, `head_source` and `prompt_chars` sit beside `verdict` and `findings`. `mission_source` says which copy of the mission file was read (`invoking-worktree`, `project-root` or `none`) and `head_source` says what was reviewed (`workspace-branch`, `declared-worktree`, `project-root`, `invoking-checkout` for a review without a mission, or `merge-commit` once the mission records a merge — the merge commit against its first parent). A mission with `codex.required` is reviewed only with a reviewer config, prompt and schema that are tracked at the base revision; if one is missing the run is refused and names it. When you are the fixer in the loop, you are started in the mission's worktree when it has one: commit there, on the mission branch. Read them before you read the verdict.
+Every review record names what produced it: `provider`, `model`, `effort_used`, `settings_source`, `contract_source`, `base_source`, `base_sha`, `mission_source`, `head_source` and `prompt_chars` sit beside `verdict` and `findings`. `mission_source` says which copy of the mission file was read (`invoking-worktree`, `project-root` or `none`) and `head_source` says what was reviewed (`workspace-branch`, `declared-worktree`, `project-root`, or `invoking-checkout` for a review without a mission). A mission whose `merge` block says `merged: true` is not reviewable (exit 2, "already merged as <sha>; review precedes merge"). When you are the fixer in the loop, you are started in the checkout whose HEAD is under review — the mission's worktree when it has one, else the checkout the loop was started in: commit there. Read them before you read the verdict.
 
 **Verdicts from different providers or models are not comparable within one mission.** Two reviewers disagree for reasons that have nothing to do with the code. Concretely:
 
@@ -28,6 +28,14 @@ Every review record names what produced it: `provider`, `model`, `effort_used`, 
 Do not switch `provider` or `model` mid-mission to get a different answer. The reviewer settings are read from the base revision for exactly this reason (`settings_source: "base"`): a branch cannot pick its own reviewer.
 
 The same holds for what the reviewer is asked. The prompt template and the review schema are read from the base revision when they are tracked there (`contract_source: "base"`), so a branch cannot rewrite its own review instructions or loosen the schema its findings are validated against. `contract_source` is `"working-tree"` when neither file is tracked at the base or when the review was run with `--contract working-tree`, and `"mixed"` when only one of the two is tracked. When the base tracks these files and a record says anything other than `"base"`, report that with the verdict: that review ran on a contract the branch could have changed. Do not pass `--contract working-tree` to get a review through; it is for working on the template or schema themselves. For a mission that declares `codex.required` the runner refuses the flag (exit 1, `refused: "contract"`) and no review runs.
+
+## Trust model
+
+**A required review guarantees** that the reviewer settings, the contract (prompt and schema) and the diff base come from the integration branch, and that none of them can be lowered from the branch under review. The settings and contract are read as committed at the merge-base; a file missing there is a refusal. The base is `integration_branch` from the main checkout's `.dos-apes/project-config.json`, else `main`; `diff_base` is ignored and a `--base` naming any other commit is refused.
+
+**It does not guarantee** more than that. The runner and all its inputs live in the repository, so whoever can change the integration branch or the scripts on disk can change the review. Without worktrees the branch is the working copy, and the scripts and project config that run are the branch's own.
+
+**Check the record.** Every record carries `base_sha`, `base_source`, `settings_source`, `contract_source`, `mission_source` and `head_source`. For a required review expect `settings_source: base`, `contract_source: base`, `base_source` of `integration_branch` or `default`, and a `base_sha` on the integration branch. Do not pass `--base` or edit `diff_base` to get a required review through.
 
 ## When this skill is loaded
 
