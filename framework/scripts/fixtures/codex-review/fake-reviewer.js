@@ -4,8 +4,10 @@
 // runner tests (M-0012). Installed on PATH by harness.js behind a shim named
 // after the real binary; never a real CLI.
 //
-// Every invocation appends one JSON line { argv, stdin } to
+// Every invocation appends one JSON line { argv, stdin, schemaFile } to
 // $FAKE_REVIEWER_LOG, so a test can assert what the runner actually sent.
+// `schemaFile` is the content of the file named by --output-schema at call
+// time, or null when there is no such argument or the file is unreadable.
 //
 // Behaviour is selected by $FAKE_REVIEWER_MODE:
 //   ok (default)    write $FAKE_REVIEWER_RESPONSE (or a canned accept) to the
@@ -32,9 +34,19 @@ const mode = process.env.FAKE_REVIEWER_MODE || "ok";
 let stdin = "";
 try { stdin = fs.readFileSync(0, "utf8"); } catch (_) { /* closed/empty stdin */ }
 
+// The schema file as the reviewer saw it at call time (M-0013 C2): the runner
+// may hand over a temporary copy that is gone by the time a test looks.
+let schemaFile = null;
+{
+  const i = argv.indexOf("--output-schema");
+  if (i >= 0 && argv[i + 1]) {
+    try { schemaFile = fs.readFileSync(argv[i + 1], "utf8"); } catch (_) { /* unreadable */ }
+  }
+}
+
 if (process.env.FAKE_REVIEWER_LOG) {
   try {
-    fs.appendFileSync(process.env.FAKE_REVIEWER_LOG, JSON.stringify({ argv, stdin }) + "\n");
+    fs.appendFileSync(process.env.FAKE_REVIEWER_LOG, JSON.stringify({ argv, stdin, schemaFile }) + "\n");
   } catch (_) { /* best-effort */ }
 }
 

@@ -4,6 +4,7 @@
 //
 // Usage:
 //   node scripts/codex-review.js --base <ref> [--mission <id>] [--out <path>]
+//                                [--contract base|working-tree]
 //
 // Behavior (in order):
 //   1. Load .dos-apes/codex-review-config.json via codex-config.js. L8 is
@@ -27,7 +28,14 @@
 //      --mission → skip "no changes" (exit 0). With --mission, an empty diff
 //      exits 2 unless the mission is done or canceled, which skip
 //      "no changes".
-//   6. Build the prompt, let the provider adapter prepare it, and invoke the
+//   6. Load the review contract — the prompt template and the review schema.
+//      Like the settings, each file comes from the BASE revision when it is
+//      tracked there, else from the working tree (M-0013 C2), so a branch
+//      cannot rewrite what its reviewer is asked or what counts as a valid
+//      answer. `--contract working-tree` forces the working tree for both;
+//      it is refused (exit 1) when the mission declares codex.required true
+//      or non-boolean (M-0013 G1), before anything is resolved or spawned.
+//      Build the prompt, let the provider adapter prepare it, and invoke the
 //      reviewer with the prompt on stdin.
 //   7. Classify any failure (see FAILURE KINDS), let the adapter read the
 //      review, run the shared validator, filter findings against skip_paths.
@@ -35,7 +43,8 @@
 //      .dos-apes/codex-reviews/<stamp>.json), append an L8 entry to the
 //      mission verification log if applicable, print the record to stdout.
 //      The record carries provider, model, effort_used, settings_source,
-//      base_sha and prompt_chars beside the reviewer's own fields.
+//      contract_source, base_sha and prompt_chars beside the reviewer's own
+//      fields.
 //
 // Exit codes:
 //   0  review completed (any verdict) OR skipped (skipped:true in stdout)
@@ -114,6 +123,12 @@ const LOG_VERIFICATION = path.join(PROJECT_ROOT, "scripts", "log-verification.js
 // Mission states in which an empty diff under --mission is expected.
 const TERMINAL_MISSION_STATES = Object.freeze(["done", "canceled"]);
 const CONFIG_REL_PATH = ".dos-apes/codex-review-config.json";
+const PROMPT_REL_PATH = ".dos-apes/codex-review-prompt.md";
+const SCHEMA_REL_PATH = ".dos-apes/codex-review-schema.json";
+// Where the review contract (prompt template + schema) is read from. "base"
+// means the base revision for each file tracked there, the working tree for
+// the rest; "working-tree" forces the working tree for both (M-0013 C2).
+const CONTRACT_MODES = Object.freeze(["base", "working-tree"]);
 const REVIEWER_MAX_BUFFER = 64 * 1024 * 1024;
 
 // Settings that flow into the reviewer's command line. Each must be a plain
@@ -147,13 +162,21 @@ const DEFAULT_CONFIG = {
 // ─── CLI parsing ────────────────────────────────────────────────────────────
 
 function parseArgs(argv) {
-  const out = { base: null, mission: null, out: null, help: false };
+  const out = { base: null, mission: null, out: null, contract: "base", help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     switch (a) {
       case "--base": out.base = argv[++i]; break;
       case "--mission": out.mission = argv[++i]; break;
       case "--out": out.out = argv[++i]; break;
+      case "--contract": {
+        const value = argv[++i];
+        if (!CONTRACT_MODES.includes(value)) {
+          refuse("contract", `--contract must be one of ${CONTRACT_MODES.join(" | ")} — got ${JSON.stringify(value)}`);
+        }
+        out.contract = value;
+        break;
+      }
       case "--help":
       case "-h": out.help = true; break;
       default:
@@ -167,9 +190,15 @@ function parseArgs(argv) {
 function printHelp() {
   process.stdout.write(
     "Usage: node scripts/codex-review.js --base <ref> [--mission <id>] [--out <path>]\n" +
+    "                                    [--contract base|working-tree]\n" +
     "\n" +
     "Single-shot L8 review pass. Reads config from .dos-apes/.\n" +
-    "Skips silently when disabled, the reviewer is unavailable, or the diff is empty.\n"
+    "Skips silently when disabled, the reviewer is unavailable, or the diff is empty.\n" +
+    "\n" +
+    "--contract  where the prompt template and review schema are read from.\n" +
+    "            base (default): the base revision for each file tracked there,\n" +
+    "            else the working tree. working-tree: always the working tree;\n" +
+    "            refused when --mission names a mission with codex.required.\n"
   );
 }
 
@@ -487,6 +516,63 @@ function validateReviewerSettings(settings, source) {
   return null;
 }
 
+// ─── Review contract (M-0013 C2) ────────────────────────────────────────────
+
+// The text of `relPath` as committed at `sha`, or null when it is not tracked
+// there.
+function readFileAtRevision(sha, relPath) {
+  const spec = `${sha}:${relPath}`;
+  const exists = spawnSync("git", ["cat-file", "-e", spec], {
+    cwd: PROJECT_ROOT, stdio: "ignore",
+  });
+  if (exists.status !== 0) return null;
+  return gitOut(["show", spec]);
+}
+
+// Load the prompt template and the review schema. Each file is resolved on
+// its own: from `baseSha` when it is tracked there (and `mode` is "base"),
+// else from the working tree — a base that tracks only one of the two must
+// still pin that one. Returns
+//
+//   { template, schemaText, schema, schemaFromBase, contract_source }
+//
+// where contract_source is "base" (both from the base), "working-tree" (both
+// from the working tree) or "mixed". Throws with a message naming the file
+// and where it was read from when a file is missing from both places or the
+// schema is not JSON; a broken schema at the base is never replaced by the
+// branch's copy.
+function loadReviewContract({ mode, baseSha }) {
+  const read = (relPath, absPath, label) => {
+    if (mode === "base" && baseSha) {
+      const text = readFileAtRevision(baseSha, relPath);
+      if (text !== null) return { text, source: "base" };
+    }
+    if (!fs.existsSync(absPath)) throw new Error(`${label} missing: ${absPath}`);
+    return { text: fs.readFileSync(absPath, "utf8"), source: "working-tree" };
+  };
+
+  const prompt = read(PROMPT_REL_PATH, PROMPT_PATH, "prompt template");
+  const schemaFile = read(SCHEMA_REL_PATH, SCHEMA_PATH, "schema");
+
+  let schema;
+  try {
+    schema = JSON.parse(schemaFile.text);
+  } catch (err) {
+    const where = schemaFile.source === "base"
+      ? `${SCHEMA_REL_PATH} at base ${baseSha.slice(0, 12)}`
+      : SCHEMA_PATH;
+    throw new Error(`schema is not valid JSON: ${where}: ${err.message}`);
+  }
+
+  return {
+    template: prompt.text,
+    schemaText: schemaFile.text,
+    schema,
+    schemaFromBase: schemaFile.source === "base",
+    contract_source: prompt.source === schemaFile.source ? prompt.source : "mixed",
+  };
+}
+
 // ─── Failure classification (M-0012 H3) ─────────────────────────────────────
 
 const INPUT_TOO_LARGE_RE = new RegExp([
@@ -721,10 +807,11 @@ function withReviewerOutput(failure, result) {
 //   settings        resolved + validated reviewer settings
 //   prompt          the prepared prompt text (always sent on stdin)
 //   schema          parsed review schema, for the shared validator
+//   schemaPath      the schema as a file, for adapters that pass it by path
 //   forbidDowngrade the mission declares codex.required — a rejected effort
 //                   fails the run instead of silently reviewing at the CLI's
 //                   default effort (M-0012 H5)
-function invokeReviewer({ adapter, settings, prompt, schema, forbidDowngrade }) {
+function invokeReviewer({ adapter, settings, prompt, schema, schemaPath = SCHEMA_PATH, forbidDowngrade }) {
   const outFile = path.join(os.tmpdir(), `codex-review-${process.pid}.json`);
   const timeoutMs = (Number(settings.timeout_seconds) || 300) * 1000;
   const name = adapter.name;
@@ -742,7 +829,7 @@ function invokeReviewer({ adapter, settings, prompt, schema, forbidDowngrade }) 
     const args = adapter.buildArgs({
       ...settings,
       reasoning_effort: effort,
-      schemaPath: SCHEMA_PATH,
+      schemaPath,
       outFile,
     });
     const run = spawnBinary(binary, args, {
@@ -856,6 +943,7 @@ function logMissionVerification(missionId, review, outputPath) {
     model: review.model,
     effort_used: review.effort_used,
     settings_source: review.settings_source,
+    contract_source: review.contract_source,
     base_sha: review.base_sha,
     prompt_chars: review.prompt_chars,
   });
@@ -976,6 +1064,23 @@ function main() {
 
   const branch = mission.frontmatter?.workspace?.branch || "HEAD";
 
+  // Does the mission require L8? Fail closed on a non-boolean value (M-0011
+  // AC-6 semantics): only an absent, null or false flag is "not required".
+  const requiredFlag = mission.frontmatter?.codex?.required;
+  const missionRequiresL8 = requiredFlag !== undefined && requiredFlag !== null && requiredFlag !== false;
+
+  // A required review must not be shaped by the branch it reviews: with
+  // --contract working-tree the branch's own template and schema would decide
+  // what the reviewer is asked and what counts as a valid answer, and the
+  // result would still count toward codex.required (M-0013 G1). Refused before
+  // anything is resolved or spawned.
+  if (args.contract === "working-tree" && missionRequiresL8) {
+    return refuse("contract",
+      `--contract working-tree is not allowed for mission ${args.mission}: it declares codex.required `
+      + `(${JSON.stringify(requiredFlag)}), and a required review uses the contract from the base revision. `
+      + `Drop the flag, or run the review without --mission`);
+  }
+
   // Reviewer settings come from the base revision, not from the branch under
   // review (M-0012 H6) — and are validated before anything is spawned (H2).
   //
@@ -1061,25 +1166,17 @@ function main() {
     return emit({ skipped: true, reason: "no changes" }, 0);
   }
 
-  if (!fs.existsSync(PROMPT_PATH)) {
-    warn(`prompt template missing: ${PROMPT_PATH}`);
-    process.exit(1);
-  }
-  if (!fs.existsSync(SCHEMA_PATH)) {
-    warn(`schema missing: ${SCHEMA_PATH}`);
-    process.exit(1);
-  }
-
-  const schemaText = fs.readFileSync(SCHEMA_PATH, "utf8");
-  let schema;
+  // The review contract: base revision per file when tracked there, else the
+  // working tree; --contract working-tree forces the working tree (M-0013 C2).
+  let contract;
   try {
-    schema = JSON.parse(schemaText);
+    contract = loadReviewContract({ mode: args.contract, baseSha: base_sha });
   } catch (err) {
-    warn(`schema is not valid JSON: ${SCHEMA_PATH}: ${err.message}`);
+    warn(err.message);
     process.exit(1);
   }
+  const { template, schemaText, schema, contract_source } = contract;
 
-  const template = fs.readFileSync(PROMPT_PATH, "utf8");
   const prompt = adapter.preparePrompt(
     buildPrompt(template, {
       mission_context: mission.context,
@@ -1091,11 +1188,40 @@ function main() {
   );
 
   // A mission that requires L8 must not be reviewed at a weaker effort than
-  // configured. Fail closed on a non-boolean value (M-0011 AC-6 semantics).
-  const requiredFlag = mission.frontmatter?.codex?.required;
-  const forbidDowngrade = requiredFlag !== undefined && requiredFlag !== null && requiredFlag !== false;
+  // configured.
+  const forbidDowngrade = missionRequiresL8;
 
-  const review = invokeReviewer({ adapter, settings, prompt, schema, forbidDowngrade });
+  // An adapter that passes the schema by path (codex --output-schema) needs a
+  // file. A base-revision schema exists only in git, so it is written to a
+  // temporary copy for the duration of the call; a working-tree schema is
+  // handed over in place, as before. The copy goes into a private directory
+  // from mkdtemp (unpredictable name, created exclusively) rather than a
+  // guessable file name in the shared temp directory, so nothing else can
+  // pre-create or swap the schema the reviewer and validator are bound to.
+  let schemaPath = SCHEMA_PATH;
+  let tempSchemaDir = null;
+  if (contract.schemaFromBase) {
+    try {
+      tempSchemaDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-review-schema-"));
+      schemaPath = path.join(tempSchemaDir, "schema.json");
+      fs.writeFileSync(schemaPath, schemaText, { flag: "wx", mode: 0o600 });
+    } catch (err) {
+      warn(`could not write the base schema to a temporary file: ${err.message}`);
+      if (tempSchemaDir) {
+        try { fs.rmSync(tempSchemaDir, { recursive: true, force: true }); } catch (_) { /* best-effort */ }
+      }
+      process.exit(1);
+    }
+  }
+
+  let review;
+  try {
+    review = invokeReviewer({ adapter, settings, prompt, schema, schemaPath, forbidDowngrade });
+  } finally {
+    if (tempSchemaDir) {
+      try { fs.rmSync(tempSchemaDir, { recursive: true, force: true }); } catch (_) { /* best-effort */ }
+    }
+  }
   if (!review.ok) {
     if (review.refused) return refuse(review.refused, review.message);
     return failReview(review.kind, review.message);
@@ -1109,6 +1235,7 @@ function main() {
     model: settings.model,
     effort_used: review.effort_used,
     settings_source,
+    contract_source,
     base_sha,
     prompt_chars: prompt.length,
   });

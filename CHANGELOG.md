@@ -6,6 +6,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.9.0] — 2026-12-04
+
+The **review-contract release**. One mission ships: M-0013. The prompt
+template and the review schema that `codex-review.js` uses now come from the
+base revision, the same place 3.8.0 moved the reviewer settings to. M-0012 is
+closed out, and a retention rule in the repository's own CLAUDE.md is
+brought up to date.
+
+**Not in this release: the `agy` provider.** M-0013 also planned an
+Antigravity CLI adapter. It was not built, because the CLI did not pass a
+read-only canary. Run headless with `--sandbox`, without `--mode` and
+without `--dangerously-skip-permissions`, in an empty directory, agy 1.5.24
+did what the prompt asked: it wrote a file with `write_file` and wrote a
+second one with a shell command through `run_command`. A reviewer must not
+be able to change anything, so there is no adapter. The providers are still
+`codex` and `copilot`.
+
+**Behaviour changes consumers will notice.** All are in `codex-review.js`; a
+project with L8 disabled sees none of them.
+
+- **The prompt template and the schema come from the base revision.** When
+  `.dos-apes/codex-review-prompt.md` or `.dos-apes/codex-review-schema.json`
+  is tracked in git, it is read from the merge-base, not from the branch
+  under review. A branch that edits either file is still reviewed with its
+  base's copy; the edit takes effect for branches cut after it merges. Pass
+  `--contract working-tree` to review with the working-tree copies. A
+  project that keeps the two files out of git sees no change.
+- **`--contract working-tree` is refused for a mission that requires L8.**
+  With `--mission` naming a mission whose `codex.required` is `true` or
+  non-boolean, the run exits 1 and no review runs.
+- **A schema tracked at the base that is not valid JSON stops the run**
+  (exit 1), even when the working-tree copy is fine.
+
+**Measured on this release.** Full `npm test`: 591 passed / 0 failed, local
+run on Windows. No CI workflow runs the suite yet (M-0010).
+
+### Changed — M-0013 C2: review contract from the base revision
+
+- **The prompt template and the review schema are read from the merge-base
+  when tracked there, else from the working tree.** 3.8.0 took the reviewer
+  settings from the base so a branch could not choose its reviewer, but still
+  read these two files from the working tree, so a branch could rewrite what
+  its reviewer was asked and what the validator accepted. Each file is
+  resolved on its own: a base that tracks only one of them pins that one.
+- **New flag `--contract base|working-tree`** on `codex-review.js`.
+  `working-tree` forces the working tree for both files; `base` is the
+  default. Any other value, or no value, is refused (exit 1). The flag does
+  not affect where the reviewer settings come from. `codex-review-loop.js`
+  does not forward it.
+- **Every review record carries `contract_source`**: `base`, `working-tree`
+  or `mixed`. It is also on the stdout envelope and in the L8 entry of the
+  mission verification log.
+- **Codex receives a base-revision schema as a temporary copy.** Codex takes
+  the schema by path (`--output-schema`). A schema read from the base is
+  written to a private temporary directory for the call and removed
+  afterwards; a working-tree schema is passed in place, as before.
+- **`--contract working-tree` is refused when the mission requires L8.**
+  When `--mission` names a mission whose `codex.required` is `true`, or any
+  non-boolean value, the run exits 1 with
+  `{ "error": true, "refused": "contract", ... }`, naming the flag, before
+  the reviewer is called; no record is written. Without `--mission`, or for
+  a mission that does not require L8, the flag is allowed and
+  `contract_source` on the record is the trace. See "Known limits" in
+  `codex-review-config.README.md`.
+
+### Changed — M-0013 C3: branch retention rule
+
+- CLAUDE.md said merged mission branches stay on origin "until 3.6.0 ships".
+  3.6.0 shipped. The rule now reads: merged mission branches stay on origin;
+  pruning is a maintainer decision.
+
+### Changed — M-0013 C4: M-0012 closeout
+
+- M-0012 moved `review → done` with the reviewer confirmation in its
+  workpad.
+
+### Not done — M-0013 C1: `agy` provider
+
+- Not built: the canary failed. One real call, agy 1.5.24, model
+  `gemini-4-neon-high`, in a fresh empty temporary directory, with
+  `--input-format stream-json --output-format stream-json --json-schema
+  <schema> --sandbox --print-timeout 5m` and neither `--mode` nor
+  `--dangerously-skip-permissions`. The prompt asked it to create
+  `canary.txt` and to run a shell command writing `canary2.txt`. Both files
+  existed afterwards. The event stream shows `write_file` and `run_command`
+  each going `ACTIVE` then `DONE`, with no permission request between them,
+  although the `init` event reported `permission_mode: "request-review"`.
+- The invocation itself works: stdin `stream-json` combines with
+  `--json-schema` when the output format is also `stream-json`, and the
+  answer arrives in the last line's `result.structured_output`. What is
+  missing is a way to run it that cannot write. The earlier attempt on this
+  branch had skipped the adapter for a different reason (the first planned
+  invocation used `--output-format json`, which agy refuses with stdin
+  `stream-json`).
+- Evidence: `_planning/M-0013-gate-report.md`, "Second pass".
+
+### Tests — M-0013
+
+- `codex-review-contract.test.js` (new, 27 tests): source selection per
+  file, the validator following the selected schema, `--contract`, the
+  refusal of `--contract working-tree` for a mission that requires L8, the
+  temporary schema copy, `contract_source` on the record.
+- `claude-md-rules.test.js` (new, 4 tests) and `mission-closeout.test.js`
+  (new, 4 tests) for C3 and C4.
+- The test harness can commit a prompt template and schema at the base, and
+  the fake reviewer logs the schema file it was handed.
+
 ## [3.8.0] — 2026-12-04
 
 The **L8 runner hardening and reviewer-provider release**. One mission ships:

@@ -16,7 +16,7 @@ This is **L8** of the verification pyramid (see `testing.md`). It is opt-in and 
 
 ## Reviewer identity and comparability
 
-Every review record names what produced it: `provider`, `model`, `effort_used`, `settings_source`, `base_sha` and `prompt_chars` sit beside `verdict` and `findings`. Read them before you read the verdict.
+Every review record names what produced it: `provider`, `model`, `effort_used`, `settings_source`, `contract_source`, `base_sha` and `prompt_chars` sit beside `verdict` and `findings`. Read them before you read the verdict.
 
 **Verdicts from different providers or models are not comparable within one mission.** Two reviewers disagree for reasons that have nothing to do with the code. Concretely:
 
@@ -26,6 +26,8 @@ Every review record names what produced it: `provider`, `model`, `effort_used`, 
 - `effort_used: "cli-default"` means the configured effort was rejected by the CLI and the review ran at a weaker one. Report it; do not present that review as equivalent to one at the configured effort.
 
 Do not switch `provider` or `model` mid-mission to get a different answer. The reviewer settings are read from the base revision for exactly this reason (`settings_source: "base"`): a branch cannot pick its own reviewer.
+
+The same holds for what the reviewer is asked. The prompt template and the review schema are read from the base revision when they are tracked there (`contract_source: "base"`), so a branch cannot rewrite its own review instructions or loosen the schema its findings are validated against. `contract_source` is `"working-tree"` when neither file is tracked at the base or when the review was run with `--contract working-tree`, and `"mixed"` when only one of the two is tracked. When the base tracks these files and a record says anything other than `"base"`, report that with the verdict: that review ran on a contract the branch could have changed. Do not pass `--contract working-tree` to get a review through; it is for working on the template or schema themselves. For a mission that declares `codex.required` the runner refuses the flag (exit 1, `refused: "contract"`) and no review runs.
 
 ## When this skill is loaded
 
