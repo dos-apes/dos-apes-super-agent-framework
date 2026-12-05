@@ -731,6 +731,14 @@ group("B5 — codex state and verification log go to the mission copy that was f
     assert.ok(warnings.some((w) => /workspace/.test(w) && /main checkout/.test(w)), warnings.join("\n"));
   });
 
+  test("loop: a malformed codex.required (a string) blocks a skip, as it does in the runner", () => {
+    const proj = makeWt({ missionAt: "worktree", extra: ["codex:", "  required: yes please"], rootConfig: { enabled: false } });
+    stageFramework(proj.root);
+    const res = runLoop(proj, proj.wt, { args: ["--no-fix"] });
+    assert.strictEqual(res.status, 1, h.describe(res));
+    assert.ok(/codex.required/.test(res.stderr), res.stderr);
+  });
+
   function logVerification(cwd, summary) {
     return spawnSync(process.execPath, [LOG_SCRIPT, "L2", "pass", summary], { cwd, encoding: "utf8" });
   }

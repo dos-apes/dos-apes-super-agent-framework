@@ -354,12 +354,13 @@ function strictestRequiredFlag(mission, rootCopy) {
 }
 
 // True when any copy of the mission (the invoking checkout's, the project
-// root's) declares codex.required: true.
+// root's) requires the review. Fail closed, as the runner does: anything but
+// an absent, null or false flag counts as required.
 function requiredInAnyCopy({ id, invokingRoot, projectRoot, warn = () => {} }) {
   const found = findMission({ id, invokingRoot, projectRoot, warn });
   const copies = [found.mission, rootCopyOf({ found, projectRoot })];
   return copies.some((m) => m && m.frontmatter && m.frontmatter.codex
-    && m.frontmatter.codex.required === true);
+    && isRequiredFlag(m.frontmatter.codex.required));
 }
 
 function resolveReviewTarget({ missionId, invokingRoot, projectRoot, warn = () => {} }) {
@@ -477,6 +478,7 @@ module.exports = {
   rootCopyOf,
   strictestRequiredFlag,
   requiredInAnyCopy,
+  isRequiredFlag,
   preferInvoking,
   trackerFor,
   verificationLogPath,

@@ -510,7 +510,9 @@ function preventRequiredSkip(payload, opts = {}) {
   let codex;
   try { codex = tracker.getCodexState(payload.mission); }
   catch (_) { codex = null; }
-  let required = Boolean(codex && codex.required === true);
+  // Fail closed on a malformed flag, as codex-review.js does: only an absent,
+  // null or false value is "not required".
+  let required = Boolean(codex && reviewTarget.isRequiredFlag(codex.required));
   // The copy in a mission worktree sits on the branch under review; the main
   // checkout's copy can require the review too, and the branch cannot drop it.
   if (!required && !opts.tracker && !opts.projectRoot) {
