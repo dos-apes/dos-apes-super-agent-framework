@@ -104,6 +104,48 @@ function resolveIntegrationRef(root, { cwd } = {}) {
   return null;
 }
 
+function unresolved(branch, advice) {
+  const err = new Error(
+    `integration branch "${branch}" (${PROJECT_CONFIG_REL_PATH}) does not resolve: neither ` +
+      `refs/heads/${branch} nor origin/${branch} (refs/remotes/origin/${branch}) exists — ${advice}`,
+  );
+  err.code = "INTEGRATION_BRANCH_UNRESOLVED";
+  return err;
+}
+
+function commitOf(cwd, rev) {
+  const res = spawnSync("git", ["rev-parse", "--verify", "--quiet", "--end-of-options", `${rev}^{commit}`], {
+    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+  });
+  return res.status === 0 ? String(res.stdout).trim() : null;
+}
+
+// The base of a REQUIRED review: the integration branch and nothing else —
+// integration_branch from `root`'s project config, else "main", resolved
+// local-then-origin. The reviewer config's diff_base has no say. A --base
+// flag is accepted only when it names the same commit as that ref.
+// Throws INTEGRATION_BRANCH_UNRESOLVED or REQUIRED_BASE_MISMATCH.
+function resolveRequiredReviewBase({ flag, root, cwd } = {}) {
+  const where = cwd || root;
+  const { branch, configured } = readIntegrationBranch(root);
+  const ref = resolveIntegrationRef(root, { cwd: where });
+  if (!ref) throw unresolved(branch, "create or fetch the branch; a required review is diffed against it only");
+  if (flag) {
+    const want = commitOf(where, ref.ref);
+    const got = commitOf(where, flag);
+    if (!got || got !== want) {
+      const err = new Error(
+        `--base ${flag} (${got ? got.slice(0, 12) : "does not resolve"}) is not the integration branch ` +
+          `${ref.ref} (${want ? want.slice(0, 12) : "unresolved"}) — a required review is diffed against the ` +
+          `integration branch only. Drop --base, or pass ${ref.ref}`,
+      );
+      err.code = "REQUIRED_BASE_MISMATCH";
+      throw err;
+    }
+  }
+  return { base: ref.ref, base_source: configured ? "integration_branch" : "default" };
+}
+
 // The base a review diffs against, and who supplied it (M-0014 A3):
 //   1. the --base flag, as given;
 //   2. integration_branch, when a project config sets it — `roots` are
@@ -122,15 +164,7 @@ function resolveReviewBase({ flag, roots = [], diffBase, cwd } = {}) {
     const found = readIntegrationBranch(root);
     if (found.configured) {
       const ref = resolveIntegrationRef(root, { cwd: cwd || root });
-      if (!ref) {
-        const err = new Error(
-          `integration_branch "${found.branch}" (${PROJECT_CONFIG_REL_PATH}) does not resolve: neither ` +
-            `refs/heads/${found.branch} nor origin/${found.branch} (refs/remotes/origin/${found.branch}) exists — ` +
-            "create or fetch the branch, or pass --base",
-        );
-        err.code = "INTEGRATION_BRANCH_UNRESOLVED";
-        throw err;
-      }
+      if (!ref) throw unresolved(found.branch, "create or fetch the branch, or pass --base");
       return { base: ref.ref, base_source: "integration_branch" };
     }
   }
@@ -146,4 +180,5 @@ module.exports = {
   getIntegrationBranch,
   resolveIntegrationRef,
   resolveReviewBase,
+  resolveRequiredReviewBase,
 };

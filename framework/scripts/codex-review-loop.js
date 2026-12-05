@@ -21,9 +21,10 @@
 // The codex block and the workpad entry are written to that copy (B5). The
 // reviewer config is read from the invoking checkout when it has one (B6).
 //
-// The fix step runs in the mission's declared worktree when that path is a
-// worktree root, else in the project root; every terminal payload says which
-// (fix_cwd_source: "mission-worktree" | "project-root").
+// The fix step runs in the checkout whose HEAD is under review: the mission's
+// declared worktree when that path is a worktree root, else the checkout the
+// loop was started in. Every terminal payload says which
+// (fix_cwd_source: "mission-worktree" | "invoking-checkout").
 //
 // Six terminal states (written to stdout as JSON and — when .dos-apes/
 // already exists — to .dos-apes/codex-reviews/result.json):
@@ -293,7 +294,7 @@ function reviewHeadSha({ missionId, projectRoot = PROJECT_ROOT, invokingRoot = I
 // with `no-progress` (since HEAD won't have advanced).
 //
 // `cwd` is where the fixer works: the mission's worktree when it has one,
-// else the project root (F6). The packet path is given relative to it.
+// else the invoking checkout. The packet path is given relative to it.
 function spawnClaudeFix({ packetPath, missionId, iteration, timeoutMs, cwd = PROJECT_ROOT }) {
   const promptLines = [
     "Address the Codex review findings from a cross-model-review loop.",
@@ -663,9 +664,9 @@ function main() {
   // headroom but bound the loop's wall-clock.
   const fixTimeoutMs = Math.max(60_000, (Number(config.timeout_seconds) || 300) * 4 * 1000);
 
-  // The fix step works in the mission's worktree when it has one (F6), so a
-  // fix is committed on the mission branch and not on whatever the main
-  // checkout has checked out.
+  // The fix step works in the checkout whose HEAD is under review: the
+  // mission's worktree when it has one, else the checkout the loop was
+  // started in — so a fix is committed where the review will see it.
   const fixTarget = reviewTarget.resolveFixCwd({
     missionId: args.mission || null,
     invokingRoot: INVOKING_ROOT,

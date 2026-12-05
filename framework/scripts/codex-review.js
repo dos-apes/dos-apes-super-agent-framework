@@ -16,9 +16,9 @@
 //      - the head to review: the mission's workspace.branch when it
 //        resolves, else HEAD of its declared worktree when that path is a
 //        worktree root, else the project root's HEAD (head_source). A
-//        mission that records a merge is reviewed as the merge commit
-//        against its first parent, whatever the base ("merge-commit";
-//        base_source "merge-parent").
+//        mission whose merge block says merged: true is not reviewable:
+//        exit 2, "already merged as <sha>; review precedes merge". A merge
+//        block never changes the head or the base.
 //      Without --mission, no mission is loaded and the review runs
 //      standalone on the INVOKING checkout's HEAD ("invoking-checkout").
 //      Working-tree files (.dos-apes/ config, prompt template, schema) are
@@ -27,7 +27,10 @@
 //      A mission that requires L8 (codex.required true or non-boolean, in
 //      any copy) has no working-tree fallback: its reviewer settings, prompt
 //      and schema must all be tracked at the base revision, or the run is
-//      refused (exit 1, "required_base") naming what is missing.
+//      refused (exit 1, "required_base") naming what is missing. Its base
+//      is the integration branch only (project config, else "main", local
+//      then origin): diff_base is ignored and a --base naming any other
+//      commit is refused (exit 1, "base").
 //   3. Resolve the reviewer settings (provider, model, reasoning_effort,
 //      sandbox, timeout_seconds, skip_paths) from the BASE revision: the
 //      config as committed at the merge-base of base and the reviewed branch,
@@ -108,7 +111,7 @@ const reviewTarget = require("../lib/review-target.js");
 // existing consumers of codex-review.js (M-0011 AC-5).
 const { VERDICT_TO_LAST_VERDICT } = require("../lib/mission-schema.js");
 const { loadCodexConfigFor } = require("./codex-config.js");
-const { readIntegrationBranch, resolveReviewBase } = require("../lib/project-config.js");
+const { readIntegrationBranch, resolveReviewBase, resolveRequiredReviewBase } = require("../lib/project-config.js");
 const {
   PROVIDER_NAMES,
   DEFAULT_PROVIDER,
@@ -1065,12 +1068,11 @@ function main() {
 
   const branch = target.head;
 
-  // A mission that records a merge is reviewed as the merge commit against
-  // its first parent (F5), whatever base was asked for: the mission branch
-  // may be gone and the integration branch has moved on.
-  if (target.base_override) {
-    base = target.base_override;
-    base_source = "merge-parent";
+  // Review precedes merge. A mission that records a merge is not reviewable,
+  // and its merge block never changes what is reviewed.
+  if (target.merged_as) {
+    warn(`mission ${args.mission}: already merged as ${target.merged_as}; review precedes merge`);
+    process.exit(2);
   }
 
   // Does the mission require L8? Fail closed on a non-boolean value (M-0011
@@ -1079,6 +1081,22 @@ function main() {
   // the project root's: a branch cannot drop codex.required from its own copy.
   const requiredFlag = target.required_flag;
   const missionRequiresL8 = requiredFlag !== undefined && requiredFlag !== null && requiredFlag !== false;
+
+  // The base of a required review is the integration branch only (S2): the
+  // reviewer config's diff_base is ignored, and --base is accepted only when
+  // it names the same commit. Otherwise "the base" that the settings and the
+  // contract are read from could itself be chosen by the branch.
+  if (missionRequiresL8) {
+    try {
+      ({ base, base_source } = resolveRequiredReviewBase({
+        flag: args.base, root: PROJECT_ROOT, cwd: PROJECT_ROOT,
+      }));
+    } catch (err) {
+      if (err && err.code === "REQUIRED_BASE_MISMATCH") return refuse("base", err.message);
+      if (err && err.code === "INTEGRATION_BRANCH_UNRESOLVED") return refuse("integration_branch", err.message);
+      throw err;
+    }
+  }
 
   // A required review must not be shaped by the branch it reviews: with
   // --contract working-tree the branch's own template and schema would decide

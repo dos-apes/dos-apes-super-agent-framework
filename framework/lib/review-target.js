@@ -19,11 +19,11 @@
 //   checkDeclaredWorktree(rel, projectRoot)
 //        → { ok: true, abs } | { ok: false, reason }
 //   resolveReviewHead({ mission, invokingRoot, projectRoot, warn })
-//        → { head, head_source, cwd, rev, base_override? }
+//        → { head, head_source, cwd, rev }
 //   readHeadSha(headInfo)                → sha | null
 //   resolveReviewTarget({ missionId, invokingRoot, projectRoot, warn })
 //        → { mission, mission_source, head, head_source, cwd, rev,
-//            base_override?, required_flag }
+//            required_flag, merged_as }
 //   resolveFixCwd({ missionId, invokingRoot, projectRoot, warn })
 //        → { cwd, fix_cwd_source }
 //   preferInvoking(relPath, invokingRoot, projectRoot)  → absolute path
@@ -41,14 +41,14 @@
 //     command runs from that branch's worktree.
 // B2  Review head, in order (head_source in brackets):
 //       - no mission: the invoking checkout's HEAD [invoking-checkout]
-//       - the mission records a merge: the merge commit, diffed against its
-//         first parent (base_override)             [merge-commit]
 //       - the mission's workspace.branch resolves  [workspace-branch]
 //       - the declared worktree is a worktree root [declared-worktree]
 //       - the project root's HEAD                  [project-root]
 //     When the mission was found in a worktree and the project root has a
-//     copy too, the root's workspace and merge blocks decide the head, and
-//     codex.required holds if either copy declares it.
+//     copy too, the root's workspace block decides the head, and
+//     codex.required holds if either copy declares it. A merge block never
+//     changes the head or the base; merged_as reports a recorded merge so the
+//     runner can refuse to review it.
 // B3  The declared worktree path must be relative, inside the project root,
 //     without a ".." segment, matching ^[A-Za-z0-9._/-]+$, and be the ROOT of
 //     a git worktree of this repository. Anything else degrades to the
@@ -66,7 +66,6 @@ const { spawnSync } = require("child_process");
 
 const { MissionTracker } = require("./mission-tracker.js");
 const parser = require("./mission-parser.js");
-const { resolveIntegrationRef } = require("./project-config.js");
 
 const PLANNING_DIR = ".planning";
 const SAFE_PATH_RE = /^[A-Za-z0-9._/-]+$/;
@@ -269,59 +268,28 @@ function checkDeclaredWorktree(rel, projectRoot) {
 
 // ─── B2: the review head ────────────────────────────────────────────────────
 
-// The project config is read from the project root only: a worktree's copy
-// belongs to the branch under review and must not choose what it is compared
-// with.
-function integrationRef(projectRoot) {
-  return resolveIntegrationRef(projectRoot, { cwd: projectRoot });
-}
-
-// The range a recorded merge is reviewed as: the merge commit against its
-// first parent. Returns { commit, parent } or { reason }. The commit must be
-// a full object id that resolves and is contained in the integration branch
-// — a block that names anything else is not a merge record to act on.
-function recordedMergeRange(merge, projectRoot) {
-  const commit = merge.commit;
-  if (typeof commit !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
-    return { reason: "its commit is not a full object id" };
-  }
-  if (!git(projectRoot, ["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]).ok) {
-    return { reason: `commit ${commit.slice(0, 12)} does not resolve in this repository` };
-  }
-  const ref = integrationRef(projectRoot);
-  if (!ref) return { reason: "the integration branch does not resolve" };
-  if (!git(projectRoot, ["merge-base", "--is-ancestor", commit, ref.ref]).ok) {
-    return { reason: `commit ${commit.slice(0, 12)} is not contained in the integration branch (${ref.ref})` };
-  }
-  const parent = git(projectRoot, ["rev-parse", "--verify", "--quiet", `${commit}^1^{commit}`]);
-  if (!parent.ok || !parent.stdout) {
-    return { reason: `commit ${commit.slice(0, 12)} has no parent` };
-  }
-  return { commit, parent: parent.stdout };
-}
-
-// Returns { head, head_source, cwd, rev } and, for a recorded merge,
-// base_override:
-//   head           what to hand `git diff <base>...<head>` — a branch name or
-//                  a commit SHA
-//   head_source    which rule supplied it
-//   cwd, rev       where and what to `git rev-parse` to read the head again
-//                  later (the loop's progress check, B4)
-//   base_override  the commit to diff against instead of the review base
+// Returns { head, head_source, cwd, rev }:
+//   head         what to hand `git diff <base>...<head>` — a branch name or a
+//                commit SHA
+//   head_source  which rule supplied it
+//   cwd, rev     where and what to `git rev-parse` to read the head again
+//                later (the loop's progress check, B4)
 //
 // Order:
 //   no mission            the INVOKING checkout's HEAD   "invoking-checkout"
-//   merge.merged: true    the merge commit, against its
-//                         first parent                   "merge-commit"
 //   workspace.branch      when the ref resolves          "workspace-branch"
 //   workspace.worktree    HEAD, when a worktree root     "declared-worktree"
 //   otherwise             the project root's HEAD        "project-root"
+//
+// A `merge` block plays no part: it never changes which head or base is
+// reviewed. A mission that records a merge is not reviewable at all — see
+// mergedAs().
 function resolveReviewHead({ mission, invokingRoot, projectRoot, warn = () => {} }) {
   const fm = (mission && mission.frontmatter) || {};
   const id = mission ? mission.id : null;
 
-  // A review that names no mission is about the checkout it was started in
-  // (F4): from a mission worktree that is the worktree's HEAD, not the main
+  // A review that names no mission is about the checkout it was started in:
+  // from a mission worktree that is the worktree's HEAD, not the main
   // checkout's.
   if (!mission) {
     const where = invokingRoot || projectRoot;
@@ -332,25 +300,6 @@ function resolveReviewHead({ mission, invokingRoot, projectRoot, warn = () => {}
       cwd: where,
       rev: "HEAD",
     };
-  }
-
-  // A mission that records a merge is reviewed as what was merged (F5): the
-  // merge commit against its first parent. The mission branch may be gone and
-  // the integration branch has moved on, so neither is the range.
-  const merge = fm.merge;
-  if (merge && typeof merge === "object" && !Array.isArray(merge) && merge.merged === true) {
-    const range = recordedMergeRange(merge, projectRoot);
-    if (range.commit) {
-      return {
-        head: range.commit,
-        head_source: "merge-commit",
-        cwd: projectRoot,
-        rev: range.commit,
-        base_override: range.parent,
-      };
-    }
-    warn(`mission ${id}: the merge block is ignored — ${range.reason} — ` +
-      `falling back to the mission's own workspace`);
   }
 
   const workspace = fm.workspace && typeof fm.workspace === "object" ? fm.workspace : {};
@@ -430,8 +379,8 @@ function requiredInAnyCopy({ id, invokingRoot, projectRoot, warn = () => {} }) {
 
 // The mission record that decides WHAT is reviewed. When the mission was
 // found in a worktree and the project root has a copy too, the root's
-// `workspace` and `merge` blocks decide: the branch's own copy cannot point
-// the review elsewhere, nor claim a merge the root does not record.
+// `workspace` block decides: the branch's own copy cannot point the review
+// elsewhere.
 function missionForHead(mission, rootCopy, warn = () => {}) {
   if (!mission || !rootCopy) return mission;
   const own = mission.frontmatter || {};
@@ -447,22 +396,30 @@ function missionForHead(mission, rootCopy, warn = () => {}) {
     frontmatter.workspace = rootWs;
   }
 
-  if (JSON.stringify(own.merge || null) !== JSON.stringify(root.merge || null)) {
-    warn(`mission ${mission.id}: the invoking worktree's merge block differs from the ` +
-      `main checkout's — using the main checkout's`);
-  }
-  if (root.merge === undefined) delete frontmatter.merge;
-  else frontmatter.merge = root.merge;
-
   return { ...mission, frontmatter };
+}
+
+// The commit a mission says it was merged as, or null. Any copy saying
+// merged: true counts — the one that was found, or the project root's.
+// Review precedes merge: such a mission is not reviewable.
+function mergedAs(mission, rootCopy) {
+  for (const copy of [mission, rootCopy]) {
+    const merge = copy && copy.frontmatter ? copy.frontmatter.merge : null;
+    if (merge && typeof merge === "object" && !Array.isArray(merge) && merge.merged === true) {
+      return typeof merge.commit === "string" && merge.commit ? merge.commit : "(no commit recorded)";
+    }
+  }
+  return null;
 }
 
 // Where the loop's fix step runs (F6): the mission's declared worktree when
 // that path is the root of a worktree of this repository — the fix belongs
-// on the mission branch — else the project root.
-// Returns { cwd, fix_cwd_source: "mission-worktree" | "project-root" }.
+// on the mission branch — else the checkout the loop was started in. Either
+// way it is the checkout whose HEAD is under review, and never the main
+// checkout unless that is the one.
+// Returns { cwd, fix_cwd_source: "mission-worktree" | "invoking-checkout" }.
 function resolveFixCwd({ missionId, invokingRoot, projectRoot, warn = () => {} }) {
-  const fallback = { cwd: projectRoot, fix_cwd_source: "project-root" };
+  const fallback = { cwd: invokingRoot || projectRoot, fix_cwd_source: "invoking-checkout" };
   if (!missionId) return fallback;
   const found = findMission({ id: missionId, invokingRoot, projectRoot, warn });
   if (!found.mission) return fallback;
@@ -485,6 +442,7 @@ function resolveReviewTarget({ missionId, invokingRoot, projectRoot, warn = () =
     ...found,
     ...head,
     required_flag: strictestRequiredFlag(found.mission, rootCopy),
+    merged_as: mergedAs(found.mission, rootCopy),
   };
 }
 
