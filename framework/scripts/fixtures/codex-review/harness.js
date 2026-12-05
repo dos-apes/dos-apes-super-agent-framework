@@ -87,6 +87,14 @@ const DEFAULT_SCHEMA = fs.readFileSync(
 //   featureText   content of the file the branch adds (the diff body)
 //   cache         capability-cache object, or false for none
 //   mission       { id, state, codex } — writes .planning/missions/<state>/…
+//   baseContract  { prompt, schema } — text committed on main as the prompt
+//                 template and/or the review schema (M-0013 C2). Omit a key
+//                 to leave that file untracked at the base
+//   contract      { prompt, schema } — working-tree text of the two files
+//                 (defaults: a one-line prompt and the shipped schema);
+//                 `false` for a key leaves no working-tree copy
+const CONTRACT_FILES = { prompt: "codex-review-prompt.md", schema: "codex-review-schema.json" };
+
 function makeProject(options = {}) {
   const root = mkdtemp(options.dirPrefix || "l8-runner-test-");
   git(root, "init", "-q", "--initial-branch=main");
@@ -110,6 +118,12 @@ function makeProject(options = {}) {
     );
     git(root, "add", "-f", ".dos-apes/codex-review-config.json");
   }
+  const baseContract = options.baseContract || {};
+  for (const key of Object.keys(CONTRACT_FILES)) {
+    if (baseContract[key] === undefined) continue;
+    fs.writeFileSync(path.join(dosApes, CONTRACT_FILES[key]), baseContract[key]);
+    git(root, "add", "-f", `.dos-apes/${CONTRACT_FILES[key]}`);
+  }
   git(root, "commit", "-q", "-m", "initial");
   const baseSha = git(root, "rev-parse", "HEAD");
 
@@ -124,8 +138,19 @@ function makeProject(options = {}) {
   if (tracked) git(root, "add", "-f", ".dos-apes/codex-review-config.json");
   git(root, "commit", "-q", "-m", "feature change");
 
-  fs.writeFileSync(path.join(dosApes, "codex-review-prompt.md"), "Review this diff.\n{{DIFF}}\n");
-  fs.writeFileSync(path.join(dosApes, "codex-review-schema.json"), DEFAULT_SCHEMA);
+  const contract = {
+    prompt: "Review this diff.\n{{DIFF}}\n",
+    schema: DEFAULT_SCHEMA,
+    ...(options.contract || {}),
+  };
+  for (const key of Object.keys(CONTRACT_FILES)) {
+    const file = path.join(dosApes, CONTRACT_FILES[key]);
+    if (contract[key] === false) {
+      try { fs.unlinkSync(file); } catch (_) { /* never written */ }
+    } else {
+      fs.writeFileSync(file, contract[key]);
+    }
+  }
   if (options.cache !== false) {
     fs.writeFileSync(
       path.join(dosApes, "codex-capabilities.json"),
