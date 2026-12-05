@@ -190,10 +190,10 @@ and printed to stdout. Beside the reviewer's own fields (`verdict`,
 | `effort_used`     | The reasoning effort that actually ran, or `cli-default`           |
 | `settings_source` | `base` or `working-tree` — where the settings above came from      |
 | `contract_source` | `base`, `working-tree` or `mixed` — where the prompt template and the schema came from (3.9.0) |
-| `base_source`     | `flag`, `integration_branch` or `diff_base` — what supplied the diff base |
+| `base_source`     | `flag`, `integration_branch`, `diff_base`, `default`, or `merge-parent` for a recorded merge — what supplied the diff base |
 | `base_sha`        | The merge-base commit the diff and the settings were taken against |
 | `mission_source`  | `invoking-worktree`, `project-root` or `none` — which copy of the mission file was read |
-| `head_source`     | `workspace-branch`, `declared-worktree`, `project-root` or `integration-branch` — what was reviewed |
+| `head_source`     | `workspace-branch`, `declared-worktree`, `project-root`, `invoking-checkout` (no mission) or `merge-commit` (recorded merge) — what was reviewed |
 | `prompt_chars`    | Length of the prompt sent to the reviewer                          |
 
 ### Where a review looks
@@ -208,11 +208,15 @@ a mission worktree:
 - **Head.** The mission's `workspace.branch` when that ref resolves; else
   `HEAD` of its declared `workspace.worktree` when that path is the root of
   a git worktree of this repository; else the main checkout's `HEAD`. A
-  mission that records a merge is reviewed on the integration branch. The
+  mission that records a merge (`merge.merged: true`) is reviewed as that
+  merge: the merge commit against its first parent, whatever `--base` says.
+  The commit must be on the integration branch; a block that names anything
+  else is ignored with a warning. The
   declared worktree path must be relative, inside the project, without a
   `..` segment, and match `^[A-Za-z0-9._/-]+$`; anything else, or a plain
   directory at that path, falls back to the main checkout with a warning.
-  Without `--mission` the head is the main checkout's `HEAD`.
+  Without `--mission` the head is the `HEAD` of the checkout the command
+  was started in — from a worktree, that worktree's.
 - **Working-tree files.** The reviewer config, the prompt template and the
   schema are read from the checkout the command was started in when it has
   them, else from the main checkout. (Files tracked at the base revision
@@ -221,15 +225,23 @@ a mission worktree:
 - **A branch can tighten its own review, not relax it.** A worktree's files
   sit on the branch under review. Its config cannot turn L8 off when the
   main checkout's config enables it; `codex.required` holds when either
-  copy of the mission declares it; and when the two copies declare different
-  `workspace` blocks, the main checkout's decides what is reviewed.
+  copy of the mission declares it; and when the main checkout has a copy of
+  the mission, its `workspace` and `merge` blocks decide what is reviewed.
+- **A required review comes from the base, or is refused.** For a mission
+  whose `codex.required` is `true` or non-boolean, the reviewer config, the
+  prompt template and the schema must all be tracked at the base revision.
+  There is no working-tree fallback: if one is missing the run exits 1 with
+  `refused: "required_base"`, names the file, and says to commit it to the
+  integration branch first. Other reviews keep the fallback above.
 - **Writes.** The codex block, the loop's workpad entry and the L8
   verification entry go to the mission copy that was found, and to that
   mission's own `<state>/<id>/` directory. Review files and `result.json`
   stay under the main checkout's `.dos-apes/codex-reviews/`.
-- **Fix progress.** The loop decides whether the fixer made progress by
-  re-reading the same head, so a fix committed on the mission branch counts
-  from either checkout.
+- **Fix step.** The loop runs the fixer in the mission's declared worktree
+  when that path is a worktree root, else in the main checkout, and records
+  which in `fix_cwd_source` (`mission-worktree` or `project-root`). It
+  decides whether the fixer made progress by re-reading the same head, so a
+  fix committed on the mission branch counts from either checkout.
 
 The reviewer's output is validated the same way for every provider, against
 the review schema (`.dos-apes/codex-review-schema.json`, from the place

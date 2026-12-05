@@ -168,9 +168,9 @@ The block is validated on every write, and it has two writers only:
 **What `record-merge` verifies.** The mission branch is taken only from the mission's `workspace.branch` and the integration branch only from `.dos-apes/project-config.json`; no flag supplies either. The candidate commit is `--commit`, or the integration branch's tip. The merge is recorded only when all of these hold:
 
 1. the declared branch resolves;
-2. the candidate is contained in the integration branch;
+2. the candidate is contained in the integration branch, and its tree differs from its first parent's (an empty commit merges nothing);
 3. the branch carries a tree change from its fork point;
-4. replaying the branch tip onto the candidate's first parent (`git merge-tree --write-tree`, git 2.38+) reproduces the candidate's tree exactly;
+4. replaying the branch tip onto the candidate's first parent (`git merge-tree --write-tree`, git 2.38+) changes that parent's tree and reproduces the candidate's tree exactly;
 5. no other mission already records that commit.
 
 If the replay cannot be run, the merge is refused. The check is by content: a squash merge gives the branch's work a new commit id, so whether the branch tip is reachable from the integration branch says nothing, and it is never asked. Consequences worth knowing:
@@ -178,7 +178,8 @@ If the replay cannot be run, the merge is refused. The check is by content: a sq
 - Record the merge **before** more commits land on the mission branch and before the branch is deleted.
 - When other work has landed on the integration branch since, name the merge commit with `--commit <sha>`.
 - A merge that was edited by hand while merging, or that took only part of the branch, does not reproduce and is refused. Close such a mission with `--none --reason` and say what happened.
-- The integration branch is resolved locally first, then as `origin/<branch>`: pull it after merging on the host.
+- The integration branch is resolved locally first, then as `origin/<branch>`: pull it after merging on the host. A refusal says so when `origin/<branch>` is ahead of the local branch.
+- Once the merge is recorded, an L8 review of the mission covers exactly that merge: the merge commit against its first parent.
 
 **The `review → done` gate.** `MissionTracker.canTransition()` refuses `review → done` without a valid `merge` block, and its message gives both commands. The codex gate ([below](#the-required-true-completion-gate)) still applies; both must pass.
 
