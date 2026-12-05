@@ -12,7 +12,8 @@
 //
 // Behaviour, from the environment:
 //   FAKE_CLAUDE_LOG        append one JSON line { cwd, argv } per invocation
-//   FAKE_CLAUDE_COMMIT_IN  a checkout to commit a new file in (the "fix")
+//   FAKE_CLAUDE_COMMIT_IN  a checkout to commit a new file in (the "fix");
+//                          "@cwd" commits in the directory it was started in
 //   FAKE_CLAUDE_EXIT       exit code (default 0)
 //
 
@@ -27,7 +28,8 @@ function act() {
       fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ cwd: process.cwd(), argv }) + "\n");
     } catch (_) { /* best-effort */ }
   }
-  const dir = process.env.FAKE_CLAUDE_COMMIT_IN;
+  const dir = process.env.FAKE_CLAUDE_COMMIT_IN === "@cwd"
+    ? process.cwd() : process.env.FAKE_CLAUDE_COMMIT_IN;
   if (dir) {
     const name = `fix-${Date.now()}-${process.pid}.txt`;
     fs.writeFileSync(path.join(dir, name), "fixed by fake claude\n");

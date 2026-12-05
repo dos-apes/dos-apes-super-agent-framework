@@ -21,6 +21,10 @@
 // The codex block and the workpad entry are written to that copy (B5). The
 // reviewer config is read from the invoking checkout when it has one (B6).
 //
+// The fix step runs in the mission's declared worktree when that path is a
+// worktree root, else in the project root; every terminal payload says which
+// (fix_cwd_source: "mission-worktree" | "project-root").
+//
 // Six terminal states (written to stdout as JSON and — when .dos-apes/
 // already exists — to .dos-apes/codex-reviews/result.json):
 //   - accepted          clean review on iteration N
@@ -146,7 +150,14 @@ function writeResult(payload) {
   }
 }
 
+// Where the fix step runs, once resolved (F6). Carried on every terminal
+// payload from then on.
+let FIX_CWD_SOURCE = null;
+
 function terminal(payload) {
+  if (FIX_CWD_SOURCE && payload.fix_cwd_source === undefined) {
+    payload = { ...payload, fix_cwd_source: FIX_CWD_SOURCE };
+  }
   writeResult(payload);
   try {
     recordTerminalSideEffects(payload);
@@ -280,10 +291,13 @@ function reviewHeadSha({ missionId, projectRoot = PROJECT_ROOT, invokingRoot = I
 //
 // On any failure, this function returns { ok: false } and the loop terminates
 // with `no-progress` (since HEAD won't have advanced).
-function spawnClaudeFix({ packetPath, missionId, iteration, timeoutMs }) {
+//
+// `cwd` is where the fixer works: the mission's worktree when it has one,
+// else the project root (F6). The packet path is given relative to it.
+function spawnClaudeFix({ packetPath, missionId, iteration, timeoutMs, cwd = PROJECT_ROOT }) {
   const promptLines = [
     "Address the Codex review findings from a cross-model-review loop.",
-    `Feedback packet (JSON): ${path.relative(PROJECT_ROOT, packetPath)}`,
+    `Feedback packet (JSON): ${path.relative(cwd, packetPath)}`,
     `Iteration: ${iteration}`,
     "Load and follow the cross-model-review skill — it specifies the triage protocol, fix protocol, and commit-message format. Do not over-correct on low-severity items.",
     missionId ? `Active mission: ${missionId}` : "No active mission — operate standalone.",
@@ -293,7 +307,7 @@ function spawnClaudeFix({ packetPath, missionId, iteration, timeoutMs }) {
 
   const result = spawnSync("claude", ["-p", prompt], {
     encoding: "utf8",
-    cwd: PROJECT_ROOT,
+    cwd,
     stdio: ["ignore", "inherit", "inherit"],
     timeout: timeoutMs,
   });
@@ -649,6 +663,17 @@ function main() {
   // headroom but bound the loop's wall-clock.
   const fixTimeoutMs = Math.max(60_000, (Number(config.timeout_seconds) || 300) * 4 * 1000);
 
+  // The fix step works in the mission's worktree when it has one (F6), so a
+  // fix is committed on the mission branch and not on whatever the main
+  // checkout has checked out.
+  const fixTarget = reviewTarget.resolveFixCwd({
+    missionId: args.mission || null,
+    invokingRoot: INVOKING_ROOT,
+    projectRoot: PROJECT_ROOT,
+    warn,
+  });
+  FIX_CWD_SOURCE = fixTarget.fix_cwd_source;
+
   const reviewPaths = [];
   let iteration = 0;
 
@@ -766,6 +791,7 @@ function main() {
       missionId: args.mission,
       iteration,
       timeoutMs: fixTimeoutMs,
+      cwd: fixTarget.cwd,
     });
     const headAfter = reviewHeadSha({ missionId: args.mission });
 

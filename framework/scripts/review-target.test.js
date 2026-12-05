@@ -145,6 +145,14 @@ function makeWt(options = {}) {
     ".worktrees/\n.dos-apes/\nscripts/\nlib/\nreview-out.json\n.planning/active-mission\n");
   fs.writeFileSync(path.join(root, "initial.txt"), "initial\n");
   if (at === "both") writeMission(root, "ROOT_COPY_MARK");
+  // options.trackAtBase: names under .dos-apes/ committed on main (the
+  // directory is otherwise ignored), prompt marked BASE_PROMPT_MARK.
+  if (options.trackAtBase && options.trackAtBase.length) {
+    writeDosApes(root, { prompt: "BASE_PROMPT_MARK\n{{MISSION_CONTEXT}}\n{{DIFF}}\n" });
+    for (const name of options.trackAtBase) {
+      h.git(root, "add", "-f", "--", path.join(".dos-apes", name));
+    }
+  }
   h.git(root, "add", "-A");
   h.git(root, "commit", "-q", "-m", "initial");
   const baseSha = h.git(root, "rev-parse", "HEAD");
@@ -408,27 +416,105 @@ group("B2 — review head", () => {
     assert.ok(!res.sent.includes("BRANCH_CHANGE_MARK"));
   });
 
-  test("no --mission: project root HEAD, mission_source \"none\"", () => {
+  test("no --mission, from the main checkout: its HEAD, head_source \"invoking-checkout\"", () => {
     const proj = makeWt({ missionAt: "none" });
     h.git(proj.root, "checkout", "-q", "-b", "rootwork");
     commitOn(proj.root, "root-change.txt", "ROOT_HEAD_MARK\n", "root work");
     const res = review(proj, proj.root, { noMission: true });
     assert.strictEqual(res.status, 0, h.describe(res));
-    assert.strictEqual(res.record.head_source, "project-root");
+    assert.strictEqual(res.record.head_source, "invoking-checkout");
     assert.strictEqual(res.record.mission_source, "none");
+    assert.ok(res.sent.includes("ROOT_HEAD_MARK"));
   });
 
-  test("the mission records a merge: the head is the integration branch", () => {
+  // F4: the main checkout sits on main (an empty diff); the worktree's HEAD
+  // is what a review started there is about.
+  test("no --mission, from a worktree: the WORKTREE's HEAD is reviewed", () => {
     const proj = makeWt({ missionAt: "none" });
-    // The squash lands on main; the mission (root copy) records it.
-    const squash = commitOn(proj.root, "feature.txt", "BRANCH_CHANGE_MARK\n", "squash of the mission");
-    const file = proj.rootMission;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, missionText({ marker: "ROOT_COPY_MARK", extra: MERGE_BLOCK(squash, proj.branchSha) }));
-    const res = review(proj, proj.root, { base: proj.baseSha });
+    const res = review(proj, proj.wt, { noMission: true });
     assert.strictEqual(res.status, 0, h.describe(res));
-    assert.strictEqual(res.record.head_source, "integration-branch");
+    assert.notStrictEqual(res.json.skipped, true, h.describe(res));
+    assert.strictEqual(res.record.head_source, "invoking-checkout");
+    assert.strictEqual(res.record.mission_source, "none");
     assert.ok(res.sent.includes("BRANCH_CHANGE_MARK"));
+  });
+
+  test("no --mission, from a worktree subdirectory: still that worktree's HEAD", () => {
+    const proj = makeWt({ missionAt: "none" });
+    const sub = path.join(proj.wt, "sub");
+    fs.mkdirSync(sub);
+    const res = review(proj, sub, { noMission: true });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.head_source, "invoking-checkout");
+    assert.ok(res.sent.includes("BRANCH_CHANGE_MARK"));
+  });
+
+  // F5. The squash lands on main; the mission (root copy) records it.
+  function mergedProject({ later = false } = {}) {
+    const proj = makeWt({ missionAt: "none" });
+    const squash = commitOn(proj.root, "feature.txt", "BRANCH_CHANGE_MARK\n", "squash of the mission");
+    if (later) commitOn(proj.root, "later.txt", "LATER_MARK\n", "later, unrelated work");
+    fs.mkdirSync(path.dirname(proj.rootMission), { recursive: true });
+    fs.writeFileSync(proj.rootMission,
+      missionText({ marker: "ROOT_COPY_MARK", extra: MERGE_BLOCK(squash, proj.branchSha) }));
+    return { ...proj, squash };
+  }
+
+  test("the mission records a merge: the range is the merge commit against its first parent", () => {
+    const proj = mergedProject();
+    // No --base override: main...main would be an empty diff.
+    const res = review(proj, proj.root);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.notStrictEqual(res.json.skipped, true, h.describe(res));
+    assert.strictEqual(res.record.head_source, "merge-commit");
+    assert.strictEqual(res.record.base_source, "merge-parent");
+    assert.strictEqual(res.record.base_sha, proj.baseSha);
+    assert.ok(res.sent.includes("BRANCH_CHANGE_MARK"));
+  });
+
+  test("a recorded merge: work that landed on the integration branch later is not in the range", () => {
+    const proj = mergedProject({ later: true });
+    const res = review(proj, proj.root);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.head_source, "merge-commit");
+    assert.ok(res.sent.includes("BRANCH_CHANGE_MARK"));
+    assert.ok(!res.sent.includes("LATER_MARK"), "the range ran past the merge commit");
+  });
+
+  test("a recorded merge: --base does not change the range, and a mission in review is not an empty-diff exit", () => {
+    const proj = mergedProject({ later: true });
+    const res = review(proj, proj.root, { base: "main" });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.head_source, "merge-commit");
+    assert.strictEqual(res.record.base_source, "merge-parent");
+  });
+
+  test("a merge block naming a commit that is not on the integration branch is ignored, with a warning", () => {
+    const { resolveReviewTarget } = lib();
+    const proj = makeWt({ missionAt: "none" });
+    h.git(proj.root, "checkout", "-q", "-b", "elsewhere");
+    const stray = commitOn(proj.root, "stray.txt", "stray\n", "not on main");
+    h.git(proj.root, "checkout", "-q", "main");
+    fs.mkdirSync(path.dirname(proj.rootMission), { recursive: true });
+    fs.writeFileSync(proj.rootMission,
+      missionText({ marker: "ROOT_COPY_MARK", extra: MERGE_BLOCK(stray, proj.branchSha) }));
+    const warnings = [];
+    const target = resolveReviewTarget({
+      missionId: ID, invokingRoot: proj.root, projectRoot: proj.root, warn: (m) => warnings.push(m),
+    });
+    assert.strictEqual(target.head_source, "workspace-branch");
+    assert.ok(warnings.some((w) => /merge/.test(w) && /not contained/.test(w)), warnings.join("\n"));
+  });
+
+  test("the branch's copy cannot claim a merge the main checkout's copy does not record", () => {
+    const { resolveReviewTarget } = lib();
+    const proj = makeWt({ missionAt: "both" });
+    const squash = commitOn(proj.root, "feature.txt", "BRANCH_CHANGE_MARK\n", "squash of the mission");
+    fs.writeFileSync(proj.wtMission,
+      missionText({ marker: "WT_COPY_MARK", extra: MERGE_BLOCK(squash, proj.branchSha) }));
+    const target = resolveReviewTarget({ missionId: ID, invokingRoot: proj.wt, projectRoot: proj.root });
+    assert.strictEqual(target.mission_source, "invoking-worktree");
+    assert.strictEqual(target.head_source, "workspace-branch");
   });
 
   test("merged: false does not move the head off the mission branch", () => {
@@ -594,6 +680,59 @@ group("B4 — the loop's fixer-progress check reads the resolved head", () => {
     assert.strictEqual(res.json.state, "no-progress", h.describe(res));
   });
 
+  // F6: the fix step runs where the mission's work is.
+  test("F6: the fixer runs in the mission's worktree; its commit lands on the mission branch", () => {
+    const proj = loopProject();
+    const claude = installFakeClaude();
+    const rootHead = h.git(proj.root, "rev-parse", "HEAD");
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [claude.dir],
+      env: {
+        ...claude.env,
+        FAKE_CLAUDE_COMMIT_IN: "@cwd",
+        FAKE_REVIEWER_MODE: "revise-once",
+        FAKE_REVIEWER_RESPONSE: HIGH_FINDING,
+        FAKE_REVIEWER_STATE: path.join(h.mkdtemp("revise-once-"), "seen"),
+      },
+    });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    const runs = h.readLog(claude.log);
+    assert.strictEqual(runs.length, 1);
+    assert.ok(lib().samePath(runs[0].cwd, proj.wt), `fixer cwd was ${runs[0].cwd}`);
+    assert.strictEqual(h.git(proj.root, "rev-parse", "HEAD"), rootHead, "the fix landed on the main checkout's branch");
+    assert.notStrictEqual(h.git(proj.root, "rev-parse", BRANCH), proj.branchSha, "the fix did not land on the mission branch");
+    assert.strictEqual(res.json.state, "accepted", h.describe(res));
+    assert.strictEqual(res.json.fix_cwd_source, "mission-worktree");
+  });
+
+  test("F6: no worktree for the mission — the fixer runs in the project root", () => {
+    const proj = makeWt({ missionAt: "root", worktree: false });
+    stageFramework(proj.root);
+    const claude = installFakeClaude();
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [claude.dir],
+      env: { ...claude.env, FAKE_REVIEWER_RESPONSE: HIGH_FINDING },
+    });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    const runs = h.readLog(claude.log);
+    assert.strictEqual(runs.length, 1);
+    assert.ok(lib().samePath(runs[0].cwd, proj.root), `fixer cwd was ${runs[0].cwd}`);
+    assert.strictEqual(res.json.fix_cwd_source, "project-root");
+  });
+
+  test("F6: a declared worktree that is a plain directory is not used", () => {
+    const { resolveFixCwd } = lib();
+    const proj = makeWt({ missionAt: "root", worktree: false });
+    fs.mkdirSync(path.join(proj.root, ".worktrees", ID), { recursive: true });
+    const got = resolveFixCwd({ missionId: ID, invokingRoot: proj.root, projectRoot: proj.root });
+    assert.strictEqual(got.fix_cwd_source, "project-root");
+    assert.ok(lib().samePath(got.cwd, proj.root));
+    const none = resolveFixCwd({ missionId: null, invokingRoot: proj.root, projectRoot: proj.root });
+    assert.strictEqual(none.fix_cwd_source, "project-root");
+  });
+
   test("reviewHeadSha (exported) follows the mission branch, not the checkout's HEAD", () => {
     const proj = makeWt({ missionAt: "both" });
     const { reviewHeadSha } = require(LOOP_SCRIPT);
@@ -602,6 +741,78 @@ group("B4 — the loop's fixer-progress check reads the resolved head", () => {
     assert.strictEqual(reviewHeadSha(opts), proj.branchSha);
     const next = commitOn(proj.wt, "fix.txt", "fix\n", "fix");
     assert.strictEqual(reviewHeadSha(opts), next);
+  });
+});
+
+// ─── F1 ─────────────────────────────────────────────────────────────────────
+
+group("F1 — a required review takes settings, prompt and schema from the base, or is refused", () => {
+  const ALL = ["codex-review-config.json", "codex-review-prompt.md", "codex-review-schema.json"];
+  const REQUIRED = ["codex:", "  required: true"];
+
+  function assertRefused(res, names) {
+    assert.strictEqual(res.status, 1, h.describe(res));
+    assert.strictEqual(res.json.refused, "required_base", h.describe(res));
+    for (const name of names) {
+      assert.ok(res.json.message.includes(`.dos-apes/${name}`), `${name} not named: ${res.json.message}`);
+    }
+    assert.ok(/integration branch/.test(res.json.message), res.json.message);
+    assert.deepStrictEqual(res.calls, [], "the reviewer was called");
+  }
+
+  test("nothing tracked at the base: refused, all three files named", () => {
+    const proj = makeWt({ missionAt: "both", extra: REQUIRED });
+    assertRefused(review(proj, proj.root), ALL);
+  });
+
+  test("refused from the worktree too", () => {
+    const proj = makeWt({ missionAt: "both", extra: REQUIRED });
+    assertRefused(review(proj, proj.wt), ALL);
+  });
+
+  test("only the config is tracked: refused, the prompt and the schema named", () => {
+    const proj = makeWt({ missionAt: "both", extra: REQUIRED, trackAtBase: [ALL[0]] });
+    const res = review(proj, proj.root);
+    assertRefused(res, [ALL[1], ALL[2]]);
+    assert.ok(!res.json.message.includes(ALL[0]), res.json.message);
+  });
+
+  test("the prompt and the schema are tracked but not the config: refused, the config named", () => {
+    const proj = makeWt({ missionAt: "both", extra: REQUIRED, trackAtBase: [ALL[1], ALL[2]] });
+    assertRefused(review(proj, proj.root), [ALL[0]]);
+  });
+
+  test("all three tracked at the base: the review runs on them", () => {
+    const proj = makeWt({ missionAt: "both", extra: REQUIRED, trackAtBase: ALL });
+    for (const cwd of [proj.root, proj.wt]) {
+      const res = review(proj, cwd);
+      assert.strictEqual(res.status, 0, h.describe(res));
+      assert.strictEqual(res.record.settings_source, "base");
+      assert.strictEqual(res.record.contract_source, "base");
+      assert.ok(res.sent.includes("BASE_PROMPT_MARK"));
+    }
+  });
+
+  test("a non-boolean codex.required counts as required", () => {
+    const proj = makeWt({ missionAt: "both", extra: ["codex:", "  required: yes please"] });
+    assertRefused(review(proj, proj.root), ALL);
+  });
+
+  test("required only in the main checkout's copy: still refused from the worktree", () => {
+    const proj = makeWt({ missionAt: "both" });
+    const text = fs.readFileSync(proj.rootMission, "utf8").replace("\n---\n\n", "\ncodex:\n  required: true\n---\n\n");
+    fs.writeFileSync(proj.rootMission, text);
+    assertRefused(review(proj, proj.wt), ALL);
+  });
+
+  test("a mission that does not require L8, and a review without a mission, keep the fallback", () => {
+    const proj = makeWt({ missionAt: "both" });
+    const res = review(proj, proj.root);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.settings_source, "working-tree");
+    const free = review(proj, proj.wt, { noMission: true });
+    assert.strictEqual(free.status, 0, h.describe(free));
+    assert.strictEqual(free.record.contract_source, "working-tree");
   });
 });
 
@@ -871,7 +1082,7 @@ group("B6 — working-tree settings and contract come from the invoking worktree
 group("B7 — every review record carries mission_source and head_source", () => {
   const SOURCES = {
     mission: ["invoking-worktree", "project-root", "none"],
-    head: ["workspace-branch", "declared-worktree", "project-root", "integration-branch"],
+    head: ["workspace-branch", "declared-worktree", "project-root", "invoking-checkout", "merge-commit"],
   };
 
   test("the record file, the stdout envelope and the L8 log entry all carry both", () => {
@@ -893,7 +1104,7 @@ group("B7 — every review record carries mission_source and head_source", () =>
     const res = review(proj, proj.root, { noMission: true });
     assert.strictEqual(res.status, 0, h.describe(res));
     assert.strictEqual(res.record.mission_source, "none");
-    assert.strictEqual(res.record.head_source, "project-root");
+    assert.strictEqual(res.record.head_source, "invoking-checkout");
   });
 
   test("the lib ships: it and project-config.js are in the package files whitelist", () => {

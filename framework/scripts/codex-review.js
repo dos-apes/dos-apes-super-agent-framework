@@ -15,19 +15,25 @@
 //        planning directory first, then the project root's (mission_source);
 //      - the head to review: the mission's workspace.branch when it
 //        resolves, else HEAD of its declared worktree when that path is a
-//        worktree root, else the project root's HEAD; the integration branch
-//        when the mission records a merge (head_source).
+//        worktree root, else the project root's HEAD (head_source). A
+//        mission that records a merge is reviewed as the merge commit
+//        against its first parent, whatever the base ("merge-commit";
+//        base_source "merge-parent").
 //      Without --mission, no mission is loaded and the review runs
-//      standalone on the project root's HEAD.
+//      standalone on the INVOKING checkout's HEAD ("invoking-checkout").
 //      Working-tree files (.dos-apes/ config, prompt template, schema) are
 //      read from the invoking checkout when it has them, else from the
 //      project root.
+//      A mission that requires L8 (codex.required true or non-boolean, in
+//      any copy) has no working-tree fallback: its reviewer settings, prompt
+//      and schema must all be tracked at the base revision, or the run is
+//      refused (exit 1, "required_base") naming what is missing.
 //   3. Resolve the reviewer settings (provider, model, reasoning_effort,
 //      sandbox, timeout_seconds, skip_paths) from the BASE revision: the
 //      config as committed at the merge-base of base and the reviewed branch,
 //      so a branch cannot choose its own reviewer. When the config is not
 //      tracked at the base, the working tree is used and the record says so
-//      (settings_source). The settings are validated before any use: an
+//      (settings_source) — except for a required mission, see 2. The settings are validated before any use: an
 //      unsafe value, an unknown provider, or a sandbox other than read-only
 //      refuses the run.
 //   4. Verify readiness of that provider + model (cache-first; see the
@@ -1059,6 +1065,14 @@ function main() {
 
   const branch = target.head;
 
+  // A mission that records a merge is reviewed as the merge commit against
+  // its first parent (F5), whatever base was asked for: the mission branch
+  // may be gone and the integration branch has moved on.
+  if (target.base_override) {
+    base = target.base_override;
+    base_source = "merge-parent";
+  }
+
   // Does the mission require L8? Fail closed on a non-boolean value (M-0011
   // AC-6 semantics): only an absent, null or false flag is "not required".
   // The flag is the most restrictive of the mission copy that was found and
@@ -1104,6 +1118,27 @@ function main() {
     };
   }
   const { settings, settings_source, base_sha } = resolved;
+
+  // A required review is not shaped by the branch it reviews (F1): the
+  // reviewer settings AND the prompt and schema must be tracked at the base
+  // revision. There is no working-tree fallback for it — a checkout's
+  // untracked copies would decide who reviews, what is asked and what counts
+  // as an answer, and the result would still open the completion gate.
+  if (missionRequiresL8 && base_sha) {
+    const missing = [];
+    if (settings_source !== "base") missing.push(CONFIG_REL_PATH);
+    for (const rel of [PROMPT_REL_PATH, SCHEMA_REL_PATH]) {
+      if (readFileAtRevision(base_sha, rel) === null) missing.push(rel);
+    }
+    if (missing.length > 0) {
+      return refuse("required_base",
+        `mission ${args.mission} requires L8 (codex.required: ${JSON.stringify(requiredFlag)}), so its reviewer `
+        + "settings, prompt and schema must come from the base revision — and "
+        + `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not tracked at the base `
+        + `(${base_sha.slice(0, 12)}, from ${base}). Commit ${missing.length === 1 ? "it" : "them"} to the `
+        + "integration branch first, then run the review again");
+    }
+  }
 
   const invalid = validateReviewerSettings(settings, settings_source);
   if (invalid) return refuse(invalid.field, invalid.message);
