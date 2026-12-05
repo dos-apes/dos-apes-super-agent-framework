@@ -218,6 +218,11 @@ a mission worktree:
   them, else from the main checkout. (Files tracked at the base revision
   still win, as described above.) The integration branch is always read
   from the main checkout's `project-config.json`.
+- **A branch can tighten its own review, not relax it.** A worktree's files
+  sit on the branch under review. Its config cannot turn L8 off when the
+  main checkout's config enables it; `codex.required` holds when either
+  copy of the mission declares it; and when the two copies declare different
+  `workspace` blocks, the main checkout's decides what is reviewed.
 - **Writes.** The codex block, the loop's workpad entry and the L8
   verification entry go to the mission copy that was found, and to that
   mission's own `<state>/<id>/` directory. Review files and `result.json`

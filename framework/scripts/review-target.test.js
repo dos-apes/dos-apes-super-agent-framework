@@ -692,6 +692,45 @@ group("B5 — codex state and verification log go to the mission copy that was f
     assert.ok(/codex\.required: true/.test(res.stderr), res.stderr);
   });
 
+  test("loop from the worktree: codex.required on the MAIN checkout's copy still blocks a skip when the branch's copy drops it", () => {
+    const proj = makeWt({ missionAt: "both", rootConfig: { enabled: false } });
+    // Only the main checkout's copy declares codex.required.
+    fs.appendFileSync(proj.rootMission, "");
+    const text = fs.readFileSync(proj.rootMission, "utf8").replace("\n---\n\n", "\ncodex:\n  required: true\n---\n\n");
+    assert.ok(text.includes("required: true"), "fixture: frontmatter not patched");
+    fs.writeFileSync(proj.rootMission, text);
+    stageFramework(proj.root);
+    const res = runLoop(proj, proj.wt, { args: ["--no-fix"] });
+    assert.strictEqual(res.status, 1, h.describe(res));
+    assert.ok(/codex\.required: true/.test(res.stderr), res.stderr);
+  });
+
+  test("runner from the worktree: --contract working-tree is refused when only the MAIN checkout's copy requires L8", () => {
+    const proj = makeWt({ missionAt: "both" });
+    const text = fs.readFileSync(proj.rootMission, "utf8").replace("\n---\n\n", "\ncodex:\n  required: true\n---\n\n");
+    fs.writeFileSync(proj.rootMission, text);
+    const res = review(proj, proj.wt, { args: ["--contract", "working-tree"] });
+    assert.notStrictEqual(res.status, 0, h.describe(res));
+    assert.deepStrictEqual(res.calls, [], "the reviewer was called with a branch-supplied contract");
+    assert.ok(/required/.test(res.stderr + res.stdout), h.describe(res));
+  });
+
+  test("the branch's copy cannot repoint the review: the main checkout's workspace declaration wins", () => {
+    const { resolveReviewTarget } = lib();
+    const proj = makeWt({ missionAt: "both" });
+    h.git(proj.root, "branch", "feat/decoy", proj.baseSha);
+    const wtText = fs.readFileSync(proj.wtMission, "utf8").replace(`branch: ${BRANCH}`, "branch: feat/decoy");
+    assert.ok(wtText.includes("feat/decoy"), "fixture: branch not patched");
+    fs.writeFileSync(proj.wtMission, wtText);
+    const warnings = [];
+    const target = resolveReviewTarget({
+      missionId: ID, invokingRoot: proj.wt, projectRoot: proj.root, warn: (m) => warnings.push(m),
+    });
+    assert.strictEqual(target.mission_source, "invoking-worktree");
+    assert.strictEqual(target.head, BRANCH);
+    assert.ok(warnings.some((w) => /workspace/.test(w) && /main checkout/.test(w)), warnings.join("\n"));
+  });
+
   function logVerification(cwd, summary) {
     return spawnSync(process.execPath, [LOG_SCRIPT, "L2", "pass", summary], { cwd, encoding: "utf8" });
   }
@@ -753,12 +792,30 @@ group("B6 — working-tree settings and contract come from the invoking worktree
     assert.ok(res.calls[0].argv.includes("wt-model"), JSON.stringify(res.calls[0].argv));
   });
 
-  test("from the worktree: its own enabled:false is honoured even when the main checkout enables L8", () => {
+  test("from the worktree: its own enabled:false cannot turn L8 off when the main checkout enables it", () => {
     const proj = makeWt({ wtDosApes: { config: { enabled: false }, prompt: "x {{DIFF}}\n" } });
     const res = review(proj, proj.wt);
     assert.strictEqual(res.status, 0, h.describe(res));
-    assert.strictEqual(res.json.skipped, true);
-    assert.deepStrictEqual(res.calls, []);
+    assert.notStrictEqual(res.json.skipped, true, "the reviewed branch disabled its own review");
+    assert.strictEqual(res.calls.length, 1);
+    assert.ok(/main checkout enables/.test(res.stderr), res.stderr);
+  });
+
+  test("from the worktree: an unparseable config of its own cannot turn L8 off either", () => {
+    const proj = makeWt({ wtDosApes: { prompt: "x {{DIFF}}\n" } });
+    fs.writeFileSync(path.join(proj.wt, ".dos-apes", "codex-review-config.json"), "{ not json");
+    const res = review(proj, proj.wt);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.notStrictEqual(res.json.skipped, true);
+    assert.strictEqual(res.calls.length, 1);
+  });
+
+  test("loop from the worktree: its own enabled:false cannot turn L8 off when the main checkout enables it", () => {
+    const proj = makeWt({ wtDosApes: { config: { enabled: false }, prompt: "x {{DIFF}}" } });
+    stageFramework(proj.root);
+    const res = runLoop(proj, proj.wt, { args: ["--no-fix"] });
+    assert.ok(!/"state":\s*"skipped"/.test(res.stdout), h.describe(res));
+    assert.ok(/main checkout enables/.test(res.stderr), res.stderr);
   });
 
   test("from the main checkout: the main checkout's files are used", () => {

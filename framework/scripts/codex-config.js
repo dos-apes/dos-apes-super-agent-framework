@@ -17,6 +17,7 @@
 "use strict";
 
 const fs = require("fs");
+const path = require("path");
 
 // Load the L8 config and decide enablement.
 //
@@ -62,4 +63,20 @@ function loadCodexConfig({ configPath, defaults, warn }) {
   return { enabled: true, reason: null, config };
 }
 
-module.exports = { loadCodexConfig };
+// The config a review started in a mission worktree uses (M-0014 B6): the
+// worktree's own file when it has one — but that file sits on the branch
+// under review, so it may enable or tune L8, never turn it off. When the
+// worktree's config leaves L8 disabled (absent key, false, unparseable) and
+// the main checkout's config enables it, the main checkout's config is used.
+function loadCodexConfigFor({ configPath, rootConfigPath, defaults, warn }) {
+  const own = loadCodexConfig({ configPath, defaults, warn });
+  if (own.enabled || !rootConfigPath) return own;
+  if (path.resolve(rootConfigPath) === path.resolve(configPath)) return own;
+  const root = loadCodexConfig({ configPath: rootConfigPath, defaults, warn });
+  if (!root.enabled) return own;
+  warn(`this checkout's codex-review-config.json leaves L8 disabled (${own.reason}) but the ` +
+    `main checkout enables it — using the main checkout's config`);
+  return root;
+}
+
+module.exports = { loadCodexConfig, loadCodexConfigFor };

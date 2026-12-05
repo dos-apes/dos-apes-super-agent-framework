@@ -101,7 +101,7 @@ const reviewTarget = require("../lib/review-target.js");
 // Defined in mission-schema beside CODEX_VERDICTS; re-exported below for
 // existing consumers of codex-review.js (M-0011 AC-5).
 const { VERDICT_TO_LAST_VERDICT } = require("../lib/mission-schema.js");
-const { loadCodexConfig } = require("./codex-config.js");
+const { loadCodexConfigFor } = require("./codex-config.js");
 const { readIntegrationBranch, resolveReviewBase } = require("../lib/project-config.js");
 const {
   PROVIDER_NAMES,
@@ -129,7 +129,8 @@ const DOS_APES_DIR = path.join(PROJECT_ROOT, ".dos-apes");
 // Working-tree copies of the reviewer config and the review contract: the
 // invoking checkout's file when it has one, else the project root's
 // (M-0014 B6). Run artifacts and the capability cache stay under the project
-// root.
+// root. The invoking checkout's files sit on the branch under review, so
+// they can tune the review but not switch it off: see loadCodexConfigFor.
 const workingTreeFile = (name) =>
   reviewTarget.preferInvoking(path.join(".dos-apes", name), INVOKING_ROOT, PROJECT_ROOT);
 const CONFIG_PATH = workingTreeFile("codex-review-config.json");
@@ -1010,8 +1011,9 @@ function main() {
   }
 
   // Opt-in gate — must stay ahead of the readiness gate below.
-  const { enabled, reason, config } = loadCodexConfig({
+  const { enabled, reason, config } = loadCodexConfigFor({
     configPath: CONFIG_PATH,
+    rootConfigPath: path.join(DOS_APES_DIR, "codex-review-config.json"),
     defaults: DEFAULT_CONFIG,
     warn,
   });
@@ -1058,7 +1060,9 @@ function main() {
 
   // Does the mission require L8? Fail closed on a non-boolean value (M-0011
   // AC-6 semantics): only an absent, null or false flag is "not required".
-  const requiredFlag = mission.frontmatter?.codex?.required;
+  // The flag is the most restrictive of the mission copy that was found and
+  // the project root's: a branch cannot drop codex.required from its own copy.
+  const requiredFlag = target.required_flag;
   const missionRequiresL8 = requiredFlag !== undefined && requiredFlag !== null && requiredFlag !== false;
 
   // A required review must not be shaped by the branch it reviews: with

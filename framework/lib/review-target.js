@@ -330,10 +330,64 @@ function readHeadSha(headInfo) {
   return res.ok && res.stdout ? res.stdout : null;
 }
 
+// The project root's copy of a mission that was found in the invoking
+// worktree, or null. A mission worktree's copy lives on the branch under
+// review, so it must not be the only word on anything that gates the review.
+function rootCopyOf({ found, projectRoot }) {
+  if (!found || !found.mission || found.mission_source !== "invoking-worktree") return null;
+  return findMission({ id: found.mission.id, invokingRoot: projectRoot, projectRoot }).mission;
+}
+
+function isRequiredFlag(flag) {
+  return flag !== undefined && flag !== null && flag !== false;
+}
+
+// codex.required, most restrictive copy wins: the copy that was found, or the
+// project root's when that one requires the review and the found one does not.
+function strictestRequiredFlag(mission, rootCopy) {
+  const own = mission && mission.frontmatter && mission.frontmatter.codex
+    ? mission.frontmatter.codex.required : undefined;
+  if (isRequiredFlag(own)) return own;
+  const root = rootCopy && rootCopy.frontmatter && rootCopy.frontmatter.codex
+    ? rootCopy.frontmatter.codex.required : undefined;
+  return isRequiredFlag(root) ? root : own;
+}
+
+// True when any copy of the mission (the invoking checkout's, the project
+// root's) declares codex.required: true.
+function requiredInAnyCopy({ id, invokingRoot, projectRoot, warn = () => {} }) {
+  const found = findMission({ id, invokingRoot, projectRoot, warn });
+  const copies = [found.mission, rootCopyOf({ found, projectRoot })];
+  return copies.some((m) => m && m.frontmatter && m.frontmatter.codex
+    && m.frontmatter.codex.required === true);
+}
+
 function resolveReviewTarget({ missionId, invokingRoot, projectRoot, warn = () => {} }) {
   const found = findMission({ id: missionId, invokingRoot, projectRoot, warn });
-  const head = resolveReviewHead({ mission: found.mission, invokingRoot, projectRoot, warn });
-  return { ...found, ...head };
+  const rootCopy = rootCopyOf({ found, projectRoot });
+
+  // What is reviewed is decided by the project root's workspace declaration
+  // when it has one: the branch's own copy cannot point the review elsewhere.
+  let headMission = found.mission;
+  const rootWs = rootCopy && rootCopy.frontmatter ? rootCopy.frontmatter.workspace : undefined;
+  if (rootWs && typeof rootWs === "object" && !Array.isArray(rootWs)) {
+    const ownWs = found.mission.frontmatter ? found.mission.frontmatter.workspace : undefined;
+    if (JSON.stringify(ownWs || null) !== JSON.stringify(rootWs)) {
+      warn(`mission ${found.mission.id}: the invoking worktree's workspace declaration differs from the ` +
+        `main checkout's — using the main checkout's`);
+      headMission = {
+        ...found.mission,
+        frontmatter: { ...(found.mission.frontmatter || {}), workspace: rootWs },
+      };
+    }
+  }
+
+  const head = resolveReviewHead({ mission: headMission, invokingRoot, projectRoot, warn });
+  return {
+    ...found,
+    ...head,
+    required_flag: strictestRequiredFlag(found.mission, rootCopy),
+  };
 }
 
 // ─── B6: working-tree files ─────────────────────────────────────────────────
@@ -420,6 +474,9 @@ module.exports = {
   resolveReviewHead,
   readHeadSha,
   resolveReviewTarget,
+  rootCopyOf,
+  strictestRequiredFlag,
+  requiredInAnyCopy,
   preferInvoking,
   trackerFor,
   verificationLogPath,

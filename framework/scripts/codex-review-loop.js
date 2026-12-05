@@ -44,7 +44,7 @@ const { spawnSync } = require("child_process");
 
 const { MissionTracker } = require("../lib/mission-tracker.js");
 const reviewTarget = require("../lib/review-target.js");
-const { loadCodexConfig } = require("./codex-config.js");
+const { loadCodexConfigFor } = require("./codex-config.js");
 const { readIntegrationBranch, resolveReviewBase } = require("../lib/project-config.js");
 
 // ─── Paths ──────────────────────────────────────────────────────────────────
@@ -509,8 +509,18 @@ function preventRequiredSkip(payload, opts = {}) {
   if (!tracker) return;
   let codex;
   try { codex = tracker.getCodexState(payload.mission); }
-  catch (_) { return; }
-  if (codex && codex.required === true) {
+  catch (_) { codex = null; }
+  let required = Boolean(codex && codex.required === true);
+  // The copy in a mission worktree sits on the branch under review; the main
+  // checkout's copy can require the review too, and the branch cannot drop it.
+  if (!required && !opts.tracker && !opts.projectRoot) {
+    try {
+      required = reviewTarget.requiredInAnyCopy({
+        id: payload.mission, invokingRoot: INVOKING_ROOT, projectRoot: PROJECT_ROOT,
+      });
+    } catch (_) { /* best effort */ }
+  }
+  if (required) {
     throw new RequiredSkipError(payload.mission, payload.message);
   }
 }
@@ -593,8 +603,9 @@ function main() {
   if (args.help) { printHelp(); process.exit(0); }
 
   // Opt-in gate — must stay ahead of the invokeReview call below.
-  const { enabled, reason, config } = loadCodexConfig({
+  const { enabled, reason, config } = loadCodexConfigFor({
     configPath: CONFIG_PATH,
+    rootConfigPath: path.join(DOS_APES_DIR, "codex-review-config.json"),
     defaults: DEFAULT_CONFIG,
     warn,
   });
