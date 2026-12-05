@@ -49,6 +49,17 @@
 //   move <id> <state>               transition the mission's state
 //   workpad <id> "<note>"           append a timestamped workpad entry
 //   update <id> --field <key>=<val> shallow-merge a single frontmatter field
+//                                   (not `merge` — see record-merge)
+//   record-merge <id> [--commit <sha>]
+//                                   record that the mission's branch was merged
+//                                   into the integration branch, after verifying
+//                                   it by content; the commit defaults to the
+//                                   integration branch's tip. The branch comes
+//                                   from the mission's workspace.branch and the
+//                                   integration branch from project config —
+//                                   neither can be passed.
+//   record-merge <id> --none --reason "<text>"
+//                                   record that the mission closed without a merge
 //   deps <id>                       { id, unmet, cycle } — unmet deps + cycle paths
 //   active                          { active: <id> | null } from .planning/active-mission
 //   set-active <id>                 write .planning/active-mission
@@ -375,6 +386,61 @@ function cmdUpdate(args) {
   return EXIT_OK;
 }
 
+// Thin verb over MissionTracker.recordMerge / recordNoMerge (M-0014 C2, C3).
+// All of the verification lives in the library.
+function cmdRecordMerge(args) {
+  const { positional, flags, repeated } = parseArgs(args);
+  const id = positional[0];
+  if (!id) die(EXIT_INVALID_INPUT, "record-merge: mission ID is required");
+  requireValidId(id);
+  if (positional.length > 1) {
+    die(EXIT_INVALID_INPUT, `record-merge: unexpected argument "${positional[1]}"`);
+  }
+  for (const key of Object.keys(flags)) {
+    if (key === "commit" || key === "none" || key === "reason") continue;
+    die(EXIT_INVALID_INPUT,
+      `record-merge: unsupported flag --${key} — the mission branch comes only from the mission's ` +
+      "workspace.branch and the integration branch only from project config " +
+      "(.dos-apes/project-config.json); neither can be supplied here");
+  }
+  if (Object.keys(repeated).length > 0) {
+    die(EXIT_INVALID_INPUT, `record-merge: --${Object.keys(repeated)[0]} given more than once`);
+  }
+
+  const t = tracker();
+  if (!t.findMissionById(id)) die(EXIT_NOT_FOUND, `record-merge: mission ${id} not found`);
+
+  let result;
+  if (flags.none !== undefined) {
+    if (flags.none !== true) {
+      die(EXIT_INVALID_INPUT, "record-merge: --none takes no value");
+    }
+    if (flags.commit !== undefined) {
+      die(EXIT_INVALID_INPUT, "record-merge: --none and --commit cannot be combined");
+    }
+    if (typeof flags.reason !== "string" || flags.reason.trim() === "") {
+      die(EXIT_INVALID_INPUT, "record-merge: --none requires --reason \"<text>\" (a non-empty reason)");
+    }
+    try { result = t.recordNoMerge(id, flags.reason); }
+    catch (err) { die(EXIT_PRECONDITION, `record-merge: ${err.message}`); }
+  } else {
+    if (flags.reason !== undefined) {
+      die(EXIT_INVALID_INPUT, "record-merge: --reason is only for --none");
+    }
+    const options = {};
+    if (flags.commit !== undefined) {
+      if (typeof flags.commit !== "string" || flags.commit === "") {
+        die(EXIT_INVALID_INPUT, "record-merge: --commit requires a commit id");
+      }
+      options.commit = flags.commit;
+    }
+    try { result = t.recordMerge(id, options); }
+    catch (err) { die(EXIT_PRECONDITION, `record-merge: ${err.message}`); }
+  }
+  emit({ id, path: projectRelative(result.path), merge: result.merge });
+  return EXIT_OK;
+}
+
 function cmdDeps(args) {
   const { positional } = parseArgs(args);
   const id = positional[0];
@@ -482,6 +548,7 @@ const VERBS = {
   "move":            cmdMove,
   "workpad":         cmdWorkpad,
   "update":          cmdUpdate,
+  "record-merge":    cmdRecordMerge,
   "deps":            cmdDeps,
   "active":          cmdActive,
   "set-active":      cmdSetActive,
@@ -501,6 +568,10 @@ function usage() {
     "  move <id> <state>               transition mission state (git mv)",
     "  workpad <id> \"<note>\"           append timestamped workpad entry",
     "  update <id> --field key=value   shallow-merge frontmatter field(s)",
+    "  record-merge <id> [--commit <sha>]",
+    "                                  record the verified merge of the mission branch",
+    "  record-merge <id> --none --reason \"<text>\"",
+    "                                  record that the mission closed without a merge",
     "  deps <id>                       dependencies, unmet deps, cycles",
     "  active                          read .planning/active-mission",
     "  set-active <id>                 write .planning/active-mission",

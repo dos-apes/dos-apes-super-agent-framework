@@ -62,6 +62,8 @@ Removes the worktree directory and unregisters it from git. Two preconditions, b
 
 If the worktree directory is already gone (manually deleted, machine wiped, etc.), `remove` runs `git worktree prune` to clean up the registry and exits zero.
 
+**Closeout order.** `remove` comes at the end of closing a mission, and the branch outlives the worktree until the merge is on record: (1) merge the pull request into the integration branch; (2) `node scripts/mission-cli.js record-merge M-0001` (or `--none --reason "<text>"` when nothing was merged); (3) move the mission to `done`; (4) `remove` the worktree and, if you want, delete the branch. `record-merge` replays the branch tip to prove the merge, so a branch deleted before step 2 cannot be recorded as merged. See `missions.md` → Merge record.
+
 ### list
 
 ```bash

@@ -241,7 +241,7 @@ Schema:
 |----------------------|------------------------------------------------------------------------------------|
 | todo → doing         | Every `depends_on` mission is in `done/`                                           |
 | doing → review       | Every level in `verification.required_levels` has a `pass` entry; evidence packet exists |
-| review → done        | Evidence packet exists; reviewer has approved                                      |
+| review → done        | Evidence packet exists; reviewer has approved; a valid `merge` block is recorded (`record-merge`, enforced by `canTransition`, 4.0.0); the codex gate when `codex.required` |
 | review → doing       | Allowed (rejected revision); workpad records the rejection reason                  |
 | any → canceled       | Allowed except from `done`; workpad records the cancellation reason                |
 

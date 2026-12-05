@@ -200,8 +200,11 @@ Missions are atomic; **roadmap phases** are strategic. A phase says "where we're
 # 3. Generate the evidence packet (verification log + diff + auto-review + screenshots)
 /apes-evidence M-0001
 
-# 4. Submit for review (move into review/), reviewer reads the packet, then approves
+# 4. Submit for review (move into review/), reviewer reads the packet
 /apes-mission move M-0001 review
+
+# 5. After the PR is merged: record the merge, then close (4.0.0)
+node scripts/mission-cli.js record-merge M-0001
 /apes-mission move M-0001 done
 ```
 
