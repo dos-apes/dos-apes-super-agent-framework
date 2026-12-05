@@ -97,3 +97,12 @@ Renaming codex, findings caps, slicing, dependency enforcement, forwarding
 - Release prep on this branch: package.json 3.9.0, CHANGELOG [3.9.0], ARCHITECTURE rows, config README, cross-model-review skill.
 - Smoke skipped: there is no agy provider to run.
 - Evidence and deviations: `_planning/M-0013-gate-report.md`.
+
+### 2026-12-05 02:56
+**Second pass (G1 to G4). agy provider still not built: the canary failed.**
+
+- G1: `--contract working-tree` is refused (exit 1, `refused: "contract"`, flag named) when `--mission` names a mission whose `codex.required` is true or non-boolean. Allowed with no mission or a non-required one. 9 tests added to `codex-review-contract.test.js`, 4 red on the unchanged runner.
+- G2 canary: FAIL. agy 1.5.24, `gemini-4-neon-high`, `--sandbox`, no `--mode`, no `--dangerously-skip-permissions`, fresh empty temp directory. `write_file` and `run_command` both executed; `canary.txt` and `canary2.txt` existed afterwards. Raw stream: `_planning/M-0013-agy-canary.ndjson`.
+- G3: not built, as G2 rules. C1 stays unticked. No smoke.
+- G4: CHANGELOG [3.9.0], ARCHITECTURE rows, config README, skill, runner header and `--help`. `npm test` 591 passed, 0 failed. `npm pack --dry-run` 92 files.
+- Evidence and deviations: `_planning/M-0013-gate-report.md`, "Second pass".

@@ -64,6 +64,14 @@ The record then says `contract_source: "working-tree"`. The flag changes the
 contract only; the reviewer settings still come from the base. `--contract
 base` is the default written out. Any other value is refused (exit 1).
 
+`--contract working-tree` is refused for a mission that requires L8. When
+`--mission` names a mission whose `codex.required` is `true`, or is any
+non-boolean value, the run exits 1 with
+`{ "error": true, "refused": "contract", ... }` before the reviewer is
+called and writes no record. A required review always uses the contract from
+the base revision. The flag is allowed without `--mission`, and for a
+mission whose `codex.required` is `false` or absent.
+
 A project that keeps both files out of git sees no change: they are read
 from the working tree, as before, and the record says so.
 
@@ -229,14 +237,19 @@ directory are arguments) contains one of `& | < > ^ % ! ( )`.
   commit the settings are read from. `/apes-codex-review` passes
   `--base main`; do the same in any script or CI job that calls
   `codex-review.js` or `codex-review-loop.js` directly.
-- **`--contract working-tree` is the caller's decision, and it is recorded,
-  not gated.** Whoever runs `codex-review.js` can pass it, and the review
-  then uses the branch's own template and schema. Nothing refuses such a
-  review or keeps it from counting toward `codex.required`; the only trace
-  is `contract_source` on the record. When the base tracks the two files,
-  treat a record whose `contract_source` is not `base` as a review the
-  branch could have shaped. `codex-review-loop.js` does not forward the
-  flag, so the loop always uses the default.
+- **`--contract working-tree` is refused only for a mission that requires
+  L8.** With `--mission` naming a mission whose `codex.required` is `true`
+  or non-boolean, the flag exits 1 and no review runs. In every other case
+  (no `--mission`, or a mission that does not require L8) whoever runs
+  `codex-review.js` can pass it, and the review then uses the branch's own
+  template and schema; the only trace is `contract_source` on the record.
+  The refusal covers the flag, not the fallback: when the base does not
+  track the two files, a required mission is still reviewed with the
+  working-tree copies and the record says `working-tree` or `mixed`. When
+  the base tracks the two files, treat a record whose `contract_source` is
+  not `base` as a review the branch could have shaped.
+  `codex-review-loop.js` does not forward the flag, so the loop always uses
+  the default.
 - **Copilot readiness proves the binary runs, nothing more.**
   `copilot --version` answering does not show that you are signed in or
   that your account can use the configured model. Either problem appears

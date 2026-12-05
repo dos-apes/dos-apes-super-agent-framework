@@ -306,6 +306,98 @@ group("C2 — --contract working-tree forces the working tree", () => {
   });
 });
 
+// ─── --contract working-tree vs codex.required (M-0013 second pass, G1) ─────
+
+group("G1 — --contract working-tree is refused for a mission that requires L8", () => {
+  const tracked = (mission) => ({
+    config: COPILOT, cache: copilotCache,
+    baseContract: { prompt: BASE_PROMPT, schema: BASE_SCHEMA },
+    contract: { prompt: BRANCH_PROMPT, schema: BRANCH_SCHEMA },
+    ...(mission ? { mission } : {}),
+  });
+  const run = (proj, fake, extra = []) =>
+    h.runReview(proj, { fakes: [fake], args: ["--mission", "M-0001", ...extra] });
+
+  function assertRefused(res, fake) {
+    assert.strictEqual(res.status, 1, h.describe(res));
+    assert.ok(res.json && res.json.error === true, h.describe(res));
+    assert.strictEqual(res.json.refused, "contract");
+    assert.ok(/--contract working-tree/.test(res.json.message), res.json.message);
+    assert.ok(/--contract working-tree/.test(res.stderr), res.stderr);
+    assert.ok(/codex\.required/.test(res.json.message), res.json.message);
+    assert.strictEqual(h.readLog(fake.log).length, 0, "the reviewer must not be spawned");
+    assert.strictEqual(res.record, null, "no record for a refused run");
+  }
+
+  test("codex.required: true → exit 1 naming the flag, no reviewer call, no record", () => {
+    const fake = h.installFakeReviewer("copilot");
+    const proj = h.makeProject(tracked({ id: "M-0001", codex: { required: true } }));
+    assertRefused(run(proj, fake, ["--contract", "working-tree"]), fake);
+  });
+
+  test("codex.required non-boolean (a string) → refused the same way (fail closed)", () => {
+    const fake = h.installFakeReviewer("copilot");
+    const proj = h.makeProject(tracked({ id: "M-0001", codex: { required: "yes" } }));
+    assertRefused(run(proj, fake, ["--contract", "working-tree"]), fake);
+  });
+
+  test("codex.required non-boolean (a number) → refused the same way", () => {
+    const fake = h.installFakeReviewer("copilot");
+    const proj = h.makeProject(tracked({ id: "M-0001", codex: { required: 1 } }));
+    assertRefused(run(proj, fake, ["--contract", "working-tree"]), fake);
+  });
+
+  test("the refusal holds when the contract is not tracked at the base either", () => {
+    const fake = h.installFakeReviewer("copilot");
+    const proj = h.makeProject({
+      config: COPILOT, cache: copilotCache,
+      mission: { id: "M-0001", codex: { required: true } },
+    });
+    assertRefused(run(proj, fake, ["--contract", "working-tree"]), fake);
+  });
+
+  test("codex.required: false → --contract working-tree is allowed", () => {
+    const fake = h.installFakeReviewer("copilot");
+    const proj = h.makeProject(tracked({ id: "M-0001", codex: { required: false } }));
+    const res = run(proj, fake, ["--contract", "working-tree"]);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.ok(h.readLog(fake.log)[0].stdin.includes("BRANCH_PROMPT_MARK"));
+    assert.strictEqual(res.record.contract_source, "working-tree");
+  });
+
+  test("a mission with no codex block → --contract working-tree is allowed", () => {
+    const fake = h.installFakeReviewer("copilot");
+    const proj = h.makeProject(tracked({ id: "M-0001" }));
+    const res = run(proj, fake, ["--contract", "working-tree"]);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.contract_source, "working-tree");
+  });
+
+  test("no --mission → --contract working-tree is allowed even when a required mission exists", () => {
+    const fake = h.installFakeReviewer("copilot");
+    const proj = h.makeProject(tracked({ id: "M-0001", codex: { required: true } }));
+    const res = h.runReview(proj, { fakes: [fake], args: ["--contract", "working-tree"] });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.contract_source, "working-tree");
+  });
+
+  test("codex.required: true with the default contract still reviews, from the base", () => {
+    const fake = h.installFakeReviewer("copilot");
+    const proj = h.makeProject(tracked({ id: "M-0001", codex: { required: true } }));
+    const res = run(proj, fake);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.contract_source, "base");
+  });
+
+  test("codex.required: true with --contract base spelled out still reviews", () => {
+    const fake = h.installFakeReviewer("copilot");
+    const proj = h.makeProject(tracked({ id: "M-0001", codex: { required: true } }));
+    const res = run(proj, fake, ["--contract", "base"]);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.record.contract_source, "base");
+  });
+});
+
 // ─── Record ─────────────────────────────────────────────────────────────────
 
 group("C2 — every review record carries contract_source", () => {

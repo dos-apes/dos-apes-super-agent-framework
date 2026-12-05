@@ -32,7 +32,9 @@
 //      Like the settings, each file comes from the BASE revision when it is
 //      tracked there, else from the working tree (M-0013 C2), so a branch
 //      cannot rewrite what its reviewer is asked or what counts as a valid
-//      answer. `--contract working-tree` forces the working tree for both.
+//      answer. `--contract working-tree` forces the working tree for both;
+//      it is refused (exit 1) when the mission declares codex.required true
+//      or non-boolean (M-0013 G1), before anything is resolved or spawned.
 //      Build the prompt, let the provider adapter prepare it, and invoke the
 //      reviewer with the prompt on stdin.
 //   7. Classify any failure (see FAILURE KINDS), let the adapter read the
@@ -195,7 +197,8 @@ function printHelp() {
     "\n" +
     "--contract  where the prompt template and review schema are read from.\n" +
     "            base (default): the base revision for each file tracked there,\n" +
-    "            else the working tree. working-tree: always the working tree.\n"
+    "            else the working tree. working-tree: always the working tree;\n" +
+    "            refused when --mission names a mission with codex.required.\n"
   );
 }
 
@@ -1061,6 +1064,23 @@ function main() {
 
   const branch = mission.frontmatter?.workspace?.branch || "HEAD";
 
+  // Does the mission require L8? Fail closed on a non-boolean value (M-0011
+  // AC-6 semantics): only an absent, null or false flag is "not required".
+  const requiredFlag = mission.frontmatter?.codex?.required;
+  const missionRequiresL8 = requiredFlag !== undefined && requiredFlag !== null && requiredFlag !== false;
+
+  // A required review must not be shaped by the branch it reviews: with
+  // --contract working-tree the branch's own template and schema would decide
+  // what the reviewer is asked and what counts as a valid answer, and the
+  // result would still count toward codex.required (M-0013 G1). Refused before
+  // anything is resolved or spawned.
+  if (args.contract === "working-tree" && missionRequiresL8) {
+    return refuse("contract",
+      `--contract working-tree is not allowed for mission ${args.mission}: it declares codex.required `
+      + `(${JSON.stringify(requiredFlag)}), and a required review uses the contract from the base revision. `
+      + `Drop the flag, or run the review without --mission`);
+  }
+
   // Reviewer settings come from the base revision, not from the branch under
   // review (M-0012 H6) — and are validated before anything is spawned (H2).
   //
@@ -1168,9 +1188,8 @@ function main() {
   );
 
   // A mission that requires L8 must not be reviewed at a weaker effort than
-  // configured. Fail closed on a non-boolean value (M-0011 AC-6 semantics).
-  const requiredFlag = mission.frontmatter?.codex?.required;
-  const forbidDowngrade = requiredFlag !== undefined && requiredFlag !== null && requiredFlag !== false;
+  // configured.
+  const forbidDowngrade = missionRequiresL8;
 
   // An adapter that passes the schema by path (codex --output-schema) needs a
   // file. A base-revision schema exists only in git, so it is written to a

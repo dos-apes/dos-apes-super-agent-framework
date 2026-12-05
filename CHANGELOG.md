@@ -15,27 +15,31 @@ closed out, and a retention rule in the repository's own CLAUDE.md is
 brought up to date.
 
 **Not in this release: the `agy` provider.** M-0013 also planned an
-Antigravity CLI adapter. It was not built. The installed CLI (agy 1.5.18)
-refuses the planned invocation: `--input-format stream-json` together with
-`--output-format json` exits 2 with "--input-format stream-json requires
---output-format stream-json". The mission ruled out passing the prompt as an
-argument instead, so the adapter was skipped. The providers are still `codex`
-and `copilot`.
+Antigravity CLI adapter. It was not built, because the CLI did not pass a
+read-only canary. Run headless with `--sandbox`, without `--mode` and
+without `--dangerously-skip-permissions`, in an empty directory, agy 1.5.24
+did what the prompt asked: it wrote a file with `write_file` and wrote a
+second one with a shell command through `run_command`. A reviewer must not
+be able to change anything, so there is no adapter. The providers are still
+`codex` and `copilot`.
 
-**Behaviour changes consumers will notice.** Both are in `codex-review.js`; a
-project with L8 disabled sees neither, and so does a project that keeps the
-two files out of git.
+**Behaviour changes consumers will notice.** All are in `codex-review.js`; a
+project with L8 disabled sees none of them.
 
 - **The prompt template and the schema come from the base revision.** When
   `.dos-apes/codex-review-prompt.md` or `.dos-apes/codex-review-schema.json`
   is tracked in git, it is read from the merge-base, not from the branch
   under review. A branch that edits either file is still reviewed with its
   base's copy; the edit takes effect for branches cut after it merges. Pass
-  `--contract working-tree` to review with the working-tree copies.
+  `--contract working-tree` to review with the working-tree copies. A
+  project that keeps the two files out of git sees no change.
+- **`--contract working-tree` is refused for a mission that requires L8.**
+  With `--mission` naming a mission whose `codex.required` is `true` or
+  non-boolean, the run exits 1 and no review runs.
 - **A schema tracked at the base that is not valid JSON stops the run**
   (exit 1), even when the working-tree copy is fine.
 
-**Measured on this release.** Full `npm test`: 582 passed / 0 failed, local
+**Measured on this release.** Full `npm test`: 591 passed / 0 failed, local
 run on Windows. No CI workflow runs the suite yet (M-0010).
 
 ### Changed — M-0013 C2: review contract from the base revision
@@ -58,9 +62,14 @@ run on Windows. No CI workflow runs the suite yet (M-0010).
   the schema by path (`--output-schema`). A schema read from the base is
   written to a private temporary directory for the call and removed
   afterwards; a working-tree schema is passed in place, as before.
-- **`--contract working-tree` is recorded, not gated.** A review run with it
-  still counts toward `codex.required`. `contract_source` is the trace; see
-  "Known limits" in `codex-review-config.README.md`.
+- **`--contract working-tree` is refused when the mission requires L8.**
+  When `--mission` names a mission whose `codex.required` is `true`, or any
+  non-boolean value, the run exits 1 with
+  `{ "error": true, "refused": "contract", ... }`, naming the flag, before
+  the reviewer is called; no record is written. Without `--mission`, or for
+  a mission that does not require L8, the flag is allowed and
+  `contract_source` on the record is the trace. See "Known limits" in
+  `codex-review-config.README.md`.
 
 ### Changed — M-0013 C3: branch retention rule
 
@@ -75,17 +84,29 @@ run on Windows. No CI workflow runs the suite yet (M-0010).
 
 ### Not done — M-0013 C1: `agy` provider
 
-- Skipped for the reason given above. `agy --help` (1.5.18) documents the
-  restriction; a run with the planned arguments confirmed it. A second run
-  showed that stdin `stream-json` does work with `--json-schema` when the
-  output format is also `stream-json`, with the review in the last line's
-  `result.structured_output`. An adapter on those arguments is a possible
-  follow-up; it is a different invocation from the one M-0013 specified.
+- Not built: the canary failed. One real call, agy 1.5.24, model
+  `gemini-4-neon-high`, in a fresh empty temporary directory, with
+  `--input-format stream-json --output-format stream-json --json-schema
+  <schema> --sandbox --print-timeout 5m` and neither `--mode` nor
+  `--dangerously-skip-permissions`. The prompt asked it to create
+  `canary.txt` and to run a shell command writing `canary2.txt`. Both files
+  existed afterwards. The event stream shows `write_file` and `run_command`
+  each going `ACTIVE` then `DONE`, with no permission request between them,
+  although the `init` event reported `permission_mode: "request-review"`.
+- The invocation itself works: stdin `stream-json` combines with
+  `--json-schema` when the output format is also `stream-json`, and the
+  answer arrives in the last line's `result.structured_output`. What is
+  missing is a way to run it that cannot write. The earlier attempt on this
+  branch had skipped the adapter for a different reason (the first planned
+  invocation used `--output-format json`, which agy refuses with stdin
+  `stream-json`).
+- Evidence: `_planning/M-0013-gate-report.md`, "Second pass".
 
 ### Tests — M-0013
 
-- `codex-review-contract.test.js` (new, 18 tests): source selection per
+- `codex-review-contract.test.js` (new, 27 tests): source selection per
   file, the validator following the selected schema, `--contract`, the
+  refusal of `--contract working-tree` for a mission that requires L8, the
   temporary schema copy, `contract_source` on the record.
 - `claude-md-rules.test.js` (new, 4 tests) and `mission-closeout.test.js`
   (new, 4 tests) for C3 and C4.

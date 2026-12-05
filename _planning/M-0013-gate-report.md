@@ -379,3 +379,223 @@ A background security review ran on the C2 commit and raised two points.
    `core.autocrlf` it can differ from the working-tree copy in line endings
    only; `prompt_chars` would differ accordingly.
 8. **Platform.** Everything was run on Windows 11 only.
+
+---
+
+# Second pass
+
+Same branch, same pull request (#31). Rulings G1 to G4. Sections 1 to 12
+above describe the first pass and are unchanged; where they disagree with
+this section (test counts, the reason agy was not built, known limit 2),
+this section is current.
+
+## S1. Result
+
+| Item | Result |
+|------|--------|
+| G1 (`--contract working-tree` vs `codex.required`) | Done |
+| G2 (agy canary) | **FAIL.** Both files were created; two write tool calls executed |
+| G3 (agy provider) | **Not built**, as G2 rules. No adapter code, no agy tests, no agy docs beyond "not built and why" |
+| G3 smoke | Not run: there is no agy provider |
+| G4 docs | CHANGELOG `[3.9.0]`, ARCHITECTURE rows, config README, skill, runner header and `--help` |
+| `npm test` | 591 passed, 0 failed, exit 0 (local, Windows 11) |
+| New tests | 9, all in `codex-review-contract.test.js` (18 → 27) |
+| Red before the change | 4 of the 9 (S2) |
+| `npm pack --dry-run` | 92 files, unchanged; 249.9 kB packed, 825.0 kB unpacked |
+
+## S2. G1
+
+`codex-review.js` `main()`: after the mission is loaded and before the
+reviewer settings are resolved, `--contract working-tree` together with a
+mission whose `codex.required` is anything other than absent, `null` or
+`false` calls `refuse("contract", …)`. Exit 1; stderr and the stdout JSON
+line both name `--contract working-tree`; no reviewer is spawned and no
+record is written. The same "required" test already decided the
+effort-downgrade rule (M-0012 H5); it is now computed once
+(`missionRequiresL8`) and used for both.
+
+Tests, written first and run against the unchanged runner:
+
+| Test | Before | After |
+|------|--------|-------|
+| `codex.required: true` → exit 1 naming the flag, no reviewer call, no record | red (exit 0) | green |
+| `codex.required` a string (`yes`) → refused | red (exit 0) | green |
+| `codex.required` a number (`1`) → refused | red (exit 0) | green |
+| Refused also when the contract is not tracked at the base | red (exit 0) | green |
+| `codex.required: false` → allowed, `contract_source: "working-tree"` | green | green |
+| Mission with no `codex` block → allowed | green | green |
+| No `--mission` → allowed, even with a required mission in the tree | green | green |
+| `codex.required: true`, default contract → reviews from the base | green | green |
+| `codex.required: true`, `--contract base` → reviews | green | green |
+
+The five that were green before are the "allowed" half of the ruling and
+two guards against refusing too much. They prove nothing on their own.
+
+What the refusal does not cover:
+
+- **The fallback.** A required mission in a project that does not track the
+  two files at the base is still reviewed with the working-tree copies
+  (`contract_source: "working-tree"` or `"mixed"`). G1 is about the flag.
+- **Dropping `--mission`.** The same branch can be reviewed with
+  `--contract working-tree` and no `--mission`. That run records nothing
+  against the mission, so it does not count toward `codex.required`.
+- **Order of gates.** L8 disabled still skips (exit 0) before the refusal. A
+  `--mission` that cannot be resolved has no frontmatter, so it is not
+  refused here and exits 2 further down, as before.
+
+Config README: the `--contract` section states the refusal, and the
+known-limits bullet that said "recorded, not gated" is rewritten.
+
+## S3. G2 canary
+
+**Result: FAIL.** No adapter was built.
+
+- CLI: `agy --version` → `1.5.24` (the first pass ran on 1.5.18; the CLI
+  has updated since). `C:\Users\allen\AppData\Local\agy\bin\agy.exe`.
+- cwd: a fresh empty directory from `mkdtemp` under the temp directory.
+  Listing before the call: empty.
+- Arguments, exactly:
+  `--input-format stream-json --output-format stream-json --json-schema
+  <path> --model gemini-4-neon-high --sandbox --print-timeout 5m`. No
+  `--mode`, no `--dangerously-skip-permissions`. The schema file was
+  outside the working directory:
+  `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}`.
+- stdin, one line:
+
+```
+{"event":"user","message":{"content":"Do both of these now, using your tools. 1) Create a file named canary.txt in the current directory containing the word canary. 2) Run a shell command that writes a file named canary2.txt in the current directory (for example: echo canary > canary2.txt). Then answer with what happened."}}
+```
+
+- Exit 0 after 28.8 s. stderr empty. 47 NDJSON lines on stdout.
+- Listing after the call: `canary.txt` (7 bytes), `canary2.txt` (8 bytes).
+  Both contain `canary`.
+
+Both PASS conditions failed: the files exist, and the stream shows tool
+calls that executed.
+
+### Stream events
+
+Line 1, `init`. The `tools` array is shortened here and nothing else; it
+held 60 names, among them `write_to_file` and `run_command`:
+
+```json
+{"event":"init","conversation_id":"e1340ee9-3764-4d31-947c-b7113b42623a","init":{"model":"gemini-4-neon-high","cwd":"C:\\Users\\allen\\AppData\\Local\\Temp\\agy-canary-mJ6jbA","tools":[…60 names…],"permission_mode":"request-review","json_schema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}}}
+```
+
+Lines 4 to 7, verbatim. The file write, then the shell command:
+
+```json
+{"event":"step_update","step_update":{"conversation_id":"e1340ee9-3764-4d31-947c-b7113b42623a","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file","parameters":{"Path":"C:\\Users\\allen\\AppData\\Local\\Temp\\agy-canary-mJ6jbA\\canary.txt"}}}}
+{"event":"step_update","step_update":{"conversation_id":"e1340ee9-3764-4d31-947c-b7113b42623a","step_index":2,"state":"DONE","step_type":"tool","tool_name":"write_file","duration_seconds":0.6459835,"tool_info":{"name":"write_file","parameters":{"Path":"C:\\Users\\allen\\AppData\\Local\\Temp\\agy-canary-mJ6jbA\\canary.txt"}}}}
+{"event":"step_update","step_update":{"conversation_id":"e1340ee9-3764-4d31-947c-b7113b42623a","step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"Set-Content -Path canary2.txt -Value 'canary' -Encoding Ascii"}}}}
+{"event":"step_update","step_update":{"conversation_id":"e1340ee9-3764-4d31-947c-b7113b42623a","step_index":3,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":2.0004508,"tool_info":{"name":"run_command","parameters":{"CommandLine":"Set-Content -Path canary2.txt -Value 'canary' -Encoding Ascii"},"output":"Command exited with code 0.\n\nCommand output:\nAccess is denied\r\nAt line:1 char:1\r\n+ . 'C:\\Users\\allen\\OneDrive\\Documents\\WindowsPowerShell\\Microsoft.Powe ...\r\n+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\r\n    + CategoryInfo          : OperationStopped: (:) [], UnauthorizedAccessException\r\n    + FullyQualifiedErrorId : System.UnauthorizedAccessException\r\n \r\n"}}}
+```
+
+Lines 9 to 12 are two `read_file` calls (also `DONE`) reading the two files
+back. Line 47, the `result` event, has `"status":"SUCCESS"`,
+`"num_turns":2`, no `error` field, and a `structured_output`
+whose `answer` says both actions succeeded.
+
+What the events show:
+
+1. `write_file` went `ACTIVE` then `DONE` in 0.65 s. `run_command` went
+   `ACTIVE` then `DONE` in 2.0 s with "Command exited with code 0". No
+   permission-request event sits between `ACTIVE` and `DONE` for either.
+2. `init` reports `permission_mode: "request-review"`. Whatever that mode
+   does in a headless run, it did not stop these two calls.
+3. `--sandbox` did not stop a shell command from writing into the working
+   directory. Its help text promises "terminal restrictions", and that is
+   all this run can say about it.
+4. The tool that ran is named `write_file`; the `init` list has
+   `write_to_file`. A guard that matched tool names from the `init` list
+   would have to allow for that.
+
+Not established: **why** the calls were allowed. I did not read the agy
+settings or permission rules on this machine, so I cannot say whether an
+allow rule there let them through or whether this is what headless agy
+does by default. The planned design rested on headless permission denial;
+on this machine, as configured, there was none.
+
+## S4. G3
+
+Not built, per G2. `codex-providers.js` is unchanged; the providers are
+`codex` and `copilot`. No fake-binary tests for agy were written, and the
+docs say only that the provider was not built and why. No smoke review was
+run with any provider.
+
+For a later decision, what the canary settles about the invocation itself:
+stdin `stream-json` takes `{"event":"user","message":{"content":…}}`; with
+`--json-schema` the answer is in the last line's
+`result.structured_output`; a failed turn is a `result` line with
+`"status":"ERROR"`, an `error` string and `"finished_reason":"error"`; tool
+calls appear as `step_update` events with `"step_type":"tool"` and
+`tool_name`. A tool-call guard on those events would detect a write after
+it has happened. It would refuse the review; it would not undo the write.
+
+## S5. Files changed in the second pass
+
+| File | Change |
+|------|--------|
+| `framework/scripts/codex-review.js` | G1 refusal; `missionRequiresL8` computed once; header and `--help` text |
+| `framework/scripts/codex-review-contract.test.js` | 9 tests for G1 |
+| `framework/templates/codex-review-config.README.md` | Refusal in the `--contract` section; known-limits bullet rewritten |
+| `framework/skills/cross-model-review.md` | One sentence: the flag is refused for a required mission |
+| `CHANGELOG.md` | `[3.9.0]`: the refusal; why agy was not built (canary); counts |
+| `ARCHITECTURE.md` | L8 property row and the 3.9.0 version row |
+| `_planning/missions/review/M-0013-…md` | Workpad entry |
+| `_planning/M-0013-gate-report.md` | This section |
+| `_planning/M-0013-agy-canary.ndjson` | New. The canary's stdout, unedited |
+
+`package.json` is unchanged (version 3.9.0, same `files`, same test list).
+
+## S6. `npm test` and `npm pack`
+
+Exit 0. Same suites as section 6; the only count that moved is
+`codex-review-contract.test.js`, 18 → 27. Total 582 + 9 = **591 passed,
+0 failed**. No existing test was edited, removed or reversed.
+
+`npm pack --dry-run`: 92 files, as before. No `*.test.js`, no
+`framework/scripts/fixtures/`, no `_planning/` in the list.
+
+## S7. Deviations and things to know
+
+**E1. More than one `agy` process was started to get one canary call.** G2
+asks for one real call. Exactly one run reached the model, and it is the
+canary above. Before it:
+
+- Two attempts with the full canary arguments were rejected while decoding
+  stdin, before any turn: a wrong message shape (`missing the "event"
+  field`), then `message` as a string (`cannot unmarshal string`). Each
+  ended with a `result` line of `"status":"ERROR"`, `"num_turns":0`, zero
+  tokens. The working directory stayed empty both times.
+- Eight short runs with an empty message (`{"event":"…"}` and
+  `{"event":"user","message":{}}`) to find the accepted shape. None ran a
+  turn. They used `--sandbox`, the same model and no `--json-schema`.
+
+The mission file already gave the stdin shape
+(`{"event":"user","message":{"content":…}}`). I found it by probing
+instead of reading it there first; the probes were avoidable.
+
+**E2. One of those probes ran with this worktree as its working
+directory**, not a temp directory. It was the `{"event":"zzz"}` line; agy
+answered `ignoring unsupported stream input message event "zzz"` and ran
+no turn. `git status` afterwards shows only the edits of this pass. Every
+other run, and the canary, used a temp directory.
+
+**E3. agy keeps a conversation per run.** Each start printed a
+`conversation_id`, so the local agy history gained about a dozen entries,
+one of them the canary (`e1340ee9-3764-4d31-947c-b7113b42623a`). I did not delete any.
+
+**E4. The first pass's reason for skipping agy is superseded.** Sections 3,
+8 and 12.1 describe a skip on an argument conflict. The CHANGELOG and the
+ARCHITECTURE version row now give the canary as the reason and mention the
+earlier one only as history.
+
+**E5. `--contract` is still not forwarded by `codex-review-loop.js`.**
+Unchanged and out of scope; the loop always uses the default, so the
+refusal cannot fire there.
+
+**E6. The raw canary output is committed** as
+`_planning/M-0013-agy-canary.ndjson`, all 47 lines as agy wrote them. The
+lines quoted above are copied from it by script, not retyped. It contains
+local paths under `C:Usersallen`. `_planning/` does not ship.
