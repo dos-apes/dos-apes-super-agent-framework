@@ -1,7 +1,7 @@
 "use strict";
 //
 // mission-closeout.test.js — the recorded state of missions this repository
-// has closed out (M-0013 C4, M-0014 K1). Reads the repository's own `_planning/missions`
+// has closed out (M-0013 C4, M-0014 K1, M-0015 K1-K2). Reads the repository's own `_planning/missions`
 // tree, which is never shipped; the file is a no-op where that tree is absent.
 //
 // Run:  node framework/scripts/mission-closeout.test.js
@@ -114,6 +114,60 @@ test("M-0013 workpad carries the reviewer confirmation entry verbatim", () => {
     "Merged as d59092b, PR #31.",
   ].join("\n");
   assert.ok(text13.replace(/\r\n/g, "\n").includes(entry), "workpad entry missing or reflowed");
+});
+
+process.stdout.write("\nK1, K2 — M-0014 closeout (M-0015)\n");
+
+const M0014 = "M-0014-integration-branch-review-target-resolver-merge-provenance.md";
+const done14 = path.join(MISSIONS, "done", M0014);
+const text14 = (fs.existsSync(done14) ? fs.readFileSync(done14, "utf8") : "").replace(/\r\n/g, "\n");
+const lines14 = text14.split("\n");
+
+test("M-0014 is filed under done/ and nowhere else", () => {
+  assert.ok(fs.existsSync(done14), `missing: ${done14}`);
+  for (const state of ["todo", "doing", "review", "canceled"]) {
+    assert.ok(!fs.existsSync(path.join(MISSIONS, state, M0014)), `still present under ${state}/`);
+  }
+});
+
+test("M-0014 frontmatter says state: done", () => {
+  assert.ok(/^state: done$/m.test(text14), "frontmatter state is not done");
+});
+
+test("M-0014 records its merge: ac3f73d on main, from the mission branch tip", () => {
+  const fm = text14.split(/^---$/m)[1] || "";
+  assert.ok(/^merge:$/m.test(fm), "no merge block in the frontmatter");
+  assert.ok(/^  merged: true$/m.test(fm), "merge.merged is not true");
+  assert.ok(/^  commit: "?ac3f73d1db79402390a9d9aa3a7d3e37b75e2e1f"?$/m.test(fm), "merge.commit is not the full ac3f73d id");
+  assert.ok(/^  branch_tip: "?0c70cb2ac46cf5b4edf1ae8b72e9984ed134138e"?$/m.test(fm), "merge.branch_tip is not the branch tip 0c70cb2");
+  assert.ok(/^  integration_branch: "?main"?$/m.test(fm), "merge.integration_branch is not main");
+});
+
+test("M-0014: every acceptance line is ticked", () => {
+  const ids = ["K1", "A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4", "B5", "B6", "B7",
+    "C1", "C2", "C3", "C4", "C5", "C6"];
+  for (const id of ids) {
+    assert.ok(lines14.some((l) => l.startsWith(`- [x] ${id}:`)), `${id} is not ticked`);
+  }
+  assert.ok(!/^- \[ \]/m.test(text14), "an unticked acceptance item remains");
+});
+
+test("M-0014 workpad carries the reviewer confirmation entry verbatim", () => {
+  const entry = [
+    "2026-12-05 Reviewer confirmation (CPO review, Claude Desktop; approved",
+    "by Allen). First gate report read in full. Read in the worktree: the",
+    "merge-record verification, the contract loader and the base",
+    "resolution; the resolver by outline only. The three fix passes were",
+    "approved on the builder's reports, test counts and passing CodeQL.",
+    "Three real Codex reviews ran; each returned revise. The last reviewer",
+    "verdict was revise (0 critical, 2 high); both findings were addressed",
+    "and not re-reviewed, by maintainer ruling. The merged tree equals the",
+    "tested branch tree (c5e3f50). npm test 807 passed / 0 failed in the",
+    "builder session, Windows only. The maintainer's own run stopped in the",
+    "guard suite because bash resolved to the WSL launcher. Merged as",
+    "ac3f73d, PR #32.",
+  ].join("\n");
+  assert.ok(text14.includes(entry), "workpad entry missing or reflowed");
 });
 
 if (failed > 0) {
