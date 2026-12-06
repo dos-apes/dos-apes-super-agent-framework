@@ -57,7 +57,8 @@ A new install gets the new lines.
 - **New shipped `scripts/run-hook.js`** (Node built-ins only):
   `node scripts/run-hook.js [--blocking] scripts/<name>.sh [args...]`.
   It finds a working POSIX bash, runs the script with stdin, stdout and
-  stderr passed through, and exits with the script's exit code.
+  stderr passed through. Without `--blocking` it exits with the script's
+  exit code.
   - **Candidates on Windows, in order:** `CLAUDE_CODE_GIT_BASH_PATH` when
     it names a file; Git for Windows' own bash, derived from where `git` is
     installed (`<root>\bin\bash.exe`, then `<root>\usr\bin\bash.exe`, for
@@ -68,7 +69,10 @@ A new install gets the new lines.
     is skipped, wherever it sits on PATH.
   - **`--blocking` and no working bash: exit 2**, with one line on stderr
     naming the script and each candidate tried. Without `--blocking`:
-    exit 1. `--blocking` never changes the exit code of a script that ran.
+    exit 1.
+  - **`--blocking` exits 0 only when the script exits 0.** The script's own
+    exit 2 is passed on with nothing added; a missing script, a kill, or
+    any other exit code becomes exit 2 with one line on stderr.
 - **`settings.json` launches both guards through
   `node scripts/run-hook.js --blocking scripts/<guard>.sh`.** The other
   hooks keep `bash scripts/*.sh 2>/dev/null || true`: they are advisory and
@@ -81,9 +85,10 @@ A new install gets the new lines.
   unchecked. Install Git for Windows, or set `CLAUDE_CODE_GIT_BASH_PATH`.
 - **The guards start Node once more per call.** Measured locally on
   Windows: about 0.3 s added. Hook timeouts are unchanged (5 s and 10 s).
-- **Not changed:** a guard script that is missing still does not block
-  (bash exits 127, and the runner returns it). A `--no-hooks` install has
-  no `scripts/` at all, so blocking there would stop every call.
+- **A guard script that is missing now blocks** (it used to exit 127,
+  which Claude Code lets through). A `--no-hooks` install is not affected:
+  it has no `scripts/run-hook.js` either, so its guard lines exit 1 and
+  do not block.
 
 ### Added — M-0015 B: CI for this repository (M-0010)
 

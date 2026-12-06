@@ -9,7 +9,7 @@ cut from `origin/main` at `ac3f73d`. PR #33.
 
 | Item | Result |
 |------|--------|
-| Parts landed | K, A, B: all three, separate commits, in that order |
+| Parts landed | K, A, B: all three, in that order. K and A are one commit each; B is two (section 3) |
 | Parts reverted | None |
 | K1 | **Succeeded.** `recordMerge("M-0014", { commit: "ac3f73d" })` recorded the merge at the first attempt. No refusal; the no-merge path was not used |
 | Version | 4.1.0 |
@@ -257,6 +257,7 @@ System32.
    script's exit code as the AC says; bash gives 127 for a missing file,
    and Claude Code does not block on 127. Blocking there would stop every
    call in an install whose `scripts/` is incomplete. Open question 2.
+   **Superseded by the follow-up fix, section 12: it now blocks.**
 10. **A2, beyond "no working bash".** With `--blocking` the runner also
     exits 2 when no script is named, when bash cannot start the script, and
     when the script is killed by a signal. In each case the guard did not
@@ -313,6 +314,7 @@ System32.
    This is the two-missions-in-one-PR question from the M-0014 report
    (section 9, item 7).
 2. **Should a blocking guard whose script is missing block?** (9.9.)
+   **Answered by the maintainer: yes. Section 12.**
 3. **Should the other hooks go through the runner without `--blocking`?**
    With a broken bash they do nothing today, silently, behind
    `2>/dev/null || true`. Out of scope here ("other hooks are unchanged").
@@ -331,3 +333,36 @@ System32.
 - No merge, no push to `main`, no tag, no publish.
 - M-0010 AC-4 and the second half of AC-5 (9.13, 9.14).
 - No L8 review was run: the brief did not ask for one.
+
+## 12. Follow-up fix (after review of this report)
+
+Instruction: with `--blocking`, exit 0 only when the script exits 0; every
+other outcome exits 2 with a one-line reason.
+
+- **Guard exit codes, checked first.** `guard-main-branch.sh` has two exits:
+  `exit 2` (target on main/master) and `exit 0`. `guard-forbidden-commands.sh`
+  has `exit 0` (twice), `exit 2` in `block()`, and an `ERR` trap that exits 2.
+  Neither uses any other code on purpose, so there is no behaviour to keep.
+- **Change** (`run-hook.js`, `main`): with `--blocking`, a script status
+  other than 0 or 2 becomes exit 2 with one `run-hook:` line naming the
+  script and the code. Without `--blocking` nothing changes.
+- **Interpretation.** A script's own exit 2 is passed on with nothing
+  added: the guard has already printed its reason, and a second line would
+  follow the guard's own block message on every ordinary block.
+- **A kill, on Windows.** Git Bash reports `kill -9 $$` to Node as an exit
+  code (2304 seen here), not as a signal. Both routes end in exit 2; the
+  signal route is the one Linux CI exercises.
+- **Red first:** 4 of 48 failed against the unchanged runner (missing
+  script: 127; exit 1: 1; killed: 2304; exit 7: 7). After: 48 / 0.
+- **Tests reversed** (pre-approved): "`--blocking` does not change a
+  script's own exit code" is replaced by the tests above. "A broken bash
+  first on PATH: the script still runs" now runs without `--blocking`,
+  because its fixture script exits 7.
+- **Docs made true:** the header of `run-hook.js`, the CHANGELOG entry
+  (one new line, and the "Not changed" bullet, which said the opposite),
+  the ARCHITECTURE row, `settings.README.md`.
+- **`--no-hooks` installs** are not affected: they have no
+  `scripts/run-hook.js`, so `node` exits 1 and the line does not block, as
+  before.
+- Counts elsewhere in this report (42 tests, 865, 221 lines) are as of
+  `0260131` and were left.

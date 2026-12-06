@@ -22,12 +22,14 @@
 //      A candidate counts only if it really runs `bash -c "echo ok"` and
 //      prints ok. A launcher that exists but cannot run anything is skipped.
 //   2. Runs the script with that bash. stdin, stdout and stderr are passed
-//      straight through; the script's exit code is this process's exit code.
-//   3. If no bash works, or the script cannot be started or is killed:
-//        with --blocking  → exit 2, one line on stderr (the hook blocks);
-//        without          → exit 1, one line on stderr.
-//
-// --blocking never changes the exit code of a script that ran.
+//      straight through.
+//   3. Exit code, without --blocking: the script's own; or 1, with one line
+//      on stderr, if no bash works or the script cannot be started or is
+//      killed.
+//   4. Exit code, with --blocking: 0 only when the script exits 0. The
+//      script's own 2 is passed on with nothing added. Every other outcome
+//      (no working bash, script missing, killed, any other code) → exit 2
+//      with one line on stderr, so the hook blocks.
 //
 // Zero dependencies: Node built-ins only. Also required by the guard test
 // suites, which use findBash() so they test with the bash a hook would get.
@@ -211,7 +213,13 @@ function main(argv) {
   const r = spawnSync(bash.path, [script, ...rest], { stdio: "inherit", windowsHide: true });
   if (r.error) return fail(`${bash.path} could not start ${script} (${r.error.code || r.error.message})`);
   if (r.status === null) return fail(`${script} was killed (${r.signal})`);
-  return r.status;
+  if (!blocking || r.status === 0) return r.status;
+  // A guard has two answers: 0 (allow) and 2 (block, with its own message).
+  // Anything else means it did not finish its job: a missing script (bash
+  // exits 127), an error, a kill reported as a code. Claude Code would let
+  // the tool call through on those, so they become 2.
+  if (r.status === 2) return 2;
+  return fail(`${script} exited ${r.status}, not 0 or 2`);
 }
 
 if (require.main === module) {

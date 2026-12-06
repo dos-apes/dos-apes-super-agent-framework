@@ -159,7 +159,7 @@ Deterministic quality enforcement. Fire regardless of agent behavior.
 |--------|-----------|---------|
 | `guard-main-branch.sh` | PreToolUse (Edit/Write) | Block edits on main |
 | `guard-forbidden-commands.sh` | PreToolUse (Bash) | Block registry mutation, force pushes, refspec deletion and recursive-force `rm` in any spelling |
-| `run-hook.js` | Launcher for the two guards above | Finds a bash that really runs (Windows: Git for Windows' own first; every candidate probed with `bash -c "echo ok"`), runs the script with stdin passed through and returns its exit code. `--blocking`: no working bash → exit 2, so a guard that cannot run blocks instead of failing open. 4.1.0. |
+| `run-hook.js` | Launcher for the two guards above | Finds a bash that really runs (Windows: Git for Windows' own first; every candidate probed with `bash -c "echo ok"`), runs the script with stdin passed through and returns its exit code. `--blocking`: exit 0 only when the script exits 0; no working bash, a missing script, a kill or any code other than 0 → exit 2, so a guard that cannot run blocks instead of failing open. 4.1.0. |
 | `hook-format-and-stage.sh` | PostToolUse (Edit/Write) | Prettier format + git add |
 | `hook-typecheck.sh` | PostToolUse (Edit/Write) | TypeScript check on .ts/.tsx files |
 | `check-structure.sh` | PostToolUse (Edit/Write) | Architectural boundary enforcement |

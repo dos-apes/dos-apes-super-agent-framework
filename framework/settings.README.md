@@ -101,8 +101,10 @@ bash (derived from where `git` is installed), then every `bash.exe` on PATH;
 elsewhere, every `bash` on PATH. A candidate counts only if it runs
 `bash -c "echo ok"`, so a launcher that cannot run anything is skipped. It
 then runs the script with stdin passed through and returns the script's exit
-code. With `--blocking` and no working bash it exits 2 with a one-line
-reason: a guard that cannot run blocks, it does not pass.
+code. With `--blocking` it exits 0 only when the script exits 0. No working
+bash, a missing script, a script that is killed or that exits with anything
+but 0 or 2: exit 2 with a one-line reason. A guard that cannot run blocks,
+it does not pass.
 
 The other hooks (formatting, type check, metrics) keep the plain
 `bash scripts/*.sh 2>/dev/null || true` form: they are advisory and already

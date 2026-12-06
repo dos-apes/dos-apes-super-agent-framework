@@ -118,6 +118,9 @@ fs.writeFileSync(
   '#!/bin/bash\nIN=$(cat)\necho "stdin=$IN"\necho "args=$*"\nexit 7\n',
 );
 fs.writeFileSync(path.join(proj, "scripts", "exit-zero.sh"), "#!/bin/bash\nexit 0\n");
+fs.writeFileSync(path.join(proj, "scripts", "exit-one.sh"), "#!/bin/bash\nexit 1\n");
+fs.writeFileSync(path.join(proj, "scripts", "exit-two.sh"), "#!/bin/bash\necho 'own block message' >&2\nexit 2\n");
+fs.writeFileSync(path.join(proj, "scripts", "kill-self.sh"), "#!/bin/bash\nkill -9 $$\nexit 0\n");
 
 execFileSync("git", ["init", "-q", "-b", "main"], { cwd: proj, stdio: "pipe" });
 execFileSync("git", ["config", "user.email", "run-hook@test.local"], { cwd: proj, stdio: "pipe" });
@@ -361,13 +364,52 @@ group("A2 — runner: stdin through, arguments through, exit code back", () => {
     assert.ok(r.stdout.includes("args=one two words"), r.stdout);
   });
 
-  test("--blocking does not change a script's own exit code", () => {
-    assert.strictEqual(runner(["--blocking", "scripts/echo-back.sh"]).status, 7);
-    assert.strictEqual(runner(["--blocking", "scripts/exit-zero.sh"]).status, 0);
+  // --blocking: 0 only when the script exits 0; everything else is 2.
+  const blockedLine = (r, script) => {
+    assert.strictEqual(r.status, 2, `status ${r.status}, stderr: ${r.stderr}`);
+    const mine = r.stderr.split(/\r?\n/).filter((l) => l.startsWith("run-hook: "));
+    assert.strictEqual(mine.length, 1, `expected one run-hook line: ${JSON.stringify(r.stderr)}`);
+    assert.ok(mine[0].includes(script), `does not name the script: ${mine[0]}`);
+    assert.ok(/blocked/.test(mine[0]), mine[0]);
+  };
+
+  test("--blocking: a script that exits 0 still passes, silently", () => {
+    const r = runner(["--blocking", "scripts/exit-zero.sh"]);
+    assert.strictEqual(r.status, 0, `stderr: ${r.stderr}`);
+    assert.strictEqual(r.stderr, "");
+  });
+
+  test("--blocking: a missing script blocks (exit 2, one line)", () => {
+    blockedLine(runner(["--blocking", "scripts/not-there.sh"]), "scripts/not-there.sh");
+  });
+
+  test("--blocking: a script that exits 1 blocks (exit 2, one line)", () => {
+    const r = runner(["--blocking", "scripts/exit-one.sh"]);
+    blockedLine(r, "scripts/exit-one.sh");
+    assert.ok(oneLine(r.stderr), `not one line: ${JSON.stringify(r.stderr)}`);
+  });
+
+  test("--blocking: a script killed by a signal blocks (exit 2, one line)", () => {
+    blockedLine(runner(["--blocking", "scripts/kill-self.sh"]), "scripts/kill-self.sh");
+  });
+
+  test("--blocking: any other non-zero code blocks (7 becomes 2)", () => {
+    blockedLine(runner(["--blocking", "scripts/echo-back.sh"]), "scripts/echo-back.sh");
+  });
+
+  test("--blocking: a script's own exit 2 is passed on with only its own message", () => {
+    const r = runner(["--blocking", "scripts/exit-two.sh"]);
+    assert.strictEqual(r.status, 2);
+    assert.strictEqual(r.stderr.replace(/\r?\n$/, ""), "own block message");
+  });
+
+  test("without --blocking the script's exit code is returned unchanged", () => {
+    assert.strictEqual(runner(["scripts/exit-one.sh"]).status, 1);
+    assert.strictEqual(runner(["scripts/not-there.sh"]).status, 127);
   });
 
   test("a broken bash first on PATH: the script still runs", () => {
-    const r = runner(["--blocking", "scripts/echo-back.sh"], { env: BROKEN_FIRST, input: "x" });
+    const r = runner(["scripts/echo-back.sh"], { env: BROKEN_FIRST, input: "x" });
     assert.strictEqual(r.status, 7, `stderr: ${r.stderr}`);
     assert.ok(r.stdout.includes("stdin=x"));
   });
