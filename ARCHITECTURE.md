@@ -4,7 +4,7 @@
 
 **What it does:** Takes a PRD → ships complete, tested product autonomously using Claude Code Agent Teams.
 
-**Core mechanism:** 12 skills, role-based agent spawning, gate-enforced task state machine, 9-level verification pyramid (L0–L8 with opt-in cross-model review), acceptance criteria verification loop, hook-enforced quality gates.
+**Core mechanism:** 15 skills, role-based agent spawning, gate-enforced task state machine, 9-level verification pyramid (L0–L8 with opt-in cross-model review), acceptance criteria verification loop, hook-enforced quality gates.
 
 **Key shift from v2:** Added product analysis and orchestration roles. Tasks now follow a gate-enforced state machine (BACKLOG → MERGED). Every acceptance criterion must have a passing test before a task can be verified. The installer captures richer project context (product description, deployment target, testing strategy).
 
@@ -110,7 +110,7 @@ Each role loads specific skills and owns a bounded domain (see `skills/orchestra
 
 ## Core Components
 
-### 1. Slash Commands (15)
+### 1. Slash Commands (18)
 
 Commands are the entry points. Each assembles the right team and workflow.
 
@@ -122,7 +122,9 @@ Commands are the entry points. Each assembles the right team and workflow.
 | `/apes-refactor` | builder + reviewer | Preserve behavior → refactor → verify |
 | `/apes-map` | analyst | Analyze codebase → generate context docs |
 | `/apes-verify` | tester | Run 9-level verification pyramid (L0–L8) |
-| `/apes-codex-review` | reviewer | L8 cross-model review (Codex CLI). `--loop` for review-fix-review feedback loop |
+| `/apes-mission` | — (lead only) | Mission create / list / show / move / workpad |
+| `/apes-evidence` | — (lead only) | Generate a mission's evidence packet |
+| `/apes-codex-review` | reviewer | L8 cross-model review (Codex CLI or Copilot CLI, per `provider`). `--loop` for review-fix-review feedback loop |
 | `/apes-test-e2e` | tester | Generate Playwright tests from stories |
 | `/apes-test-visual` | tester | Screenshot comparison against baselines |
 | `/apes-test-a11y` | tester | WCAG 2.1 AA compliance audit |
@@ -133,7 +135,7 @@ Commands are the entry points. Each assembles the right team and workflow.
 | `/apes-metrics` | — (lead only) | Session and project metrics |
 | `/apes-help` | — (lead only) | Command reference |
 
-### 2. Skills (11)
+### 2. Skills (15)
 
 Skills are domain knowledge files that teammates load. They replace v1's 12 agent definitions.
 
@@ -150,8 +152,12 @@ Skills are domain knowledge files that teammates load. They replace v1's 12 agen
 | Orchestration | `orchestration.md` | Agent roles, handoff contracts, parallel execution |
 | Observability | `observability.md` | Structured logging, performance verification, health checks |
 | DevOps | `devops.md` | Deployment pipelines, environments, platform config |
+| Missions | `missions.md` | Mission file format, lifecycle, merge record, `codex` block, human adjudication |
+| Worktrees | `worktrees.md` | Mission worktree management |
+| Evidence packets | `evidence-packets.md` | Evidence packet format and review |
+| Cross-model review | `cross-model-review.md` | L8 consumer protocol: triage, severity gate, terminal states |
 
-### 3. Hook Scripts (12)
+### 3. Hook Scripts (14)
 
 Deterministic quality enforcement. Fire regardless of agent behavior.
 
@@ -197,7 +203,7 @@ Missions live as single markdown files at `.planning/missions/<state>/M-NNNN-<sl
 ├── todo/        ← created, not yet started
 ├── doing/       ← actively being implemented (one worktree per mission)
 ├── review/      ← evidence packet generated, awaiting human review
-├── done/        ← merged, immutable
+├── done/        ← closed with a merge record, immutable
 └── canceled/    ← abandoned (record kept)
 ```
 
@@ -213,7 +219,7 @@ When a mission is ready for review, `scripts/evidence-packet.js` assembles a sin
 
 - `summary.md` — cover sheet (acceptance status, verification table, diff stats, links)
 - `verification.jsonl` — full structured log of every verification run (level, outcome, duration, summary, freeform details)
-- `diff-stats.txt` + `diff.patch` — what changed against `main`
+- `diff-stats.txt` + `diff.patch` — what changed against the integration branch (`main` unless `.dos-apes/project-config.json` says otherwise)
 - `auto-review.md` — most recent L0.5 auto-review output
 - `screenshots/` — L7 visual artifacts when present
 
@@ -221,7 +227,7 @@ The generator **refuses** to produce a packet if any level in the mission's `ver
 
 ### Verification log — the source of truth
 
-Each verification script (`check-coverage.sh`, `check-secrets.sh`, etc.) appends a JSONL record to `.planning/missions/<state>/M-NNNN/verification.jsonl` via `scripts/log-verification.js`. The helper resolves the active mission from `.planning/active-mission` (a single-line file, set when a mission moves to `doing`) and degrades gracefully — if no active mission, it warns to stderr and exits zero so the verification pipeline never blocks on logging.
+Each verification script (`check-coverage.sh`, `check-secrets.sh`, etc.) appends a JSONL record to `.planning/missions/<state>/M-NNNN/verification.jsonl` via `scripts/log-verification.js`. The helper resolves the active mission from `.planning/active-mission` (a single-line file, set when a mission moves to `doing`) and degrades gracefully — if no active mission, it warns to stderr and exits zero so the verification pipeline never blocks on logging. The L8 entry is the exception: it is written to the mission that was reviewed (resolved by `lib/review-target.js`), not to whichever mission is active.
 
 Schema:
 
@@ -247,7 +253,20 @@ Schema:
 | review → doing       | Allowed (rejected revision); workpad records the rejection reason                  |
 | any → canceled       | Allowed except from `done`; workpad records the cancellation reason                |
 
-Gates are enforced by the slash commands (`/apes-mission move`, `/apes-build`) and by the evidence-packet generator. A mission cannot skip `review`, and `done` is terminal.
+Gates are enforced by the slash commands (`/apes-mission move`, `/apes-build`) and by the evidence-packet generator. Two `review → done` gates are enforced lower down, in `MissionTracker.canTransition`, so no caller can go around them: the merge record, and the codex gate for a mission with `codex.required`. A mission cannot skip `review`, and `done` is terminal.
+
+### Integration branch and merge record
+
+`.dos-apes/project-config.json` has one key, `integration_branch` (default `main`; the installer writes the file when it is absent). `lib/project-config.js` reads it, always from the main checkout, and resolves the branch locally first, then as `origin/<branch>`. It is the base for mission worktrees and `sync`, the diff base for evidence packets and L8 reviews, and the branch a merge is verified against.
+
+A mission records how it left review in a `merge` frontmatter block, which has two shapes and two writers:
+
+| Command | Block |
+|---------|-------|
+| `mission-cli.js record-merge <id> [--commit <sha>]` | `{ merged: true, commit, branch_tip, integration_branch, merged_at }`, after verification |
+| `mission-cli.js record-merge <id> --none --reason "<text>"` | `{ merged: false, reason }` |
+
+Verification is by content, because under squash merges the branch tip is never an ancestor of the integration branch: the branch tip is replayed onto the candidate commit's first parent with `git merge-tree --write-tree` (git 2.38+) and must reproduce the candidate's tree exactly. The mission branch comes only from `workspace.branch` and the integration branch only from project config. `updateFrontmatter`, `writeMission` and `update --field merge=…` refuse to touch the block. Closeout order: merge, `record-merge`, move to `done`, then delete the branch; `record-merge` needs the branch. Details: `framework/skills/missions.md`, "Merge record".
 
 ### Relationship to roadmap phases
 
@@ -267,14 +286,14 @@ regex parsers in scripts have been retired in favor of one tested API.
 |--------|----------------|
 | `mission-schema.js` | Frozen constants (`STATES`, `LEVEL_IDS`, `CURRENT_SCHEMA_VERSION`), frontmatter validation, and the migration framework. No I/O. |
 | `mission-parser.js` | Frontmatter ↔ body splitting, scalar/list/nested-field accessors, acceptance-checkbox parsing, workpad-entry parsing. No I/O. |
-| `mission-tracker.js` | The `MissionTracker` class — identity (ID generation, lookup), state (FSM-validated transitions, list-by-state), dependencies (unmet/cycles), workpad (timestamped append), active-mission (read/write/clear), verification-log path resolution, and authoring (`createMission`). |
+| `mission-tracker.js` | The `MissionTracker` class — identity (ID generation, lookup), state (FSM-validated transitions, list-by-state, the `review → done` merge-record and codex gates), dependencies (unmet/cycles), workpad (timestamped append), active-mission (read/write/clear), verification-log path resolution, authoring (`createMission`), the codex block (`setCodexState`), human adjudication (`setHumanAdjudication`), and the merge record (`recordMerge`, `recordNoMerge`). |
 | `project-config.js` | Reads `.dos-apes/project-config.json`. `getIntegrationBranch(root)` (default `main`; an unsafe value is refused), `resolveIntegrationRef` (local branch, then `origin/<branch>`), `resolveReviewBase` (`--base`, `integration_branch`, `diff_base` → `base_source`). 4.0.0. |
 | `review-target.js` | The one workspace resolver for L8 and the verification log: which copy of the mission file (invoking worktree, then project root → `mission_source`), which head (`workspace.branch`, declared worktree root, project root, or the invoking checkout without a mission → `head_source`; a `merge` block never changes it, `merged_as` makes the runner refuse), where the fix step runs (`resolveFixCwd`), which working-tree files, and where the codex block and the verification entry are written. 4.0.0. |
 
-**Schema versioning.** Every mission carries an implicit `schema_version`.
-Today the framework ships at version 1, with no prior versions to migrate
-from — the migration shape exists so future field additions or shape
-changes can land without rewriting callers. Bumping
+**Schema versioning.** Every mission carries a `schema_version`. The
+framework ships at version 2 (version 2 added the `codex` block); a
+version 1 mission is migrated in memory when it is read and written back
+in the new form on its next write. Bumping
 `CURRENT_SCHEMA_VERSION` and appending a `{ from, to, migrate(fm) }`
 record to `MIGRATIONS` is the only change required to introduce a new
 schema version; `migrateFrontmatter` walks the chain automatically.
@@ -305,7 +324,8 @@ abstraction is preserved as the library grows.
 **Programmatic CLI.** `framework/scripts/mission-cli.js` is a thin
 wrapper that exposes every `MissionTracker` verb as a subcommand
 (`list`, `show`, `next-id`, `move`, `workpad`, `update`, `deps`,
-`active`, `set-active`, `clear-active`, `create`, `can-transition`).
+`active`, `set-active`, `clear-active`, `create`, `can-transition`,
+`record-merge`).
 Every verb prints exactly one JSON object on stdout; errors prefix
 `mission-cli:` to stderr. Exit codes: `0` ok, `1` invalid input, `2`
 not found, `3` precondition failed. Slash-command bodies and external
@@ -317,7 +337,7 @@ tooling call this script instead of hand-rolling Node snippets.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ L8: Adversarial Review │ Cross-model review via Codex CLI    │
+│ L8: Adversarial Review │ Cross-model review (Codex/Copilot)  │
 │ L7: Visual Regression  │ Screenshot diff vs baselines       │
 │ L6: E2E / Browser      │ Playwright + agent-browser          │
 │ L5: Security Scan      │ npm audit + gitleaks + semgrep      │
@@ -335,19 +355,21 @@ tooling call this script instead of hand-rolling Node snippets.
 - L0–L2.5: **Deterministic** — hooks fire on every edit
 - L3–L5: **Automated** — scripts run on verify
 - L6–L7: **Comprehensive** — requires Playwright MCP configured
-- L8: **External** — requires Codex CLI; opt-in; **fails open** (never blocks)
+- L8: **External** — requires a reviewer CLI (Codex or Copilot); opt-in; **fails open**, except for a mission that sets `codex.required`
 
 ### External Reviewers (L8)
 
-L8 introduces a new pattern: a *second* model reviews the diff produced by the *first*. The current implementation uses OpenAI's Codex CLI as the reviewer; the surrounding contracts (config schema, prompt template, findings schema, consumer protocol) are model-agnostic, so the reviewer is replaceable without touching the framework.
+L8 introduces a new pattern: a *second* model reviews the diff produced by the *first*. Two reviewer CLIs are supported, selected by the config key `provider`: OpenAI's Codex CLI (`codex`, the default) and the GitHub Copilot CLI (`copilot`). The surrounding contracts (config schema, prompt template, findings schema, consumer protocol) are model-agnostic, and each reviewer sits behind an adapter in `scripts/codex-providers.js`. Gemini through the Antigravity CLI (`agy`) has no adapter: in a headless canary run with `--sandbox` it wrote a file and ran a shell command, and a reviewer must not be able to change anything.
 
 **Architectural properties:**
 
 | Property              | Why                                                                                              |
 |-----------------------|--------------------------------------------------------------------------------------------------|
 | Opt-in                | The framework must remain fully functional without an external CLI dependency. Default off.     |
-| Capability-gated      | `scripts/codex-check.js` runs an actual `--output-schema` round-trip and caches the result for 24h, keyed on model. The structured-findings parser depends on the contract holding. |
-| Fails open            | Any L0–L7 success must end in a green pyramid verdict regardless of L8 state (offline, disabled, rate-limited). L8 produces evidence, not gates. |
+| Capability-gated      | For `codex`, `scripts/codex-check.js` runs an actual `--output-schema` round-trip; for `copilot`, the binary must answer `--version`. The result is cached for 24h, keyed on provider and model. |
+| Fails open            | Any L0–L7 success must end in a green pyramid verdict regardless of L8 state (offline, disabled, rate-limited). By default L8 produces evidence, not gates. |
+| Required reviews      | A mission with `codex.required: true` turns L8 into a gate: the loop may not end `skipped`; reviewer settings, prompt and schema must be tracked at the base revision or the run is refused; the diff base is the integration branch only; and `review → done` needs an `accepted` verdict or a valid `human_adjudication` record (`MissionTracker.setHumanAdjudication`; only `partial-success` is adjudicable, and the reviewer's verdict is never rewritten). |
+| Trust model           | A required review guarantees that the branch under review cannot relax its own review. It does not guard against whoever can change the integration branch or the scripts on disk, and says nothing about review quality. Stated in full in `templates/codex-review-config.README.md`, "Trust model". |
 | Severity-gated loop   | `scripts/codex-review-loop.js` only re-iterates on high/critical findings (configurable). Low/medium are reported but never auto-fixed. |
 | Six terminal states   | `accepted`, `partial-success`, `findings-reported`, `exhausted`, `no-progress`, `skipped` — each maps to a distinct downstream action in `/apes-verify` and `/apes-build`. |
 | Provider seam (3.8.0) | `scripts/codex-providers.js` holds one adapter per reviewer CLI (`codex`, `copilot`): binary names, `buildArgs`, `preparePrompt`, `readReview`, `checkReady`. `codex-review.js` selects it from the explicit config key `provider` and applies one shared validator to every provider's output. Verdicts from different providers or models are not comparable within one mission. |
@@ -369,7 +391,7 @@ L8 introduces a new pattern: a *second* model reviews the diff produced by the *
 
 The mission verification log (`log-verification.js`) recognizes `L8` as `Adversarial Review` so L8 results land in `verification.jsonl` alongside the other levels — the evidence-packet generator's required-levels check sees it like any other.
 
-**Mission-native review state (3.4.0).** L8 review state is now surfaced in mission frontmatter via the `codex` block (schema v2). The single-shot script and the loop driver both write `last_verdict`, `last_review_path`, `unresolved_findings`, and `last_run_at` through `MissionTracker.setCodexState` — no direct frontmatter writes anywhere in the L8 stack. `/apes-build` reads `codex.last_verdict` from the mission file (rather than parsing loop stdout) to decide its post-L8 branch; `/apes-status` renders the verdict and unresolved-finding count for missions in `doing/` and `review/`. Setting `codex.required: true` on a mission makes `skipped` a hard error: the loop exits non-zero and `/apes-build` refuses to advance the mission to review when Codex was unavailable. See `framework/skills/missions.md` "Codex review state" and `framework/skills/cross-model-review.md` "Mission state surface".
+**Mission-native review state (3.4.0).** L8 review state is surfaced in mission frontmatter via the `codex` block (schema v2). The single-shot script and the loop driver both write `last_verdict`, `last_review_path`, `unresolved_findings`, and `last_run_at` through `MissionTracker.setCodexState` — no direct frontmatter writes anywhere in the L8 stack. `/apes-build` reads `codex.last_verdict` from the mission file (rather than parsing loop stdout) to decide its post-L8 branch; `/apes-status` renders the verdict and unresolved-finding count for missions in `doing/` and `review/`. Setting `codex.required: true` on a mission makes `skipped` a hard error: the loop exits non-zero and `/apes-build` refuses to advance the mission to review when the reviewer was unavailable. It also gates `review → done` (see "Required reviews" above). See `framework/skills/missions.md` "Codex review state" and `framework/skills/cross-model-review.md` "Mission state surface".
 
 ---
 
@@ -434,11 +456,12 @@ Claude Code's Tasks API replaces v1's manual STATE.md and PLAN.md:
 
 ---
 
-## File Inventory (57 files)
+## File Inventory (91 shipped files)
 
 ```
 framework/
 ├── settings.json                    # Hooks, permissions, MCP, env
+├── settings.README.md               # Permission policy rationale (installed beside settings.json)
 ├── lib/                             # Library layer — canonical mission API
 │   ├── mission-schema.js            # Frozen constants + validation + migration
 │   ├── mission-parser.js            # Frontmatter / body / acceptance / workpad parsing
@@ -481,8 +504,9 @@ framework/
 │   ├── evidence-packets.md          # Evidence packet format
 │   ├── cross-model-review.md        # L8 consumer protocol
 │   └── README.md
-├── scripts/                         # 19 hook + helper scripts
+├── scripts/                         # 29 shipped hook + helper scripts (tests and fixtures do not ship)
 │   ├── guard-main-branch.sh
+│   ├── guard-forbidden-commands.sh  # PreToolUse (Bash) deny backstop
 │   ├── run-hook.js                  # Runs a guard with a bash that works; --blocking exits 2 when none does (4.1.0)
 │   ├── hook-format-and-stage.sh
 │   ├── hook-typecheck.sh
@@ -495,11 +519,18 @@ framework/
 │   ├── check-structure.sh
 │   ├── metrics-init.sh
 │   ├── metrics-update.sh
-│   ├── mission-cli.js               # Thin CLI wrapper around MissionTracker (JSON I/O)
+│   ├── metrics-summary.js           # Renders the /apes-metrics session block
+│   ├── mission-cli.js               # Thin CLI wrapper around MissionTracker (JSON I/O); record-merge
+│   ├── mission-next.js              # Next unblocked mission in todo/
+│   ├── mission-filter.js            # Filter the mission list by phase / label
+│   ├── mission-dashboard.js         # /apes-status dashboard
+│   ├── json-field.js                # Print one field of a JSON document
 │   ├── mission-worktree.js          # Worktree create/sync/remove/list (Node, zero-dep)
 │   ├── log-verification.js          # Recognizes L0–L8; graceful when no active mission
 │   ├── evidence-packet.js           # Generate the proof-of-work bundle
 │   ├── codex-check.js               # L8 — prerequisite check + capability cache
+│   ├── codex-config.js              # L8 — shared config loader
+│   ├── codex-envelope.js            # L8 — result classifier for /apes-verify
 │   ├── codex-review.js              # L8 — single-shot review primitive
 │   ├── codex-providers.js           # L8 — reviewer-CLI adapters (codex, copilot)
 │   └── codex-review-loop.js         # L8 — review-fix-review loop driver
@@ -507,7 +538,7 @@ framework/
 │   ├── weekly-quality.yml
 │   ├── dependency-audit.yml
 │   └── post-merge-verify.yml
-├── templates/                       # 13 templates
+├── templates/                       # 14 templates
 │   ├── CLAUDE-TEMPLATE.md
 │   ├── PRD-TEMPLATE.md
 │   ├── ROADMAP-TEMPLATE.md          # Phases + auto-tracked missions
@@ -517,10 +548,11 @@ framework/
 │   ├── architecture-rules-template.md
 │   ├── pipeline-test-scenario.md
 │   ├── multi-repo-config.json
+│   ├── project-config.json          # integration_branch (copied to .dos-apes/ on init)
 │   ├── codex-review-config.json     # L8 config template (copied to .dos-apes/ on init)
 │   ├── codex-review-config.README.md
 │   ├── codex-review-prompt.md       # Reviewer prompt template (placeholders)
-│   └── codex-review-schema.json     # JSON schema for Codex structured output
+│   └── codex-review-schema.json     # JSON schema for the reviewer's structured output
 └── claude-desktop-skills/           # 4 authoring skills (Claude Desktop side)
     ├── dos-apes-authoring.md        # Parent router skill
     ├── authoring-prd-missions.md    # Greenfield PRD workflow
@@ -551,6 +583,7 @@ Plus: `bin/cli.js`, `package.json`, `assets/banner.txt`, `README.md`, `LICENSE`
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 4.1.1 | 2026-12 | Documentation only (M-0016). README rewritten as a guide to the current release; stale counts and statements corrected here and in `framework/skills/README.md`. No code change. M-0015 closed out. |
 | 4.1.0 | 2026-12 | Hook runner and repository CI (M-0015). The two PreToolUse guards are launched as `node scripts/run-hook.js --blocking scripts/<guard>.sh` instead of `bash scripts/<guard>.sh`: a `bash` on PATH that cannot run anything (the WSL launcher with no usable distribution) made the hook exit 1, which Claude Code does not treat as a block, so the guards failed open. `run-hook.js` picks a bash that passes `bash -c "echo ok"` (Windows: `CLAUDE_CODE_GIT_BASH_PATH`, then Git for Windows' bash derived from git's location, then PATH) and exits 2 when there is none. Existing installs keep their old hook lines; the CHANGELOG gives the two lines to paste. The other hooks are unchanged. This repository gets its own CI, `.github/workflows/test.yml` (`npm test` on pull requests and pushes to `main`; ubuntu-latest and windows-latest; Node 22 and 24; not shipped) (M-0010). M-0014 closed out with the first real `record-merge`. |
 | 4.0.0 | 2026-12 | Merge provenance, integration branch, one review-target resolver (M-0014). **Breaking:** `review → done` needs a valid `merge` block, written only by `mission-cli.js record-merge <id> [--commit <sha>]` (verified by content: `git merge-tree --write-tree` of the branch tip onto the candidate's first parent must reproduce the candidate's tree) or `record-merge <id> --none --reason`; a mission in review at upgrade needs one of the two before it can close. `.dos-apes/project-config.json` names the `integration_branch` (`lib/project-config.js`), used for worktree bases, sync, evidence diffs and the review base (`base_source`). `lib/review-target.js` resolves the mission file (invoking worktree, then project root) and the review head (`workspace.branch`, declared worktree root, project root; the invoking checkout's HEAD without a mission; a merged mission is not reviewable) for `codex-review.js`, `codex-review-loop.js` and `log-verification.js`; records carry `mission_source` and `head_source`; the L8 log entry goes to the reviewed mission, not the active one; a worktree can tighten its review but not relax it; a `codex.required` review takes settings, prompt and schema from the base revision or is refused, and is diffed against the integration branch only; the loop's fix step runs in the checkout under review (`fix_cwd_source`); shipped commands no longer pin `--base main`. M-0013 closed out. |
 | 3.9.0 | 2026-12 | Review contract from the base revision (M-0013). `codex-review.js` reads the prompt template and the review schema from the merge-base when they are tracked there, else from the working tree, each file on its own; `--contract working-tree` forces the working tree and is refused for a mission with `codex.required`; every review record carries `contract_source` (`base`, `working-tree` or `mixed`). M-0012 closed out. The planned `agy` (Antigravity CLI) provider was not built: in a headless canary run with `--sandbox` and no permission flags, agy 1.5.24 wrote a file and ran a shell command, so it cannot be used as a read-only reviewer. |

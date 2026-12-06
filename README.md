@@ -36,7 +36,7 @@
 
 **Feed it a PRD. Walk away. Come back to a shipped product.**
 
-Dos Apes is a software engineering framework for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) that turns ideas into production-ready applications. It uses Agent Teams for multi-agent orchestration, a 9-level verification pyramid for quality enforcement (now including opt-in cross-model review via the Codex CLI), and automated hooks for deterministic code review — so you can focus on product decisions while Claude handles the engineering.
+Dos Apes is a software engineering framework for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) that turns ideas into production-ready applications. It uses Agent Teams for multi-agent orchestration, a 9-level verification pyramid for quality enforcement (including opt-in cross-model review by a second model), and automated hooks for deterministic code review — so you can focus on product decisions while Claude handles the engineering.
 
 ```bash
 npx dos-apes-super-agent
@@ -50,18 +50,28 @@ npx dos-apes-super-agent
 
 - [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/getting-started) installed and authenticated
 - Node.js 18+
-- Git
+- Git. Mission worktrees need 2.20 or newer; recording a merge (`record-merge`) needs 2.38 or newer
+- On Windows: [Git for Windows](https://git-scm.com/download/win). The hooks are bash scripts and run under Git Bash; see [Windows](#windows)
 
-#### Optional: Codex CLI (for L8 Adversarial Review)
+#### Optional: a reviewer CLI (for L8 Adversarial Review)
 
-L8 — cross-model review of your diff via OpenAI's Codex CLI — is **opt-in and disabled by default**. The framework runs end-to-end without it. If you want to enable it:
+L8 is a review of your diff by a second model, run through an external CLI. It is **opt-in and disabled by default**; the framework runs end to end without it. Two reviewer CLIs are supported, chosen with the `provider` key in `.dos-apes/codex-review-config.json`:
+
+| `provider` | CLI | Ready when |
+|------------|-----|------------|
+| `"codex"` (default) | OpenAI Codex CLI | `node scripts/codex-check.js` prints `{ "ok": true }` |
+| `"copilot"` | GitHub Copilot CLI | `copilot --version` answers, and you are signed in |
+
+For Codex, install the CLI and sign in once per machine (auth is your ChatGPT account, no API key):
 
 ```bash
 npm install -g @openai/codex
 codex login
 ```
 
-No API key required — auth is via your ChatGPT account. The default reviewer model for new installations is **`gpt-6.1-sol`** with `reasoning_effort: high` — an explicit model ID, never a floating "latest" alias, so a review stays attributable to a known model. The installer never overwrites an existing `.dos-apes/codex-review-config.json`, so projects that already pin a model keep it. Don't configure `gpt-5-codex` — that slug silently drops `--output-schema`, which breaks the structured-findings parser; the prerequisite check (`scripts/codex-check.js`) verifies the configured model actually honors structured outputs before letting the review run.
+The default reviewer model for a new installation is **`gpt-6.1-sol`** with `reasoning_effort: high`: an explicit model ID, never a floating "latest" alias, so a review stays attributable to a known model. The installer never overwrites an existing `.dos-apes/codex-review-config.json`, so a project that already names a model keeps it. Don't configure `gpt-5-codex`: that slug silently drops `--output-schema`, which breaks the structured-findings parser. The prerequisite check (`scripts/codex-check.js`) verifies that the configured model honors structured outputs before a review runs.
+
+Gemini through the Antigravity CLI (`agy`) is **not supported**. See [Cross-Model Review (L8)](#cross-model-review-l8) for the reason.
 
 ### Install
 
@@ -203,7 +213,7 @@ Missions are atomic; **roadmap phases** are strategic. A phase says "where we're
 # 4. Submit for review (move into review/), reviewer reads the packet
 /apes-mission move M-0001 review
 
-# 5. After the PR is merged: record the merge, then close (4.0.0)
+# 5. After the PR is merged: record the merge, then close
 node scripts/mission-cli.js record-merge M-0001
 /apes-mission move M-0001 done
 ```
@@ -226,7 +236,62 @@ todo ──▶ doing ──▶ review ──▶ done
 any state ──▶ canceled  (except done; done is terminal)
 ```
 
-Every transition has preconditions: dependencies must be `done` to leave `todo`; required verification levels must show `pass` to leave `doing`; an evidence packet must exist to leave `review`. The framework refuses transitions that skip those gates.
+Every transition has preconditions:
+
+| Transition | Precondition | Checked by |
+|------------|--------------|------------|
+| `todo → doing` | Every `depends_on` mission is in `done/` | `/apes-mission move` |
+| `doing → review` | Every level in `verification.required_levels` has a passing entry in the verification log | `scripts/evidence-packet.js`, which refuses to generate a packet otherwise |
+| `review → done` | An evidence packet exists | `/apes-mission move` |
+| `review → done` | A valid `merge` block is recorded (see [Closing a mission](#closing-a-mission)) | `mission-cli.js move`: refused without one |
+| `review → done` | When the mission sets `codex.required: true`: an `accepted` L8 verdict or a valid human adjudication (see [Required reviews](#required-reviews-and-human-adjudication)) | `mission-cli.js move`: refused without one |
+
+The last two are enforced in the mission library itself, so no command or script can move a mission to `done` around them.
+
+### Closing a mission
+
+A mission cannot move to `done` until it records how it left review. Four steps, in this order:
+
+1. **Merge** the mission's pull request into the integration branch, and pull that branch locally.
+2. **Record the merge:**
+
+   ```bash
+   node scripts/mission-cli.js record-merge M-0001                 # the integration branch's tip is the merge
+   node scripts/mission-cli.js record-merge M-0001 --commit <sha>  # other work has landed since
+   ```
+
+3. **Move the mission to done:** `/apes-mission move M-0001 done`.
+4. **Delete the branch**, if you want to, and only now.
+
+`record-merge` does not take your word for it. It replays the mission branch onto the parent of the commit you name (`git merge-tree --write-tree`) and records the merge only when that reproduces the commit's tree exactly. This works for squash merges, merge commits and fast-forwards. It needs the mission branch to still exist, which is why deleting the branch comes last. The branch is taken from the mission's `workspace.branch` and the integration branch from project config; no flag supplies either. If it refuses right after you merged on the host, the usual cause is a local integration branch that has not been pulled, and the message says so.
+
+**Closing without a merge.** A mission that was superseded, abandoned after review, or whose merge cannot be reproduced (the branch changed after merging, was merged only in part, or is already deleted) records that instead. The reason is required:
+
+```bash
+node scripts/mission-cli.js record-merge M-0001 --none --reason "superseded by M-0042"
+/apes-mission move M-0001 done
+```
+
+Either command writes a `merge` block into the mission's frontmatter. Nothing else can write that block. Run any L8 review before recording the merge: a mission recorded as merged is no longer reviewable.
+
+### Integration branch
+
+The integration branch is the branch mission branches are cut from and merged back into. It is set in `.dos-apes/project-config.json`, which has one key:
+
+```json
+{
+  "integration_branch": "main"
+}
+```
+
+The installer creates this file naming `main` when it is absent. If the file or the key is missing, the default is `main`. Change the value if your team integrates on another branch (`develop`, `trunk`). It is used for:
+
+- the base a mission worktree is cut from, and what `mission-worktree.js sync` rebases on;
+- the diff in an evidence packet;
+- the base an L8 review is diffed against;
+- the branch `record-merge` checks the merge commit against.
+
+Everywhere, the local branch is tried first, then `origin/<branch>`. The value must be a plain branch name (letters, digits, `.`, `_`, `/`, `-`, not starting with `-`); anything else is refused. The file is always read from the main checkout, never from a mission worktree, so a branch cannot choose the base it is reviewed against.
 
 ---
 
@@ -250,6 +315,13 @@ Every transition has preconditions: dependencies must be `done` to leave `todo`;
 | `/apes-mission workpad <M-NNNN> "<note>"` | Append a timestamped workpad entry |
 | `/apes-evidence <M-NNNN>` | Generate the evidence packet (proof-of-work bundle for review) |
 
+Two closeout steps are run as scripts, not slash commands:
+
+| Script | Purpose |
+|--------|---------|
+| `node scripts/mission-cli.js record-merge <M-NNNN> [--commit <sha>]` | Verify and record the merge of the mission branch |
+| `node scripts/mission-cli.js record-merge <M-NNNN> --none --reason "<text>"` | Record that the mission closed without a merge |
+
 ### Brownfield
 
 | Command | Purpose |
@@ -268,7 +340,7 @@ Every transition has preconditions: dependencies must be `done` to leave `todo`;
 | `/apes-test-visual` | Visual regression screenshot testing |
 | `/apes-test-a11y` | WCAG 2.1 AA accessibility audit |
 | `/apes-security-scan` | Full security pipeline (npm audit, secrets, OWASP) |
-| `/apes-codex-review` | L8 — cross-model review via Codex CLI (opt-in). `--loop` for the review-fix-review feedback loop; `--enable` / `--disable` / `--status` for config management |
+| `/apes-codex-review` | L8: cross-model review by the configured reviewer CLI (opt-in). `--loop` for the review-fix-review feedback loop; `--mission <M-NNNN>` to review one mission; `--enable` / `--disable` / `--status` for config management |
 
 ### Maintenance
 
@@ -303,7 +375,7 @@ Every transition has preconditions: dependencies must be `done` to leave `todo`;
 Every task must pass before commit. Hooks enforce L0–L2.5 automatically.
 
 ```
-L8  Adversarial Review   ← Cross-model review via Codex CLI (opt-in, fails open)
+L8  Adversarial Review   ← Cross-model review by a second model (opt-in, fails open)
 L7  Visual Regression    ← Screenshot diff against baselines
 L6  E2E / Browser        ← Playwright + agent-browser
 L5  Security Scan        ← npm audit + gitleaks + semgrep
@@ -316,7 +388,7 @@ L0.5 Auto Code Review    ← Fires on every Stop (automatic)
 L0  Build                ← Does it compile?
 ```
 
-**L0–L2.5** are deterministic — hooks fire on every file edit regardless of agent behavior. **L3–L5** are automated via scripts. **L6–L7** run automatically when `playwright.config.ts/js` exists in your project. When Playwright isn't configured, the tester uses Playwright MCP tools as a fallback — opening the app, navigating routes, and taking screenshots for evidence. Either way, browser verification is part of every build and feature flow. **L8** is in its own "External" tier — it requires the Codex CLI, runs only when explicitly enabled in `.dos-apes/codex-review-config.json`, and **fails open**: a Codex problem (offline, unauthenticated, disabled) never fails the pyramid. Findings surface to the user as input to a separate fix loop.
+**L0–L2.5** are deterministic — hooks fire on every file edit regardless of agent behavior. **L3–L5** are automated via scripts. **L6–L7** run automatically when `playwright.config.ts/js` exists in your project. When Playwright isn't configured, the tester uses Playwright MCP tools as a fallback — opening the app, navigating routes, and taking screenshots for evidence. Either way, browser verification is part of every build and feature flow. **L8** is in its own "External" tier: it needs a reviewer CLI (Codex or Copilot), runs only when explicitly enabled in `.dos-apes/codex-review-config.json`, and **fails open**: a reviewer that is offline, unauthenticated or disabled never fails the pyramid. Findings surface to the user as input to a separate fix loop. The one exception is a mission that sets `codex.required: true`, where a review that did not run is an error; see [Required reviews](#required-reviews-and-human-adjudication).
 
 ---
 
@@ -324,7 +396,7 @@ L0  Build                ← Does it compile?
 
 ### Role-Based Agent Teams
 
-Each `/apes-build` run assembles a role-based team. 11 skill files provide domain expertise:
+Each `/apes-build` run assembles a role-based team. 15 skill files provide domain expertise:
 
 | Skill | Domain |
 |-------|--------|
@@ -339,26 +411,83 @@ Each `/apes-build` run assembles a role-based team. 11 skill files provide domai
 | `review.md` | Confidence-based code review, security audit |
 | `observability.md` | Structured logging, performance verification, health checks |
 | `devops.md` | Deployment pipelines, environments, platform config |
-| `cross-model-review.md` | L8 consumer protocol: triage Codex findings, address by severity gate, terminal states for the review-fix-review loop |
+| `missions.md` | Mission file format, lifecycle, merge record, the `codex` block and human adjudication |
+| `worktrees.md` | Mission worktree management |
+| `evidence-packets.md` | Evidence packet format and review |
+| `cross-model-review.md` | L8 consumer protocol: triage reviewer findings, address by severity gate, terminal states for the review-fix-review loop |
 
 Commands assemble the right team. `/apes-build` spawns lead + architect + builder + tester + reviewer. `/apes-fix` spawns a focused debugger + tester pair. Each role has defined handoff gates — work doesn't proceed until the gate passes.
 
 ### Cross-Model Review (L8)
 
-L8 is opt-in cross-model review. A second model (Codex CLI, default `gpt-6.1-sol`) reads the diff produced by the first model (Claude) and emits structured findings against a JSON schema. Two different models catching each other's blind spots is more robust than one model reviewing its own work.
+L8 is opt-in cross-model review. A second model reads the diff produced by the first model (Claude) and returns structured findings against a JSON schema. Two different models catching each other's blind spots is more robust than one model reviewing its own work.
 
-**The contract:**
+**The basics:**
 
-- **Opt-in.** Disabled by default. Flip via `/apes-codex-review --enable` or by editing `.dos-apes/codex-review-config.json`.
-- **Capability-gated.** `scripts/codex-check.js` runs an actual `--output-schema` round-trip against the configured model and caches the result for 24 hours. The configured model must honor structured outputs or the review refuses to run. (The notorious `gpt-5-codex` slug silently drops the flag and is rejected at this stage.)
-- **Fails open.** Codex offline, unauthenticated, or rate-limited never fails the pyramid. The check returns a `skipped` JSON envelope and the surrounding command continues.
-- **Severity-gated loop.** The `--loop` form addresses only `high`/`critical` findings (configurable). `low`/`medium` findings are reported but never auto-fixed — left for human review by design.
-- **ChatGPT account auth.** No API key. `codex login` once per machine.
-- **Choice of reviewer CLI (3.8.0).** `"provider": "codex"` (default) or `"provider": "copilot"` (GitHub Copilot CLI) in the config — explicit, never inferred from the model name. Reviewer settings are read from the base revision, so a branch cannot pick its own reviewer, and every review record names the provider, model and effort that produced it. Verdicts from different providers or models are not comparable within one mission.
+- **Opt-in.** Disabled by default. Turn it on with `/apes-codex-review --enable` or by setting `"enabled": true` in `.dos-apes/codex-review-config.json`.
+- **Read-only.** The reviewer never changes files. `sandbox` must be `read-only`; a config naming anything else refuses the run. Fixes are made by Claude Code, under the normal hooks.
+- **Fails open.** A reviewer that is missing, unauthenticated or not ready is reported as `skipped` and the surrounding command continues. A review that starts and then fails exits 1 with a JSON line naming the kind of failure (`launch_failed`, `timeout`, `terminated`, `input_too_large`, `nonzero_exit`, `invalid_output`).
+- **Severity-gated loop.** `/apes-codex-review --loop` addresses only `high` and `critical` findings (`loop_on_severity`), for at most `max_iterations` passes (default 3). `low` and `medium` findings are reported, never auto-fixed.
+- **Recorded.** Each review is written to `.dos-apes/codex-reviews/`, and the latest verdict and unresolved-finding count go into the mission's `codex` frontmatter block, which `/apes-status` shows.
 
-The prompt template, schema, and config all live in `.dos-apes/` so users can customize per project. The consumer protocol — how to read findings, prioritize fixes, and decide when to stop the loop — lives in `cross-model-review.md`.
+#### Choosing the reviewer
 
-**Codex review state is now visible on the mission board (3.4.0).** `/apes-status` shows the latest verdict and unresolved-finding count for each active mission, sourced from the `codex` block in mission frontmatter (schema v2). Both `codex-review.js` (single-shot) and `codex-review-loop.js` write their terminal state into the mission file via `MissionTracker.setCodexState`, so the same surface drives `/apes-build`'s post-L8 branching, `/apes-status`'s dashboard, and any custom command that wants to reason about review history. Set `codex.required: true` on a mission to make the loop refuse to terminate with `skipped` when Codex is unavailable — useful for missions that genuinely depend on adversarial review before merge. See `framework/skills/missions.md` "Codex review state" for the field reference.
+`provider` in `.dos-apes/codex-review-config.json` selects the reviewer CLI. It is explicit and matched exactly, never inferred from the model name; an unknown value refuses the run.
+
+| `provider` | Reviewer | Notes |
+|------------|----------|-------|
+| `"codex"` | OpenAI Codex CLI | The default, also when the key is absent. `scripts/codex-check.js` runs a real `--output-schema` round-trip against the configured model and caches the result for 24 hours |
+| `"copilot"` | GitHub Copilot CLI | Run with no tools available. It has no schema flag, so the schema is appended to the prompt and the reply is validated afterwards. Readiness is `copilot --version`, which does not prove you are signed in or that the model exists |
+
+Set `model` to an ID the chosen provider serves; the default `gpt-6.1-sol` is a Codex model. Every review record names the `provider`, `model` and `effort_used` that produced it. **Verdicts from different providers or models are not comparable within one mission**: pick one and keep it until the mission is done.
+
+**Gemini via `agy` is not supported.** A reviewer must not be able to change anything. In a canary run the Antigravity CLI (agy 1.5.24), started headless with `--sandbox` and without any permission-skipping flag, wrote a file and ran a shell command when the prompt asked it to. There is no way to run it that cannot write, so there is no adapter. The providers are `codex` and `copilot`.
+
+#### Where a review's inputs come from
+
+A branch under review should not be able to choose its own reviewer or rewrite what the reviewer is asked. So `codex-review.js` reads its inputs from the **base revision** (the merge-base of the diff base and the reviewed branch), not from the branch:
+
+| Input | File | Read from |
+|-------|------|-----------|
+| Reviewer settings: `provider`, `model`, `reasoning_effort`, `sandbox`, `timeout_seconds`, `skip_paths` | `.dos-apes/codex-review-config.json` | The base revision when the file is tracked there, else the working tree |
+| Review contract: the prompt template and the output schema | `.dos-apes/codex-review-prompt.md`, `.dos-apes/codex-review-schema.json` | The base revision, each file on its own, when tracked there; else the working tree |
+| `enabled`, `diff_base`, `max_iterations`, `loop_on_severity` | `.dos-apes/codex-review-config.json` | Always the working tree |
+| Diff base | `--base`, then `integration_branch` in `.dos-apes/project-config.json`, then `diff_base` | See [Integration branch](#integration-branch) |
+
+An edit to any of the tracked files takes effect for branches cut after it merges. A project that keeps these files out of git sees no difference: they are read from the working tree. Every record says what happened in `settings_source`, `contract_source` (`base`, `working-tree` or `mixed`) and `base_source`.
+
+To review with the working-tree prompt and schema on purpose, for example while you are changing the template itself:
+
+```bash
+node scripts/codex-review.js --contract working-tree
+```
+
+`--contract base` is the default. The flag changes the contract only; the settings still come from the base. `codex-review-loop.js` does not forward it.
+
+#### Required reviews and human adjudication
+
+Set `codex.required: true` in a mission's frontmatter when the mission must not merge without an adversarial review. It changes four things:
+
+- **The loop may not end `skipped`.** If the reviewer is unavailable the loop exits non-zero and `/apes-build` does not advance the mission to review.
+- **The inputs must come from the integration branch.** The reviewer config, the prompt template and the schema must all be tracked at the base revision; if one is not, the run is refused and names the file. The diff base is the integration branch only: `diff_base` is ignored and a `--base` naming another commit is refused. `--contract working-tree` is refused.
+- **No weaker review.** If the Codex CLI rejects the configured reasoning effort the run fails; it is not retried at the CLI's default.
+- **`review → done` is gated.** The mission cannot move to `done` unless the reviewer's verdict is `accepted`, or a human has recorded an adjudication.
+
+A value of `codex.required` that is not a boolean is treated as required and refuses the move to `done` until it is corrected.
+
+**Human adjudication** is the governed way out when a review ran to completion, every critical and high finding is resolved, and only disclosed low or medium findings remain (verdict `partial-success`). A human records, in a top-level `human_adjudication` block, who accepted the residual findings, when, how many remain by severity, and which obligations were accepted. It is written with `MissionTracker.setHumanAdjudication(id, record)`, not by hand, and there is no CLI verb or slash command for it: it is a human decision, not a step for the agent. The rules:
+
+- Only `partial-success` can be adjudicated. Every other non-accepted verdict means the review is unfinished.
+- The reviewer's verdict is never rewritten. `codex.last_verdict` stays what the reviewer said; the adjudication sits beside it.
+- It goes stale on purpose. If the review is run again and the verdict or the finding count changes, the adjudication stops validating and stops unblocking `done`.
+
+See `.claude/skills/missions.md`, "The `required: true` completion gate", for the field reference.
+
+#### Trust model
+
+A required review guarantees one thing: the branch under review cannot relax its own review. The reviewer settings, the prompt, the schema and the diff base all come from the integration branch, and a mismatch is a refusal, not a fallback. It does not guard against the repository's owner. The runner, the adapters and every input live in the same repository, so whoever can change the integration branch, or the scripts on disk, can change the review. Without worktrees the branch is the working copy, so the scripts that run are the branch's own. And it says nothing about the quality of the review itself. Each record carries `base_sha`, `base_source`, `settings_source`, `contract_source`, `mission_source`, `head_source`, `head_sha` and `head_ref`, so a human can check where each input came from and exactly what was reviewed. A review that is not required keeps its working-tree fallbacks and makes no such guarantee. The full statement is in `.dos-apes/codex-review-config.README.md`, "Trust model" and "Known limits".
+
+The prompt template, schema and config all live in `.dos-apes/` so they can be customized per project. The consumer protocol (how to read findings, prioritize fixes, and decide when to stop the loop) lives in `cross-model-review.md`.
 
 > **⚠️ Windows users:** the JSON files at `.dos-apes/codex-review-config.json`, `.dos-apes/codex-review-schema.json`, and the Markdown at `.dos-apes/codex-review-prompt.md` must be written **without a UTF-8 byte-order mark**. PowerShell's default `Out-File -Encoding utf8` writes a BOM that breaks the Codex CLI's JSON parsing. Edit these files in your IDE (VS Code's default UTF-8 is BOM-free), or if you must script changes use `[System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))`. The framework's installer and the `node` scripts always write BOM-free.
 
@@ -368,18 +497,66 @@ These fire automatically — no agent cooperation required:
 
 | Hook | Trigger | Action |
 |------|---------|--------|
-| `guard-main-branch.sh` | PreToolUse (Edit/Write) | Blocks edits on main branch |
-| `run-hook.js` | Launches the two PreToolUse guards | Runs the guard with a bash that actually works; with none, blocks (exit 2) instead of failing open |
+| `guard-main-branch.sh` | PreToolUse (Edit/Write) | Blocks edits to files in a checkout that is on `main` or `master` |
+| `guard-forbidden-commands.sh` | PreToolUse (Bash) | Blocks npm registry mutation, force pushes, remote branch deletion and recursive-force `rm` aimed at `/`, `~` or `..`, in any spelling |
+| `run-hook.js` | Launches the two guards above | Runs the guard with a bash that actually works; if the guard cannot run, blocks instead of letting the call through |
+| `hook-format-and-stage.sh` | PostToolUse (Edit/Write) | Formats the file and stages it |
+| `hook-typecheck.sh` | PostToolUse (Edit/Write) | TypeScript check on `.ts`/`.tsx` files |
+| `check-structure.sh` | PostToolUse (Edit/Write) | Architectural boundary enforcement |
+| `hook-test-related.sh` | PostToolUse (Edit/Write) | Runs related tests when a test file changes |
 | `track-modified-files.sh` | PostToolUse (Edit/Write) | Tracks files for auto-review |
+| `metrics-update.sh` | PostToolUse (Edit/Write) | Updates file modification counts |
+| `metrics-init.sh` | SessionStart | Initializes metrics tracking |
 | `check-coverage.sh` | On verify | Enforces 80% coverage threshold |
 | `check-secrets.sh` | On verify | Detects leaked secrets (gitleaks) |
-| `metrics-init.sh` | SessionStart | Initializes metrics tracking |
-| `metrics-update.sh` | PostToolUse | Updates file modification counts |
 | `check-doc-drift.sh` | On verify | Warns when source changes without doc updates |
 | `check-task-gates.sh` | Explicit (orchestrator) | Enforces state machine transitions |
-| `check-structure.sh` | PostToolUse (Edit/Write) | Architectural boundary enforcement |
 
-TypeScript checking, test running, and auto-formatting also fire as PostToolUse hooks (configured in `settings.json`). All PostToolUse hooks include safety nets (`|| true`) to prevent cascading failures when bash can't start (common on Windows).
+The hooks fall into two groups, and they fail differently on purpose.
+
+**The two PreToolUse guards fail closed.** They are launched through `scripts/run-hook.js`:
+
+```json
+"command": "node scripts/run-hook.js --blocking scripts/guard-main-branch.sh",
+"command": "node scripts/run-hook.js --blocking scripts/guard-forbidden-commands.sh",
+```
+
+Claude Code blocks a tool call only when a hook exits 2; exit 1 is a non-blocking error and the call goes ahead. A guard launched as plain `bash scripts/<guard>.sh` therefore lets everything through when the `bash` first on PATH cannot run anything, which is the case on Windows when `C:\Windows\System32\bash.exe` (the WSL launcher) comes before Git Bash and no WSL distribution is installed. `run-hook.js` looks for a bash that really works (each candidate must run `bash -c "echo ok"`) and, with `--blocking`, exits 0 only when the guard exits 0. No working bash, a missing guard script, a guard that is killed or exits with any other code: exit 2, with a one-line reason. A guard that cannot run blocks.
+
+**The other hooks fail open.** Formatting, type checking, related tests, file tracking and metrics keep the form `bash scripts/<name>.sh 2>/dev/null || true`. They are advisory: when bash cannot start they do nothing, and the edit proceeds.
+
+**Upgrading an existing install.** The installer never overwrites `.claude/settings.json`, so an install made before the launcher existed keeps the old guard lines, and with them the fail-open behaviour. To move it:
+
+1. Re-run the installer (`npx dos-apes-super-agent --local`). It copies `scripts/run-hook.js` and leaves `.claude/settings.json` alone.
+2. In `.claude/settings.json`, under `hooks.PreToolUse`, replace the two guard `command` values. Old:
+
+   ```json
+   "command": "bash scripts/guard-main-branch.sh",
+   "command": "bash scripts/guard-forbidden-commands.sh",
+   ```
+
+   New (paste these two lines over them):
+
+   ```json
+   "command": "node scripts/run-hook.js --blocking scripts/guard-main-branch.sh",
+   "command": "node scripts/run-hook.js --blocking scripts/guard-forbidden-commands.sh",
+   ```
+
+   Leave `type`, `timeout` and every other hook as they are. The shipped policy denies the agent edits to `.claude/settings.json`, so this is a change you make yourself.
+
+#### Windows
+
+- **Git for Windows is required.** Claude Code runs hook commands through Git Bash on Windows. Without it, Claude Code uses its PowerShell tool, where neither the `Bash(...)` permission rules nor the Bash guard hook apply: the shipped policy does not cover PowerShell-tool sessions.
+- **Which bash the guards use.** `run-hook.js` tries, in order: `CLAUDE_CODE_GIT_BASH_PATH` when it names a file; Git for Windows' own bash, found from where `git.exe` is on PATH; then every `bash.exe` on PATH. The WSL launcher is skipped unless it can actually run a command.
+- **Git Bash in an unusual place.** Set `CLAUDE_CODE_GIT_BASH_PATH`, the variable Claude Code itself uses, in your settings `env`:
+
+  ```json
+  { "env": { "CLAUDE_CODE_GIT_BASH_PATH": "D:\\tools\\git\\bin\\bash.exe" } }
+  ```
+
+- **With no working bash at all, every Edit, Write and Bash call is blocked**, with a line starting `run-hook: no working POSIX bash`. That is the guards failing closed. Install Git for Windows or set the variable above.
+
+The permission policy behind the guards is explained in `.claude/settings.README.md`.
 
 ### What Gets Installed
 
@@ -422,13 +599,17 @@ project-root/
 │   │   ├── worktrees.md         # Mission worktree management
 │   │   ├── evidence-packets.md  # Evidence packet format and review
 │   │   └── cross-model-review.md # L8 consumer protocol (triage / fix / terminal states)
-│   └── settings.json            # Hooks, permissions, MCP servers
+│   ├── settings.json            # Hooks, permissions, MCP servers
+│   └── settings.README.md       # Why the permission policy is what it is
 ├── lib/                         # Library layer — canonical mission API
 │   ├── mission-schema.js        # Frozen constants + validation + migration framework
 │   ├── mission-parser.js        # Frontmatter / body / acceptance / workpad parsing
-│   └── mission-tracker.js       # MissionTracker — identity, state, deps, workpad, authoring
-├── scripts/                     # 19 hook + helper scripts
+│   ├── mission-tracker.js       # MissionTracker — identity, state, deps, workpad, authoring, merge record
+│   ├── project-config.js        # Reads .dos-apes/project-config.json (integration branch)
+│   └── review-target.js         # Which mission file and which head an L8 review looks at
+├── scripts/                     # 29 hook + helper scripts
 │   ├── guard-main-branch.sh
+│   ├── guard-forbidden-commands.sh
 │   ├── run-hook.js              # Runs a guard with a bash that works; blocks when none does
 │   ├── hook-format-and-stage.sh
 │   ├── hook-typecheck.sh
@@ -441,11 +622,18 @@ project-root/
 │   ├── check-structure.sh
 │   ├── metrics-init.sh
 │   ├── metrics-update.sh
-│   ├── mission-cli.js           # Thin CLI wrapper around MissionTracker (JSON I/O)
+│   ├── metrics-summary.js       # Renders the /apes-metrics session block
+│   ├── mission-cli.js           # Thin CLI wrapper around MissionTracker (JSON I/O); record-merge
 │   ├── mission-worktree.js      # Worktree create/sync/remove/list
+│   ├── mission-next.js          # Picks the next unblocked mission in todo/
+│   ├── mission-filter.js        # Filters the mission list by phase or label
+│   ├── mission-dashboard.js     # Renders the /apes-status dashboard
+│   ├── json-field.js            # Prints one field of a JSON document
 │   ├── log-verification.js      # Append run to active mission's verification.jsonl
 │   ├── evidence-packet.js       # Generate the proof-of-work bundle
 │   ├── codex-check.js           # L8 prerequisite check (CLI + auth + structured-output capability)
+│   ├── codex-config.js          # L8 config loader
+│   ├── codex-envelope.js        # L8 result classifier used by /apes-verify
 │   ├── codex-review.js          # L8 single-shot review primitive
 │   ├── codex-providers.js       # L8 reviewer-CLI adapters (codex, copilot)
 │   └── codex-review-loop.js     # L8 review-fix-review loop driver
@@ -460,19 +648,23 @@ project-root/
 │       ├── review/
 │       ├── done/
 │       └── canceled/
-├── .dos-apes/                   # L8 config + capability cache + review history (created on init)
+├── .dos-apes/                   # Project config, L8 config + capability cache + review history
+│   ├── project-config.json           # integration_branch (default "main")
 │   ├── codex-review-config.json      # enabled flag, provider, model, severity gate, skip globs
 │   ├── codex-review-config.README.md # field-by-field documentation
 │   ├── codex-review-prompt.md        # reviewer prompt template (placeholders for diff/mission)
-│   ├── codex-review-schema.json      # JSON schema Codex must conform to
+│   ├── codex-review-schema.json      # JSON schema the reviewer's answer must conform to
 │   ├── codex-capabilities.json       # 24h-TTL readiness cache, keyed by provider + model
 │   └── codex-reviews/                # per-iteration packets + result.json (audit trail)
 ├── docs/templates/              # PRD, ADR, ExecPlan, mission, architecture rules
+├── claude-desktop-skills/       # 4 authoring skills to copy into a Claude Desktop project
 └── .github/workflows/           # CI workflow templates (optional)
     ├── weekly-quality.yml
     ├── dependency-audit.yml
     └── post-merge-verify.yml
 ```
+
+The installer never overwrites an existing `CLAUDE.md`, `.claude/settings.json`, `.planning/`, `.dos-apes/codex-review-config.json` or `.dos-apes/project-config.json`. With `--no-hooks`, `scripts/` and `lib/` are not installed.
 
 ---
 
@@ -501,7 +693,7 @@ Three GitHub Actions templates are installed to `.github/workflows/`:
 | `dependency-audit.yml` | Biweekly | npm audit + auto-update with test verification |
 | `post-merge-verify.yml` | On merge to main | Full verification pyramid after every merge |
 
-Skip with `npx dos-apes --no-ci`.
+Skip with `npx dos-apes-super-agent --no-ci`.
 
 ---
 
@@ -515,6 +707,31 @@ The main configuration file at `.claude/settings.json` controls:
 - **Permissions** — Allowed CLI commands (git, npm, node, etc.)
 - **MCP Servers** — Playwright MCP for browser testing
 - **Environment** — Framework version and flags
+
+The reasoning behind the permission rules, the guard hook and the Windows notes is in `.claude/settings.README.md`. The policy denies the agent edits to `.claude/settings.json`; put personal permission additions in `.claude/settings.local.json`.
+
+### .dos-apes/project-config.json
+
+One key, `integration_branch` (default `"main"`). See [Integration branch](#integration-branch).
+
+### .dos-apes/codex-review-config.json
+
+The L8 reviewer config. Defaults for a new installation:
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `false` | Master switch for L8 |
+| `provider` | `"codex"` | Reviewer CLI: `"codex"` or `"copilot"` |
+| `model` | `"gpt-6.1-sol"` | Model the reviewer is asked for |
+| `reasoning_effort` | `"high"` | `"low"`, `"medium"` or `"high"` |
+| `sandbox` | `"read-only"` | The only value accepted |
+| `max_iterations` | `3` | Cap on the review-fix-review loop |
+| `loop_on_severity` | `["high", "critical"]` | Severities that trigger another fix pass |
+| `diff_base` | `"main"` | Diff base when neither `--base` nor `integration_branch` supplies one |
+| `timeout_seconds` | `300` | Per-review timeout |
+| `skip_paths` | `node_modules/**`, `dist/**`, `build/**`, `.worktrees/**` | Globs excluded from review |
+
+Field-by-field documentation is installed beside it as `.dos-apes/codex-review-config.README.md`.
 
 ### CLAUDE.md
 
@@ -568,7 +785,7 @@ Claude must prove its work, not just claim completion. Hooks make verification a
 
 ### Skills Over Agents
 
-v1 had 12 hardcoded agents. v3 has 11 skill files that any teammate can load, plus product and orchestration roles for requirements analysis and coordination. The platform handles orchestration; the framework provides domain expertise.
+The first version had 12 hardcoded agents. The framework now has 15 skill files that any teammate can load, including product and orchestration skills for requirements analysis and coordination. The platform handles orchestration; the framework provides domain expertise.
 
 ### Hooks Over Trust
 
@@ -584,7 +801,21 @@ Slash commands must be in `.claude/commands/`. If you installed globally, they'r
 
 ### Hooks not firing
 
-Check that `scripts/` directory exists in your project root and scripts are executable. Claude Code runs hook commands through Git Bash natively on Windows; if your Git Bash is in a nonstandard location, set `CLAUDE_CODE_GIT_BASH_PATH` in your settings `env`. Without Git Bash installed, Claude Code uses the PowerShell tool and the framework's bash hooks (including the permission guard) cannot run — install [Git for Windows](https://git-scm.com/download/win). If your `.claude/settings.json` hook commands reference the retired `scripts\run-hook.cmd` wrapper (installed by earlier Windows versions), re-run the installer — it migrates them back to the plain `bash scripts/*.sh` form; the wrapper silently broke all hooks under native Git Bash execution. From 4.1.0 the two PreToolUse guards are launched as `node scripts/run-hook.js --blocking scripts/<guard>.sh`, which picks a bash that actually runs (Git for Windows' own first) and blocks when there is none; a `bash` on PATH that is the WSL launcher with no distribution used to make the guards fail open. An install made before 4.1.0 keeps its old guard lines: see "The two guards go through `scripts/run-hook.js`" in `.claude/settings.README.md` (or the 4.1.0 CHANGELOG entry) for the two lines to paste.
+Check that the `scripts/` directory exists in your project root and that the scripts are executable. On Windows, Claude Code runs hook commands through Git Bash; install [Git for Windows](https://git-scm.com/download/win), and if Git Bash is in a nonstandard location set `CLAUDE_CODE_GIT_BASH_PATH` in your settings `env`. See [Windows](#windows).
+
+If your `.claude/settings.json` hook commands reference the retired `scripts\run-hook.cmd` wrapper, re-run the installer: it rewrites them to the plain `bash scripts/*.sh` form. Then move the two guards onto `scripts/run-hook.js` as described under [Hook Scripts](#hook-scripts-deterministic-quality), "Upgrading an existing install".
+
+### Every Edit, Write and Bash call is blocked
+
+A message starting `run-hook:` means a guard could not run, and it blocked instead of letting the call through. The message names the reason: usually no working bash (install Git for Windows, or set `CLAUDE_CODE_GIT_BASH_PATH`), or a guard script missing from `scripts/` (re-run the installer).
+
+### The guards do not block anything
+
+If a write on `main` or a force push goes through, check the two guard lines under `hooks.PreToolUse` in `.claude/settings.json`. If they read `bash scripts/guard-*.sh`, the install predates the launcher; paste the two replacement lines from "Upgrading an existing install". An install made with `--no-hooks` has no guard scripts at all.
+
+### `record-merge` refuses
+
+The message says why. The common cases: the local integration branch has not been pulled since the merge (pull it); other commits have landed on it since (name the merge with `--commit <sha>`); the mission branch was deleted (restore it, or close with `--none --reason "<text>"`); git is older than 2.38.
 
 ### Playwright MCP not connecting
 
@@ -601,10 +832,11 @@ Task state transitions are enforced by `scripts/check-task-gates.sh`. If a gate 
 
 ### Coverage gate failing
 
-The default threshold is 80%. Adjust in `scripts/check-coverage.sh` or skip with:
+The default threshold is 80%. Change it with the `COVERAGE_THRESHOLD` environment variable, or pass it as the first argument:
 
 ```bash
-DOS_APES_SKIP_COVERAGE=true
+COVERAGE_THRESHOLD=70 bash scripts/check-coverage.sh
+bash scripts/check-coverage.sh 70
 ```
 
 ---
