@@ -67,8 +67,7 @@ trade-off is intentional: a backstop must never undermatch.
 
 Claude Code executes hook commands through Git Bash natively on Windows (per
 the hooks docs: "`sh -c` on macOS and Linux, Git Bash on Windows"), so the
-`bash scripts/*.sh` hook commands in settings.json work unchanged across
-platforms. If your Git Bash lives somewhere unusual and hooks fail to run, set
+hook commands in settings.json work unchanged across platforms. If your Git Bash lives somewhere unusual and hooks fail to run, set
 `CLAUDE_CODE_GIT_BASH_PATH` — the variable Claude Code itself uses to locate
 Git Bash — in your settings `env`:
 
@@ -79,6 +78,42 @@ Git Bash — in your settings `env`:
   }
 }
 ```
+
+### The two guards go through `scripts/run-hook.js`
+
+A hook line of the form `bash scripts/<guard>.sh` trusts whatever `bash` is
+first on PATH. On Windows that can be the WSL launcher
+(`C:\Windows\System32\bash.exe`) with no usable distribution: it exits 1
+without running the script. Claude Code treats exit 1 from a hook as a
+non-blocking error, so the guard **fails open** — the call it should have
+blocked goes ahead. Only exit 2 blocks.
+
+The two PreToolUse guards are therefore launched as:
+
+```
+node scripts/run-hook.js --blocking scripts/guard-main-branch.sh
+node scripts/run-hook.js --blocking scripts/guard-forbidden-commands.sh
+```
+
+`run-hook.js` finds a bash that really works: on Windows,
+`CLAUDE_CODE_GIT_BASH_PATH` when it names a file, then Git for Windows' own
+bash (derived from where `git` is installed), then every `bash.exe` on PATH;
+elsewhere, every `bash` on PATH. A candidate counts only if it runs
+`bash -c "echo ok"`, so a launcher that cannot run anything is skipped. It
+then runs the script with stdin passed through and returns the script's exit
+code. With `--blocking` it exits 0 only when the script exits 0. No working
+bash, a missing script, a script that is killed or that exits with anything
+but 0 or 2: exit 2 with a one-line reason. A guard that cannot run blocks,
+it does not pass.
+
+The other hooks (formatting, type check, metrics) keep the plain
+`bash scripts/*.sh 2>/dev/null || true` form: they are advisory and already
+fail open by design.
+
+**Existing installs keep their old hook lines**: the installer never
+overwrites `.claude/settings.json`. Re-running it copies
+`scripts/run-hook.js`; then replace the two guard `command` values in
+`.claude/settings.json` with the two lines above.
 
 **Git Bash is required for this policy on Windows.** Without it, Claude Code
 switches to the PowerShell tool, where neither the `Bash(...)` permission

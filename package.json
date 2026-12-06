@@ -1,6 +1,6 @@
 {
   "name": "dos-apes-super-agent",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "Dos Apes Super Agent Framework — PRD-to-product pipeline with role-based agent teams, gate-enforced task state machine, and 9-level verification pyramid (incl. opt-in Codex cross-model review) for Claude Code",
   "main": "bin/cli.js",
   "bin": {
@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "npm run test:lib && npm run test:cli",
-    "test:lib": "node framework/lib/mission-parser.test.js && node framework/lib/mission-tracker.test.js && node framework/lib/merge-provenance.test.js && node framework/scripts/integration-branch.test.js && node framework/scripts/review-target.test.js && node framework/scripts/codex-review.test.js && node framework/scripts/codex-review-hardening.test.js && node framework/scripts/codex-review-providers.test.js && node framework/scripts/codex-review-contract.test.js && node framework/scripts/codex-review-loop.test.js && node framework/scripts/codex-review-cwd-equivalence.test.js && node framework/scripts/codex-config.test.js && node framework/scripts/evidence-packet.test.js && node framework/scripts/guard-forbidden-commands.test.js && node framework/scripts/guard-main-branch.test.js && node framework/scripts/allowed-tools-guard.test.js && node framework/scripts/claude-md-rules.test.js && node framework/scripts/mission-closeout.test.js",
+    "test:lib": "node framework/lib/mission-parser.test.js && node framework/lib/mission-tracker.test.js && node framework/lib/merge-provenance.test.js && node framework/scripts/integration-branch.test.js && node framework/scripts/review-target.test.js && node framework/scripts/codex-review.test.js && node framework/scripts/codex-review-hardening.test.js && node framework/scripts/codex-review-providers.test.js && node framework/scripts/codex-review-contract.test.js && node framework/scripts/codex-review-loop.test.js && node framework/scripts/codex-review-cwd-equivalence.test.js && node framework/scripts/codex-config.test.js && node framework/scripts/evidence-packet.test.js && node framework/scripts/run-hook.test.js && node framework/scripts/guard-forbidden-commands.test.js && node framework/scripts/guard-main-branch.test.js && node framework/scripts/allowed-tools-guard.test.js && node framework/scripts/claude-md-rules.test.js && node framework/scripts/repo-ci.test.js && node framework/scripts/mission-closeout.test.js",
     "test:cli": "node bin/cli.test.js"
   },
   "keywords": [
@@ -65,6 +65,7 @@
     "framework/scripts/metrics-update.sh",
     "framework/scripts/mission-cli.js",
     "framework/scripts/mission-worktree.js",
+    "framework/scripts/run-hook.js",
     "framework/scripts/track-modified-files.sh",
     "framework/lib/mission-parser.js",
     "framework/lib/mission-schema.js",

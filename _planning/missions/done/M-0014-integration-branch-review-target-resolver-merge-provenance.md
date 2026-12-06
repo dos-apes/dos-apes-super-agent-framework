@@ -2,7 +2,7 @@
 id: M-0014
 schema_version: 2
 title: Integration branch, review target resolver, merge provenance
-state: review
+state: done
 created: 2026-12-05
 updated: 2026-12-05
 workspace:
@@ -13,6 +13,12 @@ verification:
     - L0
     - L1
     - L2
+merge:
+  merged: true
+  commit: ac3f73d1db79402390a9d9aa3a7d3e37b75e2e1f
+  branch_tip: 0c70cb2ac46cf5b4edf1ae8b72e9984ed134138e
+  integration_branch: main
+  merged_at: 2026-12-05T21:52:07.280Z
 ---
 
 ## Context
@@ -128,3 +134,17 @@ Builder report (Claude Code, unattended). Parts K, A, B and C landed, each in it
 
 ### 2026-12-05 20:54
 Final pass (T1-T6) landed: npm test 807 passed / 0 failed, local, Windows. The last reviewer verdict on this branch was revise (run 3: 0 critical, 2 high). Both high findings were addressed in the final pass and were not re-reviewed, by maintainer ruling. Details: _planning/M-0014-gate-report.md sections 11-13.
+
+### 2026-12-05 21:52
+2026-12-05 Reviewer confirmation (CPO review, Claude Desktop; approved
+by Allen). First gate report read in full. Read in the worktree: the
+merge-record verification, the contract loader and the base
+resolution; the resolver by outline only. The three fix passes were
+approved on the builder's reports, test counts and passing CodeQL.
+Three real Codex reviews ran; each returned revise. The last reviewer
+verdict was revise (0 critical, 2 high); both findings were addressed
+and not re-reviewed, by maintainer ruling. The merged tree equals the
+tested branch tree (c5e3f50). npm test 807 passed / 0 failed in the
+builder session, Windows only. The maintainer's own run stopped in the
+guard suite because bash resolved to the WSL launcher. Merged as
+ac3f73d, PR #32.

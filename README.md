@@ -369,6 +369,7 @@ These fire automatically — no agent cooperation required:
 | Hook | Trigger | Action |
 |------|---------|--------|
 | `guard-main-branch.sh` | PreToolUse (Edit/Write) | Blocks edits on main branch |
+| `run-hook.js` | Launches the two PreToolUse guards | Runs the guard with a bash that actually works; with none, blocks (exit 2) instead of failing open |
 | `track-modified-files.sh` | PostToolUse (Edit/Write) | Tracks files for auto-review |
 | `check-coverage.sh` | On verify | Enforces 80% coverage threshold |
 | `check-secrets.sh` | On verify | Detects leaked secrets (gitleaks) |
@@ -428,6 +429,7 @@ project-root/
 │   └── mission-tracker.js       # MissionTracker — identity, state, deps, workpad, authoring
 ├── scripts/                     # 19 hook + helper scripts
 │   ├── guard-main-branch.sh
+│   ├── run-hook.js              # Runs a guard with a bash that works; blocks when none does
 │   ├── hook-format-and-stage.sh
 │   ├── hook-typecheck.sh
 │   ├── hook-test-related.sh
@@ -582,7 +584,7 @@ Slash commands must be in `.claude/commands/`. If you installed globally, they'r
 
 ### Hooks not firing
 
-Check that `scripts/` directory exists in your project root and scripts are executable. Claude Code runs hook commands through Git Bash natively on Windows; if your Git Bash is in a nonstandard location, set `CLAUDE_CODE_GIT_BASH_PATH` in your settings `env`. Without Git Bash installed, Claude Code uses the PowerShell tool and the framework's bash hooks (including the permission guard) cannot run — install [Git for Windows](https://git-scm.com/download/win). If your `.claude/settings.json` hook commands reference the retired `scripts\run-hook.cmd` wrapper (installed by earlier Windows versions), re-run the installer — it migrates them back to the plain `bash scripts/*.sh` form; the wrapper silently broke all hooks under native Git Bash execution.
+Check that `scripts/` directory exists in your project root and scripts are executable. Claude Code runs hook commands through Git Bash natively on Windows; if your Git Bash is in a nonstandard location, set `CLAUDE_CODE_GIT_BASH_PATH` in your settings `env`. Without Git Bash installed, Claude Code uses the PowerShell tool and the framework's bash hooks (including the permission guard) cannot run — install [Git for Windows](https://git-scm.com/download/win). If your `.claude/settings.json` hook commands reference the retired `scripts\run-hook.cmd` wrapper (installed by earlier Windows versions), re-run the installer — it migrates them back to the plain `bash scripts/*.sh` form; the wrapper silently broke all hooks under native Git Bash execution. From 4.1.0 the two PreToolUse guards are launched as `node scripts/run-hook.js --blocking scripts/<guard>.sh`, which picks a bash that actually runs (Git for Windows' own first) and blocks when there is none; a `bash` on PATH that is the WSL launcher with no distribution used to make the guards fail open. An install made before 4.1.0 keeps its old guard lines: see "The two guards go through `scripts/run-hook.js`" in `.claude/settings.README.md` (or the 4.1.0 CHANGELOG entry) for the two lines to paste.
 
 ### Playwright MCP not connecting
 

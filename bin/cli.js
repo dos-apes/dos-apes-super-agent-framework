@@ -429,8 +429,10 @@ function customizeSettings(config, frameworkDir = FRAMEWORK_DIR) {
     settings.env.DOS_APES_VERSION = VERSION;
   }
 
-  // Hook commands ship in their original `bash scripts/*.sh` form on every
-  // platform — Claude Code runs them through Git Bash natively on Windows.
+  // Hook commands ship unchanged on every platform — Claude Code runs them
+  // through Git Bash natively on Windows. The two PreToolUse guards are
+  // launched through `node scripts/run-hook.js --blocking` (M-0015), the
+  // other hooks as `bash scripts/*.sh`.
 
   // Add cloud CLI permissions based on deploy target
   if (config.deployTarget === "gcp") {
