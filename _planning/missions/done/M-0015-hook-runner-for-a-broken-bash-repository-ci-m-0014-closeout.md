@@ -2,9 +2,9 @@
 id: M-0015
 schema_version: 2
 title: Hook runner for a broken bash, repository CI, M-0014 closeout
-state: review
+state: done
 created: 2026-12-05
-updated: 2026-12-05
+updated: 2026-12-06
 workspace:
   branch: feat/m-0015-hook-runner-for-a-broken-bash-repository-ci-m-0014-closeout
   worktree: .worktrees/M-0015
@@ -13,6 +13,12 @@ verification:
     - L0
     - L1
     - L2
+merge:
+  merged: true
+  commit: 5aeec4a97b03e94d8af66cc50f0e5cadca68bf39
+  branch_tip: d1cf3be33ed5aaef40bc846100f5d2410af9afe4
+  integration_branch: main
+  merged_at: 2026-12-06T01:19:07.286Z
 ---
 
 ## Context
@@ -122,3 +128,10 @@ Builder report (Claude Code, unattended). Parts K, A and B landed, each in its o
 - CI, first run (bd8d4aa, run 47575287479): all four jobs passed. 861 passed / 0 failed on ubuntu-latest (Node 22 and 24), 865 / 0 on windows-latest (Node 22 and 24). Linux exposed no defect; no fix was needed.
 - npm test, local, Windows: 865 passed / 0 failed. Baseline before the mission: 807.
 - Version 4.1.0. Per-AC evidence, the A1 output, deviations and open questions: _planning/M-0015-gate-report.md.
+
+### 2026-12-06 01:19
+2026-12-05 Reviewer confirmation (CPO review, Claude Desktop; approved
+by Allen). Approved on the builder's final messages and the CI
+results; the gate report and diff were not read by the reviewer. CI
+ran npm test on ubuntu-latest and windows-latest, Node 22 and 24, all
+passing, with CodeQL passing. Merged as 5aeec4a, PR #33.

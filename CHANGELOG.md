@@ -6,6 +6,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.1] — 2026-12-05
+
+**Documentation only.** One mission ships: M-0016. No code, test, template
+or `settings.json` change; the installed scripts and library are the same as
+in 4.1.0. Nothing to do on an existing install.
+
+### Changed — M-0016: README as a guide to the current release
+
+- **The README describes the current release, not its history.** Inline
+  version tags are gone from its prose; this file holds the history.
+- **New or rewritten README sections:** the integration branch and
+  `.dos-apes/project-config.json`; closing a mission (`record-merge`, the
+  order of the four steps, and closing without a merge with
+  `--none --reason`); choosing the L8 reviewer (`codex` or `copilot`), and
+  why Gemini through `agy` is not supported; where a review's settings,
+  prompt and schema are read from, with `--contract`; `codex.required` and
+  human adjudication; the trust model; the fail-closed hook launcher with
+  the two lines an existing install pastes; a Windows section on Git Bash.
+- **README statements that were wrong and are corrected:**
+  - "11 skill files" (twice): there are 15, and the table now lists all
+    of them.
+  - "19 hook + helper scripts": 29 ship, and the tree now lists them.
+    `lib/` listed three modules of five; `.claude/settings.README.md`,
+    `.dos-apes/project-config.json` and `claude-desktop-skills/` were
+    missing from the tree.
+  - The hook table had no row for `guard-forbidden-commands.sh`.
+  - "an evidence packet must exist to leave `review`" was the only gate
+    named for `review → done`; the merge record and the `codex.required`
+    gate are now stated, with what enforces each.
+  - L8 was described as Codex-only and as never failing anything; the
+    Copilot provider and the `codex.required` exception are now stated.
+  - `npx dos-apes --no-ci`: the package and its command are
+    `dos-apes-super-agent`.
+  - `DOS_APES_SKIP_COVERAGE=true`: no such variable exists in
+    `check-coverage.sh`. The threshold is set with `COVERAGE_THRESHOLD` or
+    the script's first argument.
+- **ARCHITECTURE.md:** counts corrected (15 skills, 18 commands, 14 hook
+  scripts, 29 shipped scripts, 14 templates, 91 shipped framework files);
+  `/apes-mission`, `/apes-evidence` and four skills added to their tables;
+  a section on the integration branch and the merge record; the L8 section
+  names both providers, the `codex.required` gate, human adjudication and
+  the trust model; the schema is at version 2, not 1; `record-merge` added
+  to the `mission-cli.js` verb list; evidence diffs are against the
+  integration branch.
+- **`framework/skills/README.md`** (shipped): the skill table listed 7 of
+  15 skills; "8-level pyramid" is 9; the example role mapping now matches
+  `orchestration.md`.
+
+### Closed out
+
+- **M-0015** moved `review → done`. `recordMerge("M-0015", { commit:
+  "5aeec4a" })` verified the squash merge by tree and wrote the `merge`
+  block.
+
 ## [4.1.0] — 2026-12-05
 
 The **hook-runner release**. One mission ships: M-0015, in three parts. The
