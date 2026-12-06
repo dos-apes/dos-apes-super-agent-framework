@@ -257,7 +257,7 @@ Gates are enforced by the slash commands (`/apes-mission move`, `/apes-build`) a
 
 ### Integration branch and merge record
 
-`.dos-apes/project-config.json` has one key, `integration_branch` (default `main`; the installer writes the file when it is absent). `lib/project-config.js` reads it, always from the main checkout, and resolves the branch locally first, then as `origin/<branch>`. It is the base for mission worktrees and `sync`, the diff base for evidence packets and L8 reviews, and the branch a merge is verified against.
+`.dos-apes/project-config.json` has one key, `integration_branch` (default `main`; the installer writes the file when it is absent). `lib/project-config.js` reads it from the root its caller passes: L8 reviews and `record-merge` pass the main checkout, so a branch cannot choose the base it is reviewed against; `mission-worktree.js` and `evidence-packet.js` pass the checkout they run in. The branch is resolved locally first, then as `origin/<branch>`. It is the base for mission worktrees and `sync`, the diff base for evidence packets and L8 reviews, and the branch a merge is verified against.
 
 A mission records how it left review in a `merge` frontmatter block, which has two shapes and two writers:
 

@@ -291,7 +291,7 @@ The installer creates this file naming `main` when it is absent. If the file or 
 - the base an L8 review is diffed against;
 - the branch `record-merge` checks the merge commit against.
 
-Everywhere, the local branch is tried first, then `origin/<branch>`. The value must be a plain branch name (letters, digits, `.`, `_`, `/`, `-`, not starting with `-`); anything else is refused. The file is always read from the main checkout, never from a mission worktree, so a branch cannot choose the base it is reviewed against.
+Everywhere, the local branch is tried first, then `origin/<branch>`. The value must be a plain branch name (letters, digits, `.`, `_`, `/`, `-`, not starting with `-`); anything else is refused. For L8 reviews and for `record-merge` the file is read from the main checkout, never from a mission worktree, so a branch cannot choose the base it is reviewed against. `mission-worktree.js` and `evidence-packet.js` read it from the checkout they run in.
 
 ---
 

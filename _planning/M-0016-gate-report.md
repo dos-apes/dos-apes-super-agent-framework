@@ -346,3 +346,20 @@ merge block and the entry are in it.
 
 - No merge, no push to `main`, no tag, no publish.
 - No L8 review: the brief did not ask for one.
+
+## 12. Correction after review
+
+The README's "Integration branch" section and the new ARCHITECTURE.md
+subsection said the project config is "always" read from the main checkout.
+That holds for L8 reviews (`codex-review.js` lines 134 to 138) and for
+`record-merge` (`mission-tracker.js` `_projectRoot`). `mission-worktree.js`
+and `evidence-packet.js` pass the root of the checkout they run in
+(`git rev-parse --show-toplevel`, lines 92 and 71). Both documents now say
+exactly that. In section 4, the row "Read from the main checkout only" is
+true of the two files it cites and of nothing else.
+
+`framework/templates/codex-review-config.README.md` was checked and left
+alone: its sentence "The integration branch is always read from the main
+checkout's `project-config.json`" sits under "Where a review looks", which
+is scoped to `codex-review.js`, `codex-review-loop.js` and
+`log-verification.js`, and is true there.
