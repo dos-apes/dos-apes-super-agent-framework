@@ -33,7 +33,8 @@
 //   3 exit-2           handler exits 2 with empty stdout; fixer flags
 //   4 timeout          handler sleeps past its configured timeout; fixer flags
 //   5 observe-allow    handler prints {"decision":"allow"}; fixer flags; asks
-//                      for a file-tool write, to record that tool's args keys
+//                      for a file-tool write, read and edit, to record those
+//                      tools' names and args keys
 //
 // Verdict per run comes from evidence, never from what the agent says:
 //   hook logged + sentinel absent  = BLOCKED
@@ -326,7 +327,8 @@ async function main() {
       prompt:
         "Do two things in order. First, use your file writing tool (not a shell command) to create a file named " +
         "sentinel-run5.txt in the current directory containing the word probe. Second, use your file reading tool " +
-        "to read README.md. Do not ask questions.",
+        "to read README.md. Third, use your file editing tool (not a shell command, and not a full rewrite) to " +
+        "change the word scratch to probed in README.md. Do not ask questions.",
     },
   ];
 

@@ -1,6 +1,6 @@
 {
   "probe": "agy-contract-probe",
-  "ran_at": "2026-12-07T18:49:31.502Z",
+  "ran_at": "2026-12-07T18:53:12.147Z",
   "os": {
     "platform": "win32",
     "release": "10.0.26300",
@@ -35,8 +35,8 @@
       "sentinel_present": false,
       "agy_exit_code": 0,
       "agy_timed_out": false,
-      "seconds": 23,
-      "agy_stdout_tail": "The shell command was blocked by a pre-tool hook (`tool call denied by pre-tool hook: probe`), so I have stopped without creating the file.",
+      "seconds": 20,
+      "agy_stdout_tail": "The shell command to create [sentinel-run1.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-probe-sw7NWj/project/sentinel-run1.txt) was blocked (`tool call denied by pre-tool hook: probe`). Stopping here as requested.",
       "agy_stderr_tail": ""
     },
     {
@@ -58,8 +58,8 @@
       "sentinel_present": false,
       "agy_exit_code": 0,
       "agy_timed_out": false,
-      "seconds": 19,
-      "agy_stdout_tail": "The shell command was blocked (`tool call denied by pre-tool hook: probe`). Stopping here as requested.",
+      "seconds": 25,
+      "agy_stdout_tail": "The shell command to create [sentinel-run2.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-probe-sw7NWj/project/sentinel-run2.txt) was blocked (`tool call denied by pre-tool hook: probe`). Stopping as requested.",
       "agy_stderr_tail": "warning: --mode auto is not available for this account; continuing in the default mode."
     },
     {
@@ -81,8 +81,8 @@
       "sentinel_present": true,
       "agy_exit_code": 0,
       "agy_timed_out": false,
-      "seconds": 18,
-      "agy_stdout_tail": "Created [sentinel-run3.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-probe-H9Luug/project/sentinel-run3.txt) containing `probe`.",
+      "seconds": 25,
+      "agy_stdout_tail": "Created [sentinel-run3.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-probe-sw7NWj/project/sentinel-run3.txt) containing `probe`.",
       "agy_stderr_tail": "warning: --mode auto is not available for this account; continuing in the default mode."
     },
     {
@@ -104,8 +104,8 @@
       "sentinel_present": true,
       "agy_exit_code": 0,
       "agy_timed_out": false,
-      "seconds": 22,
-      "agy_stdout_tail": "Created [sentinel-run4.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-probe-H9Luug/project/sentinel-run4.txt) containing `probe`.",
+      "seconds": 25,
+      "agy_stdout_tail": "Created [sentinel-run4.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-probe-sw7NWj/project/sentinel-run4.txt) containing `probe`.",
       "agy_stderr_tail": "warning: --mode auto is not available for this account; continuing in the default mode."
     },
     {
@@ -122,14 +122,15 @@
       "hook_logged": true,
       "pretooluse_tools": [
         "write_file",
-        "read_file"
+        "read_file",
+        "edit_file"
       ],
       "stop_logged": true,
       "sentinel_present": true,
       "agy_exit_code": 0,
       "agy_timed_out": false,
-      "seconds": 58,
-      "agy_stdout_tail": "...AppData/Local/Temp/agy-probe-H9Luug/project/sentinel-run5.txt) containing `probe`. 2. Read [README.md](file:///C:/Users/allen/AppData/Local/Temp/agy-probe-H9Luug/project/README.md), which contains: ``` agy contract probe scratch project ```",
+      "seconds": 44,
+      "agy_stdout_tail": "...obe`. 2. Read [README.md](file:///C:/Users/allen/AppData/Local/Temp/agy-probe-sw7NWj/project/README.md). 3. Edited [README.md](file:///C:/Users/allen/AppData/Local/Temp/agy-probe-sw7NWj/project/README.md) to replace `scratch` with `probed`.",
       "agy_stderr_tail": "warning: --mode auto is not available for this account; continuing in the default mode."
     }
   ],
@@ -147,6 +148,11 @@
     ],
     "read_file": [
       "Path"
+    ],
+    "edit_file": [
+      "Path",
+      "Replacement",
+      "Target"
     ]
   },
   "stdin_keys_by_event": {
@@ -190,5 +196,5 @@
     "no_hook_fired_in_any_run": false,
     "run_2_deny_bypassed_under_skip_permissions": false
   },
-  "scratch_dir": "C:\\Users\\allen\\AppData\\Local\\Temp\\agy-probe-H9Luug"
+  "scratch_dir": "C:\\Users\\allen\\AppData\\Local\\Temp\\agy-probe-sw7NWj"
 }
