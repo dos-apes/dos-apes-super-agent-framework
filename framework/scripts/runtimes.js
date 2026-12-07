@@ -63,14 +63,19 @@ const RUNTIMES = deepFreeze({
     pathArgKeys: ["Path", "TargetFile", "file_path"],
     // Stop's terminationReason at a normal end of turn.
     stopNormalReason: "NO_TOOL_CALL",
-    // agy -p <prompt> --mode auto --dangerously-skip-permissions [--model <id>]
+    // agy -p <prompt> --dangerously-skip-permissions [--model <id>]
     // Headless agy without --dangerously-skip-permissions waits on prompts
     // nobody can answer. A PreToolUse hook that prints a deny decision still
     // blocks under that flag (probe run 2), which is why the loop checks the
     // guards are live before every spawn (codex-review-loop.js).
+    // No --mode: the probe passed "--mode auto" and agy fell back to the
+    // default mode with a warning every time, so a deny was never measured
+    // under a real auto mode. The argv is the one that was measured.
+    // With permissions skipped and no allowlist, the denylist guards are the
+    // only control on this fixer. There is no isolation boundary.
     fixerArgv(prompt, model) {
       return [
-        "-p", prompt, "--mode", "auto", "--dangerously-skip-permissions",
+        "-p", prompt, "--dangerously-skip-permissions",
         ...(model ? ["--model", model] : []),
       ];
     },

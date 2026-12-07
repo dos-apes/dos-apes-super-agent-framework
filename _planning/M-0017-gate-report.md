@@ -275,8 +275,9 @@ Deviations from the brief's section 3, and other things G0 found:
    "--mode auto is not available for this account; continuing in the default
    mode." So runs 2 to 5 ran in the default mode with
    `--dangerously-skip-permissions`. The deny still blocked. Whether a deny
-   blocks in a real `auto` mode was not measured. The loop's fixer argv still
-   passes `--mode auto`, as the brief rules.
+   blocks in a real `auto` mode was not measured. The loop's fixer argv
+   passed `--mode auto` as the brief ruled, until the CPO ruling of
+   2026-12-07 dropped it (section 10).
 3. **A fifth run was added** (hook allows, tool call observed) to record the
    argument key names. The brief lists four.
 4. **The probe ran twice** and there are two G0 commits. The second run adds
@@ -571,3 +572,36 @@ Everything above that contradicts or goes beyond the brief, in one place.
 | 16 | The maintainer-gated workflow in `CLAUDE.md` says to stop after each task and commit only on approval. The brief says to run end to end with one commit per part, and was followed | - |
 | 17 | After the first push CodeQL raised one high alert, `js/incomplete-sanitization`, in `tools/agy-contract-probe.js` (`quoteForCmd` escaped quotes but not backslashes). Fixed in a follow-up commit: an argument with a double quote or percent sign is refused, not escaped. That function runs only when `agy` is a `.cmd` shim; here it is `agy.exe`, so the committed probe result did not go through it and was not re-run | 2 |
 | 18 | The same security review that raised point 7 ran again on the push and raised it again. Same answer: documented limit, design fixed by the brief, follow-up suggested in section 5 | 5 |
+| 19 | The agy fixer runs with `--dangerously-skip-permissions` and no isolation boundary (`runtimes.js` `fixerArgv`). Raised by the automated security review after the PR opened. Accepted for 4.2.0 as a documented limit | 10 |
+
+## 10. CPO rulings 2026-12-07
+
+Given on PR #35 after the first version of this report.
+
+- **Points 1 to 19 are accepted as reported**, with one change.
+- **`--mode auto` is dropped from the agy fixer argv.** Every probe run that
+  passed it fell back to the default mode with a warning, a deny was never
+  measured under a real auto mode, and the section 7.4 live check ran
+  without it. The argv is now
+  `["-p", prompt, "--dangerously-skip-permissions", ...(model ? ["--model", model] : [])]`.
+  Red first: the argv assertions were changed and failed (`runtimes.test.js`
+  9 passed, 1 failed; `review-target.test.js` 102 passed, 2 failed) before
+  `runtimes.js` was changed.
+- `tools/agy-contract-probe.js` and the committed probe JSON are left as
+  they are; the probe still passes `--mode auto` in runs 2 to 5.
+- README and the config README now say what the agy fixer is not: no
+  permission allowlist, so with permissions skipped the denylist guards are
+  the only control; use it only on repositories whose content is trusted.
+  And that on Windows agy's shell is PowerShell while the forbidden-commands
+  guard was written for bash commands; PowerShell coverage is not measured.
+
+## 11. Parked follow-ups
+
+Not in 4.2.0.
+
+- (a) Investigate agy's native sandbox for the fixer. `run_command` carries
+  a `BypassSandbox` argument; what it does is unverified.
+- (b) The preflight reads `hooks.json` and the guard scripts from the
+  merge-base, as L8 does for the reviewer settings.
+- (c) PowerShell coverage of `guard-forbidden-commands.sh`.
+- (d) L0.5 under agy is self-review, not a review agent.

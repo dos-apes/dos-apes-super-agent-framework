@@ -1510,7 +1510,7 @@ group("M-0017 B — the loop's fixer is configurable", () => {
     const argv = runs[0].argv;
     assert.strictEqual(argv[0], "-p");
     assert.deepStrictEqual(argv.slice(2),
-      ["--mode", "auto", "--dangerously-skip-permissions", "--model", "gemini-4-neon-high"]);
+      ["--dangerously-skip-permissions", "--model", "gemini-4-neon-high"]);
     assert.ok(/\.agents\/skills\/cross-model-review\/SKILL\.md/.test(argv[1]), argv[1]);
     assert.ok(/cross-model-review skill/.test(argv[1]), argv[1]);
     assert.ok(argv[1].includes("feedback.json"), argv[1]);
@@ -1534,7 +1534,7 @@ group("M-0017 B — the loop's fixer is configurable", () => {
     });
     assert.strictEqual(res.status, 0, h.describe(res));
     const argv = h.readLog(agy.log)[0].argv;
-    assert.deepStrictEqual(argv.slice(2), ["--mode", "auto", "--dangerously-skip-permissions"]);
+    assert.deepStrictEqual(argv.slice(2), ["--dangerously-skip-permissions"]);
     assert.strictEqual(res.json.state, "accepted", h.describe(res));
   });
 

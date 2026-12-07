@@ -165,7 +165,7 @@ Which agent runtime applies the fixes between two reviews in
 - `"claude"`: `claude -p "<prompt>"`. The default, and what the loop did
   before this key existed. A config without the key behaves the same.
 - `"agy"`: Google Antigravity's CLI,
-  `agy -p "<prompt>" --mode auto --dangerously-skip-permissions`, started
+  `agy -p "<prompt>" --dangerously-skip-permissions`, started
   in the checkout under review. Headless `agy` without
   `--dangerously-skip-permissions` waits on a permission prompt nobody can
   answer, so the flag is not optional. See "The agy fixer and its guard
@@ -345,6 +345,16 @@ preflight catches a tree that was never guarded; it is not a sandbox. Review
 a fixer's commits for changes to `.agents/hooks.json` and `scripts/` as you
 would any other change, and do not run the agy fixer on a tree you would
 not let an unattended agent work in.
+
+What the agy fixer is not. The `claude` fixer runs under Claude Code's
+permission allowlist (`.claude/settings.json`). The `agy` fixer has no
+allowlist: with permissions skipped, the denylist guards are the only
+control, and there is no isolation boundary around it. Use it only on
+repositories whose content you trust.
+
+On Windows agy's shell is PowerShell, and the forbidden-commands guard was
+written for bash commands; its coverage of PowerShell-native commands is not
+measured.
 
 Commit `.agents/hooks.json` and `scripts/`. The loop runs the fixer in the
 mission's worktree, and a worktree is a checkout: it holds the hooks and the

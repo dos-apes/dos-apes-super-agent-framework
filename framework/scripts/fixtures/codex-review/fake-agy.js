@@ -4,7 +4,7 @@
 // (M-0017 B3). Never the real CLI.
 //
 // Unlike fake-claude.js this cannot be a copy of node named agy.exe: the
-// fixer argv carries --mode and --dangerously-skip-permissions, which node
+// fixer argv carries --dangerously-skip-permissions, which node
 // itself rejects as unknown options before any preload runs. The harness
 // installs a shim instead (agy.cmd on Windows, a shell script elsewhere)
 // that runs this file with the fixer's arguments.

@@ -62,12 +62,20 @@ Antigravity IDE and the Antigravity desktop app is not verified.
   or `"agy"`. **`fixer_model`** optionally names the fixer's model. A value
   that is not one of the two, or a model that is not a plain token, stops
   the loop with exit 1 before any review runs.
-- **Guard preflight.** agy runs headless with
-  `--dangerously-skip-permissions`. Before every agy fix the loop runs the
+- **Guard preflight.** agy runs headless as
+  `agy -p "<prompt>" --dangerously-skip-permissions [--model <id>]`. No
+  `--mode` is passed: `--mode auto` fell back to the default mode in every
+  measured run. Before every agy fix the loop runs the
   installed PreToolUse hook on `git push origin main --force` and goes on
   only if the answer is a deny; otherwise it exits 1. The check shows the
   guard was live at that moment. It is not a sandbox: the hooks and guard
   scripts are files in the tree the fixer works in.
+- **No allowlist, no isolation.** The `claude` fixer runs under Claude
+  Code's permission allowlist. The `agy` fixer has none: with permissions
+  skipped, the denylist guards are the only control. Use it only on
+  repositories whose content you trust. On Windows agy's shell is
+  PowerShell and the forbidden-commands guard was written for bash
+  commands; its coverage of PowerShell-native commands is not measured.
 - A new config on an agy-only install gets `"fixer": "agy"`.
 - **agy is not a reviewer.** The reviewers are still `codex` and `copilot`.
 

@@ -92,12 +92,12 @@ test("fixer argv, claude: -p <prompt>, --model only when a model is given", () =
   assert.deepStrictEqual(fixerArgv("claude", "do it", "opus"), ["-p", "do it", "--model", "opus"]);
 });
 
-test("fixer argv, agy: -p <prompt> --mode auto --dangerously-skip-permissions [--model]", () => {
+test("fixer argv, agy: -p <prompt> --dangerously-skip-permissions [--model]", () => {
   const { fixerArgv } = lib();
   assert.deepStrictEqual(fixerArgv("agy", "do it"),
-    ["-p", "do it", "--mode", "auto", "--dangerously-skip-permissions"]);
+    ["-p", "do it", "--dangerously-skip-permissions"]);
   assert.deepStrictEqual(fixerArgv("agy", "do it", "gemini-4-neon-high"),
-    ["-p", "do it", "--mode", "auto", "--dangerously-skip-permissions", "--model", "gemini-4-neon-high"]);
+    ["-p", "do it", "--dangerously-skip-permissions", "--model", "gemini-4-neon-high"]);
   assert.throws(() => fixerArgv("cursor", "do it"), /unknown runtime/);
 });
 
