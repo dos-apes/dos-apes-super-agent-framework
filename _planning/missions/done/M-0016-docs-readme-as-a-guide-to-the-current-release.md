@@ -2,12 +2,18 @@
 id: M-0016
 schema_version: 2
 title: "Docs: README as a guide to the current release"
-state: review
+state: done
 created: 2026-12-06
-updated: 2026-12-06
+updated: 2026-12-07
 workspace:
   branch: feat/m-0016-docs-readme-as-a-guide-to-the-current-release
   worktree: .worktrees/M-0016
+merge:
+  merged: true
+  commit: b85721e70e5b80fa7342da480bfabc47f6a0b20b
+  branch_tip: bfa1b9e40b9dc001654009553a7c898ed91d4e5a
+  integration_branch: main
+  merged_at: 2026-12-07T18:49:50.872Z
 ---
 
 ## Context
@@ -79,3 +85,6 @@ Builder report (Claude Code, unattended). Docs only; no code, test, template or 
 - D4: recordMerge("M-0015", { commit: "5aeec4a" }) succeeded at the first attempt (commit 1eff48a). Reviewer confirmation added verbatim; M-0015 is in done/.
 - npm test, local, Windows: 871 passed / 0 failed, 21 suites, exit 0.
 - Version 4.1.1. Table, checked statements, deviations and open questions: _planning/M-0016-gate-report.md.
+
+### 2026-12-07 18:49
+2026-12-06 Reviewer confirmation (CPO review, Claude Desktop; approved by Allen). Merged as b85721e, PR #34.
