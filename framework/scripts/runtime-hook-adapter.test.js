@@ -209,6 +209,17 @@ test("the same two answers for edit_file (TargetFile) and write_to_file (file_pa
   assertAllow(pre("guard-main-branch.sh", toolPayload("write_to_file", { file_path: path.join(wt, "a.js") })));
 });
 
+test("a call naming two different paths is allowed only when the guard allows both", () => {
+  const onMain = path.join(proj, "src", "index.js");
+  const inWt = path.join(wt, "src", "hello.js");
+  // Whichever key the tool really reads, a main-branch target is blocked.
+  assertDeny(pre("guard-main-branch.sh", toolPayload("write_file", { Path: inWt, TargetFile: onMain })), /main branch/);
+  assertDeny(pre("guard-main-branch.sh", toolPayload("write_file", { Path: inWt, file_path: onMain })), /main branch/);
+  assertDeny(pre("guard-main-branch.sh", toolPayload("edit_file", { Path: onMain, TargetFile: inWt })), /main branch/);
+  assertDeny(pre("guard-main-branch.sh", toolPayload("some_new_writer", { TargetFile: inWt, file_path: onMain })), /main branch/);
+  assertAllow(pre("guard-main-branch.sh", toolPayload("write_file", { Path: inWt, TargetFile: inWt, file_path: path.join(wt, "b.js") })));
+});
+
 test("a relative Path is resolved from the workspace root, not from the hook cwd", () => {
   assertDeny(pre("guard-main-branch.sh", toolPayload("write_file", { Path: "src/index.js" })));
   assertAllow(pre("guard-main-branch.sh", toolPayload("write_file", { Path: ".worktrees/M-0001/src/x.js" })));
@@ -260,11 +271,24 @@ test("write_file, edit_file and write_to_file become Write with file_path", () =
   }
 });
 
-test("Path wins over TargetFile, which wins over file_path", () => {
-  assertAllow(pre("dump.sh", toolPayload("write_file", { file_path: "c", TargetFile: "b", Path: "a" })));
-  assert.strictEqual(dumped().stdin.tool_input.file_path, "a");
-  assertAllow(pre("dump.sh", toolPayload("write_file", { file_path: "c", TargetFile: "b" })));
-  assert.strictEqual(dumped().stdin.tool_input.file_path, "b");
+test("lookup order is Path, TargetFile, file_path; a guard is shown every distinct value", () => {
+  const { translate, guardPayloads } = require(ADAPTER);
+  const agy = require(path.join(scripts, "runtimes.js")).RUNTIMES.agy;
+  const call = { name: "write_file", args: { file_path: "c", TargetFile: "b", Path: "a" } };
+  assert.strictEqual(translate(agy, call).tool_input.file_path, "a");
+  assert.strictEqual(translate(agy, { name: "write_file", args: { file_path: "c", TargetFile: "b" } }).tool_input.file_path, "b");
+  assert.deepStrictEqual(guardPayloads(agy, call).map((p) => p.tool_input.file_path), ["a", "b", "c"]);
+  assert.deepStrictEqual(guardPayloads(agy, { name: "write_file", args: { Path: "a", TargetFile: "a" } }).length, 1);
+  assert.deepStrictEqual(guardPayloads(agy, { name: "run_command", args: { CommandLine: "x", Path: "a", TargetFile: "b" } }),
+    [{ tool_name: "Bash", tool_input: { command: "x" } }]);
+  // The last value checked is the one the dump script saw last.
+  assertAllow(pre("dump.sh", toolPayload("write_file", call.args)));
+  assert.strictEqual(dumped().stdin.tool_input.file_path, "c");
+});
+
+test("a tool with no name in the table keeps its name and carries command and file_path", () => {
+  assertAllow(pre("dump.sh", toolPayload("some_new_tool", { CommandLine: "ls", Path: "a.js", Other: 1 })));
+  assert.deepStrictEqual(dumped().stdin, { tool_name: "some_new_tool", tool_input: { command: "ls", file_path: "a.js" } });
 });
 
 test("read_file and view_file become Read with file_path; no path becomes an empty one", () => {

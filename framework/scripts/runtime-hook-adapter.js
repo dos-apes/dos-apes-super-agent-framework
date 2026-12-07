@@ -40,7 +40,9 @@
 //
 // Modes:
 //   pre-guard <script.sh>      fail closed. {"decision":"allow"} only when
-//                              the script exits 0. Anything else — a non-zero
+//                              the script exits 0 — for every path the call
+//                              names, when it names more than one. Anything
+//                              else — a non-zero
 //                              exit, a kill, a missing script, unparseable
 //                              stdin, no working bash, the deadline — prints
 //                              {"decision":"deny","reason":"..."}.
@@ -193,6 +195,25 @@ function translate(runtime, toolCall) {
   return { tool_name: name, tool_input: input };
 }
 
+// Every payload a guard has to pass for one tool call. Normally one. A call
+// that carries more than one path key with different values gets one payload
+// per value: this file cannot know which key the tool itself will read (only
+// Path has been observed), so a guard that looked at one of them could be
+// shown a harmless path while the tool writes to another. The caller allows
+// the call only when the guard allows every payload.
+function guardPayloads(runtime, toolCall) {
+  const first = translate(runtime, toolCall);
+  const args = toolCall.args !== null && typeof toolCall.args === "object" ? toolCall.args : {};
+  if (!Object.prototype.hasOwnProperty.call(first.tool_input, "file_path")) return [first];
+  const values = [];
+  for (const key of runtime.pathArgKeys) {
+    const v = args[key];
+    if (typeof v === "string" && v !== "" && !values.includes(v)) values.push(v);
+  }
+  if (values.length <= 1) return [first];
+  return values.map((v) => ({ tool_name: first.tool_name, tool_input: { ...first.tool_input, file_path: v } }));
+}
+
 // ─── Running a script (worker only) ─────────────────────────────────────────
 
 // runScript(script, root, input) → { ok, why, stderr }
@@ -254,8 +275,12 @@ function modePreGuard(runtime, script, raw) {
   if (toolCall === null || typeof toolCall !== "object" || typeof toolCall.name !== "string") {
     return deny("the hook's stdin has no toolCall — the guard could not read the tool call");
   }
-  const result = runScript(script, workspaceRoot(payload), JSON.stringify(translate(runtime, toolCall)));
-  return result.ok ? { decision: "allow" } : deny(guardReason(result));
+  const root = workspaceRoot(payload);
+  for (const guardInput of guardPayloads(runtime, toolCall)) {
+    const result = runScript(script, root, JSON.stringify(guardInput));
+    if (!result.ok) return deny(guardReason(result));
+  }
+  return { decision: "allow" };
 }
 
 function modePostAdvisory(runtime, script, raw) {
@@ -460,4 +485,4 @@ if (require.main === module) {
   else supervisorMain(args);
 }
 
-module.exports = { translate, workspaceRoot, MODES, TOOL_NAMES };
+module.exports = { translate, guardPayloads, workspaceRoot, MODES, TOOL_NAMES };
