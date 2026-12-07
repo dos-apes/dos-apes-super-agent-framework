@@ -2,7 +2,7 @@
 id: M-0017
 schema_version: 2
 title: Antigravity runtime, hook adapter, adjudicate CLI
-state: todo
+state: doing
 created: 2026-12-07
 updated: 2026-12-07
 workspace:
