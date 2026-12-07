@@ -549,6 +549,761 @@ group("installer — project config (M-0014 A4)", () => {
   });
 });
 
+// ─── Installer — runtimes (M-0017 D) ─────────────────────────────────────────
+//
+// --runtime chooses which agent runtime(s) the install is for: claude (the
+// default), agy (Google Antigravity's CLI), or both.
+//
+//   - A claude install must be what 4.1.1 wrote, plus two scripts. The 4.1.1
+//     file list is a committed manifest (bin/fixtures/), because CI has no
+//     history to check an old commit out of.
+//   - An agy install writes every command and skill as
+//     .agents/skills/<name>/SKILL.md, split under references/ when it would
+//     pass Antigravity's 24,000-byte preload limit, plus GEMINI.md and
+//     .agents/hooks.json.
+
+group("installer — runtimes (M-0017 D)", () => {
+  const { spawnSync } = require("child_process");
+  const crypto = require("crypto");
+  const cli = require("./cli.js");
+  const runtimes = require("../framework/scripts/runtimes.js");
+  const CLI = path.join(__dirname, "cli.js");
+  const MANIFEST = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "install-4.1.1-manifest.json"), "utf8"));
+
+  const MAX_BYTES = 24000;
+  const MAX_PART_LINES = 700;
+  const CALLOUT_FIRST_LINE = "> **Antigravity Runtime Mapping:**";
+  const POINTER_FIRST_LINE = "> **This skill continues in other files.**";
+
+  // The only paths a claude install may add to what 4.1.1 wrote.
+  const ADDED_FOR_CLAUDE = ["scripts/runtime-hook-adapter.js", "scripts/runtimes.js"];
+  // Files under .claude/ whose content differs from 4.1.1, and why:
+  // M-0017 C2 documents the new `adjudicate` verb in both.
+  const CLAUDE_CONTENT_CHANGED = [".claude/commands/apes-mission.md", ".claude/skills/missions.md"];
+
+  const sourceNames = (sub) => fs.readdirSync(path.join(REAL_FRAMEWORK_DIR, sub))
+    .filter((f) => f.endsWith(".md") && f.toLowerCase() !== "readme.md")
+    .map((f) => path.basename(f, ".md"))
+    .sort();
+  const COMMANDS = sourceNames("commands");
+  const SKILLS = sourceNames("skills");
+  const ALL = [...COMMANDS.map((n) => ({ name: n, kind: "command", dir: "commands" })),
+    ...SKILLS.map((n) => ({ name: n, kind: "skill", dir: "skills" }))];
+
+  function tmpDir(prefix) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tmpRoots.push(dir);
+    return dir;
+  }
+
+  // install(args, { dir, env }) → { dir, res }. A new git repository unless
+  // `dir` is given.
+  function install(args, { dir, env } = {}) {
+    if (!dir) {
+      dir = tmpDir("dos-apes-cli-rt-");
+      spawnSync("git", ["init", "-q"], { cwd: dir });
+    }
+    const res = spawnSync(process.execPath, [CLI, "--yes", "--greenfield", ...args], {
+      cwd: dir,
+      env: { ...process.env, ...(env || {}) },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 120000,
+    });
+    return { dir, res };
+  }
+
+  function installOk(args, opts) {
+    const out = install(args, opts);
+    assert.strictEqual(out.res.status, 0, `installer failed: ${out.res.stderr || out.res.stdout}`);
+    return out.dir;
+  }
+
+  // Every file under dir, as sorted forward-slash relative paths. .git is
+  // skipped. Test files and fixtures are skipped too: a source checkout
+  // copies them, the npm package does not hold them.
+  function tree(dir) {
+    const out = [];
+    (function walk(d) {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const full = path.join(d, e.name);
+        const rel = path.relative(dir, full).split(path.sep).join("/");
+        if (rel === ".git") continue;
+        if (e.isDirectory()) walk(full);
+        else if (!/\.test\.js$/.test(rel) && !rel.includes("/fixtures/")) out.push(rel);
+      }
+    })(dir);
+    return out.sort();
+  }
+
+  const read = (dir, rel) => fs.readFileSync(path.join(dir, rel), "utf8");
+  const lf = (text) => text.replace(/\r\n/g, "\n");
+  const sha = (text) => crypto.createHash("sha256").update(lf(text)).digest("hex");
+  const bytes = (text) => Buffer.byteLength(text, "utf8");
+  // Files that carry the install directory's name or today's date.
+  const VARIES = [".planning/MEMORY.md", ".planning/PROJECT.md", "CLAUDE.md", "GEMINI.md"];
+
+  function frontmatterOf(text) {
+    const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
+    assert.ok(m, "no frontmatter block at the top");
+    const fields = {};
+    for (const line of m[1].split("\n")) {
+      const kv = /^([A-Za-z_-]+):\s*(.*)$/.exec(line);
+      assert.ok(kv, `frontmatter line is not key: value — ${JSON.stringify(line)}`);
+      fields[kv[1]] = /^"/.test(kv[2]) ? JSON.parse(kv[2]) : kv[2];
+    }
+    return { fields, raw: m[0], rest: text.slice(m[0].length) };
+  }
+
+  // Take the callout and the pointer off the top of what follows the
+  // frontmatter. Each is a block of "> " lines introduced by a blank line.
+  function stripHeader(rest) {
+    let callout = null;
+    let pointer = null;
+    for (;;) {
+      const m = /^\n((?:>.*\n)+)/.exec(rest);
+      if (!m) break;
+      if (m[1].startsWith(CALLOUT_FIRST_LINE) && callout === null && pointer === null) callout = m[1];
+      else if (m[1].startsWith(POINTER_FIRST_LINE) && pointer === null) pointer = m[1];
+      else break;
+      rest = rest.slice(m[0].length);
+    }
+    return { callout, pointer, body: rest };
+  }
+
+  // The source's body (what follows its frontmatter), transformed the way the
+  // brief says, written here independently of the installer.
+  function expectedBody(source, { agyOnly }) {
+    let body = lf(source).replace(/^---\n[\s\S]*?\n---\n/, "");
+    body = body.replace(/\.claude\/skills\/([A-Za-z0-9_-]+)\.md/g, ".agents/skills/$1/SKILL.md");
+    if (agyOnly) body = body.replace(/\bCLAUDE\.md\b/g, "GEMINI.md");
+    return body;
+  }
+
+  // Read one emitted skill from disk: SKILL.md and its parts, in order.
+  function emitted(agyDir, name) {
+    const skillDir = path.join(agyDir, "skills", name);
+    const skill = fs.readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
+    const parts = [];
+    const refs = path.join(skillDir, "references");
+    if (fs.existsSync(refs)) {
+      const names = fs.readdirSync(refs);
+      for (let n = 2; n < 2 + names.length; n++) {
+        const file = path.join(refs, `part-${n}.md`);
+        assert.ok(fs.existsSync(file), `${name}: references/ holds ${names.join(", ")} — part-${n}.md is missing`);
+        parts.push({ rel: `references/part-${n}.md`, text: fs.readFileSync(file, "utf8") });
+      }
+    }
+    return { skill, parts };
+  }
+
+  // No fenced block may be left open at the end of a chunk.
+  function fencesBalanced(text) {
+    let open = null;
+    for (const line of text.split("\n")) {
+      const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (!m) continue;
+      if (open === null) open = m[1];
+      else if (m[1][0] === open[0] && m[1].length >= open.length && m[2].trim() === "") open = null;
+    }
+    return open === null;
+  }
+
+  // ── argument handling ──
+
+  test("--runtime values: registry keys, comma lists, and the alias both", () => {
+    assert.deepStrictEqual(cli.resolveRuntimes(["--local", "--yes"]), null, "no --runtime given");
+    assert.deepStrictEqual(cli.resolveRuntimes(["--runtime", "claude"]), ["claude"]);
+    assert.deepStrictEqual(cli.resolveRuntimes(["--runtime", "agy"]), ["agy"]);
+    assert.deepStrictEqual(cli.resolveRuntimes(["--runtime", "claude,agy"]), ["claude", "agy"]);
+    assert.deepStrictEqual(cli.resolveRuntimes(["--runtime", "agy,claude"]), ["claude", "agy"]);
+    assert.deepStrictEqual(cli.resolveRuntimes(["--runtime", "both"]), ["claude", "agy"]);
+    assert.deepStrictEqual(cli.resolveRuntimes(["--runtime=agy"]), ["agy"]);
+    assert.deepStrictEqual(cli.resolveRuntimes(["--runtime", " agy , agy "]), ["agy"]);
+    for (const bad of [["--runtime", "cursor"], ["--runtime", "claude,cursor"], ["--runtime"], ["--runtime", ""],
+      ["--runtime", "--yes"], ["--runtime", ","], ["--runtime", "both,cursor"], ["--runtime", "constructor"],
+      ["--runtime", "agy", "--runtime", "claude"]]) {
+      assert.throws(() => cli.resolveRuntimes(bad), /--runtime/, JSON.stringify(bad));
+    }
+  });
+
+  test("an unknown --runtime exits 1 with an error and installs nothing", () => {
+    for (const args of [["--runtime", "cursor"], ["--runtime"]]) {
+      const { dir, res } = install(["--local", ...args]);
+      assert.strictEqual(res.status, 1, res.stdout);
+      assert.ok(/--runtime/.test(res.stderr), res.stderr);
+      assert.ok(/claude, agy/.test(res.stderr), res.stderr);
+      assert.deepStrictEqual(tree(dir), [], "files were written before the flag was refused");
+    }
+  });
+
+  test("the interactive question offers claude first (the default), then agy, then both", () => {
+    assert.deepStrictEqual(cli.RUNTIME_CHOICES.map((c) => c.value), ["claude", "agy", "both"]);
+    const src = fs.readFileSync(CLI, "utf8");
+    assert.ok(src.includes('"Which agent runtime will execute missions?"'));
+    assert.ok(/--runtime/.test(spawnSync(process.execPath, [CLI, "--help"], { encoding: "utf8" }).stdout));
+  });
+
+  // ── claude: nothing changed but two added scripts ──
+
+  const claudeDefault = installOk(["--local"]);
+  const claudeExplicit = installOk(["--local", "--runtime", "claude"]);
+
+  test("default install: the file set is 4.1.1's plus exactly the two new scripts", () => {
+    const expected = [...Object.keys(MANIFEST.files), ...ADDED_FOR_CLAUDE].sort();
+    assert.deepStrictEqual(tree(claudeDefault), expected);
+  });
+
+  test("--runtime claude writes the same files, with the same content, as the default", () => {
+    assert.deepStrictEqual(tree(claudeExplicit), tree(claudeDefault));
+    for (const rel of tree(claudeDefault)) {
+      if (VARIES.includes(rel)) continue;
+      assert.strictEqual(sha(read(claudeExplicit, rel)), sha(read(claudeDefault, rel)), rel);
+    }
+  });
+
+  test("a claude install creates no .agents/ and no GEMINI.md", () => {
+    for (const dir of [claudeDefault, claudeExplicit]) {
+      assert.ok(!fs.existsSync(path.join(dir, ".agents")));
+      assert.ok(!fs.existsSync(path.join(dir, "GEMINI.md")));
+    }
+  });
+
+  test(".claude/ content is 4.1.1's, except the two files that document `adjudicate` and the version stamp", () => {
+    const changed = [];
+    for (const rel of Object.keys(MANIFEST.files).filter((p) => p.startsWith(".claude/"))) {
+      let text = read(claudeDefault, rel);
+      if (rel === ".claude/settings.json") {
+        const settings = JSON.parse(text);
+        assert.strictEqual(settings.env.DOS_APES_VERSION, PKG_VERSION);
+        text = text.replace(`"DOS_APES_VERSION": "${PKG_VERSION}"`, `"DOS_APES_VERSION": "${MANIFEST.version}"`);
+      }
+      if (sha(text) !== MANIFEST.files[rel]) changed.push(rel);
+    }
+    assert.deepStrictEqual(changed, CLAUDE_CONTENT_CHANGED);
+  });
+
+  test("CLAUDE.md is byte-identical to 4.1.1's, version stamp and project name aside", () => {
+    const text = read(claudeDefault, "CLAUDE.md")
+      .split(path.basename(claudeDefault)).join(MANIFEST.install_dir_name)
+      .split(`Framework v${PKG_VERSION}]`).join(`Framework v${MANIFEST.version}]`);
+    assert.strictEqual(sha(text), MANIFEST.files["CLAUDE.md"]);
+  });
+
+  test("generateBrainFile is the one generator: claude output is what the installer wrote", () => {
+    const config = {
+      projectName: path.basename(claudeDefault), description: "", projectType: "greenfield",
+      frontend: "", backend: "", database: "", styling: "", testing: "", deployment: "",
+      packageManager: "npm", productDescription: "A web application", deployTarget: "docker",
+      testingStrategy: ["localhost"],
+    };
+    assert.strictEqual(cli.generateBrainFile(config, "claude"), read(claudeDefault, "CLAUDE.md"));
+    const gemini = cli.generateBrainFile(config, "agy");
+    assert.notStrictEqual(gemini, cli.generateBrainFile(config, "claude"));
+    // The two differ only in the line that says who reads the file.
+    const a = cli.generateBrainFile(config, "claude").split("\n");
+    const b = gemini.split("\n");
+    assert.strictEqual(a.length, b.length);
+    const differing = a.map((line, i) => (line === b[i] ? null : i)).filter((i) => i !== null);
+    assert.strictEqual(differing.length, 1, `lines that differ: ${differing.join(", ")}`);
+    assert.ok(/Antigravity/.test(b[differing[0]]) && /Claude/.test(a[differing[0]]));
+    assert.throws(() => cli.generateBrainFile(config, "cursor"), /unknown runtime/);
+  });
+
+  // ── agy ──
+
+  const agy = installOk(["--local", "--runtime", "agy"]);
+  const agyDir = path.join(agy, ".agents");
+
+  test("--runtime agy creates no .claude/ and no CLAUDE.md", () => {
+    assert.ok(!fs.existsSync(path.join(agy, ".claude")));
+    assert.ok(!fs.existsSync(path.join(agy, "CLAUDE.md")));
+  });
+
+  test("33 skills: one .agents/skills/<name>/SKILL.md per command and per skill, README left out", () => {
+    assert.strictEqual(COMMANDS.length, 18);
+    assert.strictEqual(SKILLS.length, 15);
+    const dirs = fs.readdirSync(path.join(agyDir, "skills")).sort();
+    assert.deepStrictEqual(dirs, ALL.map((s) => s.name).sort());
+    assert.strictEqual(dirs.length, 33);
+    assert.strictEqual(new Set(dirs).size, 33, "duplicate skill names");
+    for (const name of dirs) assert.ok(fs.existsSync(path.join(agyDir, "skills", name, "SKILL.md")), name);
+  });
+
+  test("frontmatter: name equals the folder, description is not empty, allowed-tools is gone", () => {
+    const names = new Set();
+    for (const { name } of ALL) {
+      const { fields } = frontmatterOf(emitted(agyDir, name).skill);
+      assert.deepStrictEqual(Object.keys(fields), ["name", "description"], name);
+      assert.strictEqual(fields.name, name);
+      assert.ok(typeof fields.description === "string" && fields.description.trim() !== "", `${name}: empty description`);
+      assert.ok(fields.name.length <= 64, `${name}: name over 64 characters`);
+      assert.ok(fields.description.length <= 1024, `${name}: description over 1024 characters`);
+      assert.ok(!names.has(fields.name), `duplicate name ${fields.name}`);
+      names.add(fields.name);
+    }
+    assert.strictEqual(names.size, 33);
+  });
+
+  test("descriptions come from the source frontmatter", () => {
+    assert.strictEqual(frontmatterOf(emitted(agyDir, "apes-build").skill).fields.description,
+      "Full autonomous build from PRD to shipped product");
+    assert.ok(frontmatterOf(emitted(agyDir, "missions").skill).fields.description
+      .startsWith("Mission file format, lifecycle, and state-transition protocol."));
+  });
+
+  test("limits: every SKILL.md and part is at most 24,000 bytes; every part at most 700 lines; LF only", () => {
+    for (const { name } of ALL) {
+      const { skill, parts } = emitted(agyDir, name);
+      assert.ok(bytes(skill) <= MAX_BYTES, `${name}/SKILL.md is ${bytes(skill)} bytes`);
+      assert.ok(!skill.includes("\r"), `${name}/SKILL.md has a CR`);
+      assert.ok(fencesBalanced(skill), `${name}/SKILL.md ends inside a fenced block`);
+      for (const part of parts) {
+        assert.ok(bytes(part.text) <= MAX_BYTES, `${name}/${part.rel} is ${bytes(part.text)} bytes`);
+        assert.ok(part.text.split("\n").length - 1 <= MAX_PART_LINES, `${name}/${part.rel} is over 700 lines`);
+        assert.ok(!part.text.includes("\r"), `${name}/${part.rel} has a CR`);
+        assert.ok(fencesBalanced(part.text), `${name}/${part.rel} ends inside a fenced block`);
+      }
+    }
+  });
+
+  test("round trip: SKILL.md body plus parts, in order, is the transformed source byte for byte", () => {
+    for (const { name, dir } of ALL) {
+      const source = fs.readFileSync(path.join(REAL_FRAMEWORK_DIR, dir, `${name}.md`), "utf8");
+      const { skill, parts } = emitted(agyDir, name);
+      const { body, pointer } = stripHeader(frontmatterOf(skill).rest);
+      const joined = body + parts.map((p) => p.text).join("");
+      assert.strictEqual(joined, expectedBody(source, { agyOnly: true }), `${name}: round trip differs`);
+      assert.strictEqual(pointer !== null, parts.length > 0, `${name}: pointer and parts disagree`);
+    }
+  });
+
+  // A skill is split when its SKILL.md would pass 24,000 bytes as one file,
+  // and only then. That is measured on what is emitted (LF line endings, no
+  // allowed-tools line), not on the source file as checked out.
+  // cross-model-review.md shows the difference: 24,256 bytes in a CRLF
+  // checkout, 23,968 with LF, and under the limit once emitted — one file.
+  test("a skill is split exactly when its single-file SKILL.md would pass 24,000 bytes", () => {
+    const split = ALL.filter(({ name }) => emitted(agyDir, name).parts.length > 0).map((s) => s.name).sort();
+    const oversized = ALL.filter(({ name, dir }) => {
+      const source = lf(fs.readFileSync(path.join(REAL_FRAMEWORK_DIR, dir, `${name}.md`), "utf8"));
+      const { skill, parts } = emitted(agyDir, name);
+      const header = bytes(skill) - bytes(stripHeader(frontmatterOf(skill).rest).body);
+      const pointer = stripHeader(frontmatterOf(skill).rest).pointer;
+      const single = header - (pointer ? bytes(pointer) + 1 : 0) + bytes(expectedBody(source, { agyOnly: true }));
+      assert.ok(parts.length > 0 || bytes(skill) === single, `${name}: single-file size is miscounted`);
+      return single > MAX_BYTES;
+    }).map((s) => s.name).sort();
+    assert.deepStrictEqual(split, oversized);
+    assert.deepStrictEqual(split, ["apes-build", "missions"]);
+    assert.strictEqual(emitted(agyDir, "cross-model-review").parts.length, 0);
+  });
+
+  test("a split SKILL.md lists every part, in order, and says to read them in full first", () => {
+    for (const name of ["apes-build", "missions"]) {
+      const { skill, parts } = emitted(agyDir, name);
+      const { callout, pointer } = stripHeader(frontmatterOf(skill).rest);
+      assert.ok(pointer, `${name}: no pointer`);
+      const listed = [...pointer.matchAll(/`(references\/part-\d+\.md)`/g)].map((m) => m[1]);
+      assert.deepStrictEqual(listed, parts.map((p) => p.rel), name);
+      assert.ok(/in order/.test(pointer) && /in full/.test(pointer) && /before/.test(pointer), pointer);
+      if (callout) {
+        const rest = frontmatterOf(skill).rest;
+        assert.ok(rest.indexOf(CALLOUT_FIRST_LINE) < rest.indexOf(POINTER_FIRST_LINE), `${name}: pointer is not under the callout`);
+      }
+    }
+  });
+
+  test("the runtime mapping callout: 6 lines, on the commands that mention the Tasks API or EnterWorktree, nowhere else", () => {
+    const mentions = (text) => /\b(TaskCreate|TaskUpdate|TaskList|EnterWorktree)\b/.test(text);
+    const withCallout = [];
+    for (const { name, kind, dir } of ALL) {
+      const source = fs.readFileSync(path.join(REAL_FRAMEWORK_DIR, dir, `${name}.md`), "utf8");
+      const { callout } = stripHeader(frontmatterOf(emitted(agyDir, name).skill).rest);
+      const expected = kind === "command" && mentions(source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, ""));
+      assert.strictEqual(callout !== null, expected, `${name}: callout ${callout ? "present" : "absent"}`);
+      if (callout) {
+        withCallout.push(name);
+        assert.strictEqual(callout.split("\n").length - 1, 6, `${name}: callout is not 6 lines`);
+        assert.ok(/update_steps/.test(callout) && /mission-cli\.js workpad/.test(callout), callout);
+        assert.ok(/\.worktrees\/<id>/.test(callout) && /invoke_subagent/.test(callout), callout);
+      }
+    }
+    assert.ok(withCallout.includes("apes-build") && withCallout.includes("apes-feature"), withCallout.join(", "));
+  });
+
+  test("bodies point at .agents/skills/<x>/SKILL.md and, in an agy-only install, at GEMINI.md", () => {
+    for (const { name } of ALL) {
+      const { skill, parts } = emitted(agyDir, name);
+      const all = skill + parts.map((p) => p.text).join("");
+      assert.ok(!/\.claude\/skills\/[A-Za-z0-9_-]+\.md/.test(all), `${name} still names a .claude/skills file`);
+      assert.ok(!/\bCLAUDE\.md\b/.test(all), `${name} still names CLAUDE.md`);
+    }
+    assert.ok(emitted(agyDir, "apes-mission").skill.includes(".agents/skills/missions/SKILL.md"));
+  });
+
+  test("GEMINI.md is written, and it is the brain file for agy", () => {
+    const text = read(agy, "GEMINI.md");
+    assert.ok(text.startsWith(`# ${path.basename(agy)}\n`), text.slice(0, 80));
+    assert.ok(/read by Antigravity/.test(text));
+  });
+
+  test("a new .dos-apes/codex-review-config.json gets fixer agy and no fixer_model; nothing else differs from the template", () => {
+    const config = JSON.parse(read(agy, ".dos-apes/codex-review-config.json"));
+    const template = JSON.parse(fs.readFileSync(path.join(REAL_FRAMEWORK_DIR, "templates", "codex-review-config.json"), "utf8"));
+    assert.strictEqual(config.fixer, "agy");
+    assert.ok(!("fixer_model" in config));
+    assert.deepStrictEqual({ ...config, fixer: "claude" }, template);
+    assert.strictEqual(config.enabled, false, "L8 must still ship disabled");
+  });
+
+  // ── hooks.json ──
+
+  const settings = JSON.parse(fs.readFileSync(path.join(REAL_FRAMEWORK_DIR, "settings.json"), "utf8"));
+  const scriptsIn = (groups) => groups.flatMap((g) => g.hooks)
+    .map((h) => (/scripts\/([\w.-]+\.sh)/.exec(h.command || "") || [])[1])
+    .filter(Boolean);
+
+  test(".agents/hooks.json: valid JSON, one group, PreToolUse and PostToolUse grouped, SessionStart and Stop flat", () => {
+    const hooks = JSON.parse(read(agy, ".agents/hooks.json"));
+    assert.deepStrictEqual(Object.keys(hooks), ["dos-apes"]);
+    const g = hooks["dos-apes"];
+    assert.deepStrictEqual(Object.keys(g).sort(), ["PostToolUse", "PreToolUse", "SessionStart", "Stop"]);
+    for (const event of ["PreToolUse", "PostToolUse"]) {
+      assert.ok(Array.isArray(g[event]) && g[event].length > 0, event);
+      for (const entry of g[event]) {
+        assert.deepStrictEqual(Object.keys(entry).sort(), ["hooks", "matcher"], `${event} entry`);
+        assert.ok(typeof entry.matcher === "string" && entry.matcher !== "");
+        assert.ok(Array.isArray(entry.hooks) && entry.hooks.length > 0);
+        for (const h of entry.hooks) assert.deepStrictEqual(Object.keys(h).sort(), ["command", "timeout", "type"]);
+      }
+    }
+    for (const event of ["SessionStart", "Stop"]) {
+      assert.ok(Array.isArray(g[event]) && g[event].length === 1, event);
+      for (const h of g[event]) {
+        assert.deepStrictEqual(Object.keys(h).sort(), ["command", "timeout", "type"], `${event} handler must be flat`);
+      }
+    }
+    const every = [...g.PreToolUse.flatMap((e) => e.hooks), ...g.PostToolUse.flatMap((e) => e.hooks), ...g.SessionStart, ...g.Stop];
+    for (const h of every) {
+      assert.strictEqual(h.type, "command");
+      assert.ok(Number.isInteger(h.timeout) && h.timeout > 0);
+    }
+  });
+
+  test("every hook runs the adapter by a path relative to the hooks.json directory, with a deadline under its timeout", () => {
+    const g = JSON.parse(read(agy, ".agents/hooks.json"))["dos-apes"];
+    const rel = path.relative(runtimes.hookCwdFor(path.join(agy, ".agents", "hooks.json")),
+      path.join(agy, "scripts", "runtime-hook-adapter.js")).split(path.sep).join("/");
+    assert.strictEqual(rel, "../scripts/runtime-hook-adapter.js");
+    const every = [...g.PreToolUse.flatMap((e) => e.hooks), ...g.PostToolUse.flatMap((e) => e.hooks), ...g.SessionStart, ...g.Stop];
+    for (const h of every) {
+      const m = /^node \.\.\/scripts\/runtime-hook-adapter\.js --runtime agy --mode (pre-guard|post-advisory|session-start|stop-review)(?: ([\w.-]+\.sh))? --deadline-ms (\d+)$/.exec(h.command);
+      assert.ok(m, `unexpected command: ${h.command}`);
+      assert.ok(Number(m[3]) < h.timeout * 1000, `deadline ${m[3]} is not under timeout ${h.timeout}s`);
+      assert.ok(Number(m[3]) >= h.timeout * 500, `deadline ${m[3]} leaves the script too little of ${h.timeout}s`);
+      if (m[1] === "pre-guard" || m[1] === "post-advisory") {
+        assert.ok(m[2], `${m[1]} without a script: ${h.command}`);
+        assert.ok(fs.existsSync(path.join(agy, "scripts", m[2])), `${m[2]} is not installed`);
+      } else {
+        assert.strictEqual(m[2], undefined);
+      }
+    }
+    assert.ok(/--mode session-start /.test(g.SessionStart[0].command));
+    assert.ok(/--mode stop-review /.test(g.Stop[0].command));
+    const tenSecond = g.PreToolUse.flatMap((e) => e.hooks).find((h) => h.timeout === 10);
+    const fiveSecond = g.PreToolUse.flatMap((e) => e.hooks).find((h) => h.timeout === 5);
+    assert.ok(/--deadline-ms 8000$/.test(tenSecond.command), tenSecond.command);
+    assert.ok(/--deadline-ms 4000$/.test(fiveSecond.command), fiveSecond.command);
+  });
+
+  test("the hook set mirrors the Claude install: every PreToolUse guard and every PostToolUse script, same order, same timeout", () => {
+    const g = JSON.parse(read(agy, ".agents/hooks.json"))["dos-apes"];
+    const agyScripts = (entries, mode) => entries.flatMap((e) => e.hooks).map((h) => {
+      const m = new RegExp(`--mode ${mode} ([\\w.-]+\\.sh) `).exec(h.command);
+      assert.ok(m, `${h.command} is not a ${mode} hook`);
+      return m[1];
+    });
+    assert.deepStrictEqual(agyScripts(g.PreToolUse, "pre-guard"), scriptsIn(settings.hooks.PreToolUse));
+    assert.deepStrictEqual(agyScripts(g.PostToolUse, "post-advisory"), scriptsIn(settings.hooks.PostToolUse));
+    assert.deepStrictEqual(g.PreToolUse.flatMap((e) => e.hooks).map((h) => h.timeout),
+      settings.hooks.PreToolUse.flatMap((e) => e.hooks).map((h) => h.timeout));
+    assert.deepStrictEqual(g.PostToolUse.flatMap((e) => e.hooks).map((h) => h.timeout),
+      settings.hooks.PostToolUse.flatMap((e) => e.hooks).map((h) => h.timeout));
+    assert.ok(scriptsIn(settings.hooks.PreToolUse).includes("guard-main-branch.sh"));
+    assert.ok(scriptsIn(settings.hooks.PreToolUse).includes("guard-forbidden-commands.sh"));
+  });
+
+  test("matchers: the Edit|Write guard covers the file-writing tools, the Bash guard covers run_command", () => {
+    const g = JSON.parse(read(agy, ".agents/hooks.json"))["dos-apes"];
+    const matcherFor = (script) => g.PreToolUse.find((e) => e.hooks.some((h) => h.command.includes(` ${script} `))).matcher;
+    const selects = (matcher, tool) => new RegExp(`^(?:${matcher})$`).test(tool);
+    const write = matcherFor("guard-main-branch.sh");
+    for (const tool of ["write_file", "edit_file", "write_to_file"]) assert.ok(selects(write, tool), `${write} misses ${tool}`);
+    assert.ok(!selects(write, "run_command") && !selects(write, "read_file"));
+    const bash = matcherFor("guard-forbidden-commands.sh");
+    assert.ok(selects(bash, "run_command"));
+    assert.ok(!selects(bash, "write_file"));
+  });
+
+  // ── end to end ──
+
+  const loop = require("../framework/scripts/codex-review-loop.js");
+  const emptyHome = tmpDir("dos-apes-cli-home-");
+
+  test("end to end: a fresh --runtime agy install passes the loop's live-fire guard preflight, unmodified", () => {
+    const result = loop.agyGuardPreflight({ cwd: agy, home: emptyHome });
+    assert.strictEqual(result.ok, true, result.reason);
+    assert.strictEqual(result.hooksPath, path.join(agy, ".agents", "hooks.json"));
+  });
+
+  test("end to end: the installed write guard, run as Antigravity runs it, denies a file write on the default branch", () => {
+    const g = JSON.parse(read(agy, ".agents/hooks.json"))["dos-apes"];
+    const handler = g.PreToolUse.flatMap((e) => e.hooks).find((h) => h.command.includes("guard-main-branch.sh"));
+    spawnSync("git", ["checkout", "-q", "-B", "main"], { cwd: agy });
+    const payload = (file) => JSON.stringify({
+      conversationId: "t", workspacePaths: [agy], hookEventName: "PreToolUse", cwd: agy,
+      toolCall: { id: "1", name: "write_file", args: { Path: file, Content: "x" } },
+    });
+    const run = (file) => spawnSync(handler.command, {
+      shell: true, cwd: path.join(agy, ".agents"), input: payload(file), encoding: "utf8", timeout: 60000,
+    });
+    const denied = run(path.join(agy, "src", "index.js"));
+    assert.strictEqual(denied.status, 0, denied.stderr);
+    assert.strictEqual(JSON.parse(denied.stdout).decision, "deny", denied.stdout);
+    spawnSync("git", ["checkout", "-q", "-B", "feat/x"], { cwd: agy });
+    const allowed = run(path.join(agy, "src", "index.js"));
+    assert.deepStrictEqual(JSON.parse(allowed.stdout), { decision: "allow" }, allowed.stdout + allowed.stderr);
+  });
+
+  // ── never overwrite; --no-hooks ──
+
+  test("a reinstall keeps an existing GEMINI.md and .agents/hooks.json byte for byte, and refreshes the skills", () => {
+    const dir = installOk(["--local", "--runtime", "agy"]);
+    fs.writeFileSync(path.join(dir, "GEMINI.md"), "MY RULES\n");
+    fs.writeFileSync(path.join(dir, ".agents", "hooks.json"), '{"mine":{}}\n');
+    const skill = path.join(dir, ".agents", "skills", "review", "SKILL.md");
+    const original = fs.readFileSync(skill, "utf8");
+    fs.writeFileSync(skill, "stale\n");
+    const stalePart = path.join(dir, ".agents", "skills", "missions", "references", "part-9.md");
+    fs.writeFileSync(stalePart, "stale part from an older version\n");
+    installOk(["--local", "--runtime", "agy"], { dir });
+    assert.strictEqual(read(dir, "GEMINI.md"), "MY RULES\n");
+    assert.strictEqual(read(dir, ".agents/hooks.json"), '{"mine":{}}\n');
+    assert.strictEqual(fs.readFileSync(skill, "utf8"), original);
+    assert.ok(!fs.existsSync(stalePart), "a part file the current version does not emit was left behind");
+  });
+
+  test("--no-hooks with agy: skills and GEMINI.md, but no hooks.json and no scripts/", () => {
+    const dir = installOk(["--local", "--runtime", "agy", "--no-hooks"]);
+    assert.ok(fs.existsSync(path.join(dir, ".agents", "skills", "review", "SKILL.md")));
+    assert.ok(fs.existsSync(path.join(dir, "GEMINI.md")));
+    assert.ok(!fs.existsSync(path.join(dir, ".agents", "hooks.json")));
+    assert.ok(!fs.existsSync(path.join(dir, "scripts")));
+  });
+
+  // ── both ──
+
+  const both = installOk(["--local", "--runtime", "both"]);
+  const list = installOk(["--local", "--runtime", "claude,agy"]);
+
+  test("--runtime both and --runtime claude,agy produce the same tree", () => {
+    assert.deepStrictEqual(tree(both), tree(list));
+    for (const rel of tree(both)) {
+      const a = read(both, rel).split(path.basename(both)).join("PROJECT");
+      const b = read(list, rel).split(path.basename(list)).join("PROJECT");
+      if (rel === ".planning/MEMORY.md" || rel === ".planning/PROJECT.md") continue;
+      assert.strictEqual(a, b, rel);
+    }
+  });
+
+  test("a dual install is the claude install plus .agents/ and GEMINI.md", () => {
+    const paths = tree(both);
+    const extra = paths.filter((p) => !tree(claudeDefault).includes(p));
+    assert.ok(extra.length > 0);
+    for (const p of extra) assert.ok(p === "GEMINI.md" || p.startsWith(".agents/"), `unexpected extra path: ${p}`);
+    for (const p of tree(claudeDefault)) assert.ok(paths.includes(p), `missing from the dual install: ${p}`);
+    for (const rel of tree(claudeDefault)) {
+      if (VARIES.includes(rel)) continue;
+      assert.strictEqual(sha(read(both, rel)), sha(read(claudeDefault, rel)), rel);
+    }
+    assert.ok(fs.existsSync(path.join(both, ".agents", "hooks.json")));
+    assert.strictEqual(fs.readdirSync(path.join(both, ".agents", "skills")).length, 33);
+  });
+
+  test("a dual install keeps the template's fixer, and its skills keep naming CLAUDE.md", () => {
+    assert.ok(fs.readFileSync(path.join(both, ".dos-apes", "codex-review-config.json"))
+      .equals(fs.readFileSync(path.join(REAL_FRAMEWORK_DIR, "templates", "codex-review-config.json"))));
+    const gc = emitted(path.join(both, ".agents"), "apes-gc");
+    assert.ok(/\bCLAUDE\.md\b/.test(gc.skill + gc.parts.map((p) => p.text).join("")));
+    for (const { name, dir } of ALL) {
+      const source = fs.readFileSync(path.join(REAL_FRAMEWORK_DIR, dir, `${name}.md`), "utf8");
+      const { skill, parts } = emitted(path.join(both, ".agents"), name);
+      const { body } = stripHeader(frontmatterOf(skill).rest);
+      assert.strictEqual(body + parts.map((p) => p.text).join(""), expectedBody(source, { agyOnly: false }), name);
+      assert.ok(bytes(skill) <= MAX_BYTES, `${name}/SKILL.md is ${bytes(skill)} bytes`);
+    }
+  });
+
+  test("CLAUDE.md and GEMINI.md of a dual install come from the one generator", () => {
+    const a = read(both, "CLAUDE.md").split("\n");
+    const b = read(both, "GEMINI.md").split("\n");
+    assert.strictEqual(a.length, b.length);
+    assert.strictEqual(a.filter((line, i) => line !== b[i]).length, 1);
+  });
+
+  // ── global ──
+
+  test("--global --runtime agy: skills and hooks.json under ~/.gemini/config, the adapter by absolute path, preflight passes", () => {
+    const home = tmpDir("dos-apes-cli-global-");
+    const cwd = tmpDir("dos-apes-cli-global-cwd-");
+    const { res } = install(["--global", "--runtime", "agy"], { dir: cwd, env: { HOME: home, USERPROFILE: home } });
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    const config = path.join(home, ".gemini", "config");
+    assert.strictEqual(fs.readdirSync(path.join(config, "skills")).length, 33);
+    assert.ok(fs.existsSync(path.join(home, "GEMINI.md")));
+    assert.ok(!fs.existsSync(path.join(home, ".claude")));
+    assert.ok(!fs.existsSync(path.join(home, ".agents")));
+    const g = JSON.parse(fs.readFileSync(path.join(config, "hooks.json"), "utf8"))["dos-apes"];
+    const adapter = path.join(home, "scripts", "runtime-hook-adapter.js").split(path.sep).join("/");
+    for (const h of g.PreToolUse.flatMap((e) => e.hooks)) {
+      assert.ok(h.command.includes(adapter), `${h.command} does not name ${adapter}`);
+      assert.ok(!h.command.includes("../"), h.command);
+    }
+    const result = loop.agyGuardPreflight({ cwd, home });
+    assert.strictEqual(result.ok, true, result.reason);
+    assert.strictEqual(result.hooksPath, path.join(config, "hooks.json"));
+  });
+
+  // ── the emitter, on fixtures ──
+
+  const para = (label, n) => Array.from({ length: n }, (_, i) => `${label} line ${i} ${"x".repeat(60)}`).join("\n") + "\n";
+
+  function checkEmit(source, name, opts) {
+    const out = cli.emitAntigravitySkill(source, name, opts);
+    const skill = out.files[0];
+    assert.strictEqual(skill.path, "SKILL.md");
+    assert.deepStrictEqual(out.files.slice(1).map((f) => f.path), out.files.slice(1).map((_, i) => `references/part-${i + 2}.md`));
+    const { body } = stripHeader(frontmatterOf(skill.content).rest);
+    assert.strictEqual(body + out.files.slice(1).map((f) => f.content).join(""), out.body, "round trip");
+    assert.strictEqual(out.body, expectedBody(source, { agyOnly: !!(opts && opts.agyOnly) }), "transform");
+    for (const f of out.files) {
+      assert.ok(bytes(f.content) <= MAX_BYTES, `${f.path} is ${bytes(f.content)} bytes`);
+      assert.ok(fencesBalanced(f.content), `${f.path} ends inside a fenced block`);
+      if (f.path !== "SKILL.md") assert.ok(f.content.split("\n").length - 1 <= MAX_PART_LINES, `${f.path} is over 700 lines`);
+    }
+    return out;
+  }
+
+  test("emitter: a small source is one file; frontmatter is rebuilt; CRLF becomes LF", () => {
+    const source = "---\r\nname: wrong-name\r\ndescription: Does a thing\r\nallowed-tools: Read, Bash(git status:*)\r\n---\r\n\r\n# Thing\r\n\r\nRead .claude/skills/testing.md and CLAUDE.md.\r\n";
+    const out = checkEmit(source, "thing", { kind: "skill", agyOnly: true });
+    assert.strictEqual(out.files.length, 1);
+    assert.strictEqual(out.files[0].content,
+      "---\nname: thing\ndescription: Does a thing\n---\n\n# Thing\n\nRead .agents/skills/testing/SKILL.md and GEMINI.md.\n");
+    const dual = checkEmit(source, "thing", { kind: "skill", agyOnly: false });
+    assert.ok(dual.files[0].content.endsWith("Read .agents/skills/testing/SKILL.md and CLAUDE.md.\n"));
+  });
+
+  test("emitter: no description in the source → the first heading; no heading either → the name", () => {
+    assert.strictEqual(cli.emitAntigravitySkill("---\nallowed-tools: Read\n---\n\n# My Heading\n\ntext\n", "x", {}).description, "My Heading");
+    assert.strictEqual(cli.emitAntigravitySkill("# Only A Heading\n\ntext\n", "x", {}).description, "Only A Heading");
+    assert.strictEqual(cli.emitAntigravitySkill("just text\n", "x", {}).description, "x");
+    const fenced = cli.emitAntigravitySkill("```\n# not a heading\n```\n\n# Real\n", "x", {});
+    assert.strictEqual(fenced.description, "Real");
+  });
+
+  test("emitter: a description YAML would misread is quoted, and one over 1024 characters is cut", () => {
+    const tricky = 'Use when: "quoted" #hash';
+    const out = cli.emitAntigravitySkill(`---\ndescription: '${tricky}'\n---\n\n# T\n`, "x", {});
+    assert.strictEqual(out.description, tricky);
+    assert.strictEqual(frontmatterOf(out.files[0].content).fields.description, tricky);
+    const long = cli.emitAntigravitySkill(`---\ndescription: ${"word ".repeat(400)}\n---\n\n# T\n`, "x", {});
+    assert.ok(long.description.length <= 1024);
+    assert.throws(() => cli.emitAntigravitySkill("# T\n", "n".repeat(65), {}), /64/);
+  });
+
+  test("emitter: the callout is for commands only", () => {
+    const source = "---\ndescription: d\n---\n\n# C\n\nCall TaskCreate, then EnterWorktree.\n";
+    const command = checkEmit(source, "c", { kind: "command" });
+    assert.ok(command.files[0].content.includes(`---\n\n${CALLOUT_FIRST_LINE}\n`));
+    const skill = checkEmit(source, "c", { kind: "skill" });
+    assert.ok(!skill.files[0].content.includes(CALLOUT_FIRST_LINE));
+    const quiet = checkEmit("---\ndescription: d\n---\n\n# C\n\nNothing special.\n", "c", { kind: "command" });
+    assert.ok(!quiet.files[0].content.includes(CALLOUT_FIRST_LINE));
+  });
+
+  test('emitter: a "## " line inside a bash fence is not a boundary, and no chunk ends inside a fence', () => {
+    // Three ordinary sections, then one whose fenced block holds "## " lines
+    // right where a size-based cut would otherwise land.
+    const fence = "```bash\n" + Array.from({ length: 150 }, (_, i) => `## step ${i}: echo ${"y".repeat(50)}`).join("\n") + "\n```\n";
+    const source = "---\ndescription: d\n---\n\n# Title\n\n" +
+      "## One\n\n" + para("one", 120) + "\n" +
+      "## Two\n\n" + para("two", 120) + "\n" +
+      "## Three\n\n" + para("three", 60) + "\n" + fence + "\n" + para("after", 60) + "\n" +
+      "## Four\n\n" + para("four", 150) + "\n";
+    const out = checkEmit(source, "fenced", { kind: "skill" });
+    assert.ok(out.files.length >= 2, "the fixture was not split");
+    for (const f of out.files.slice(1)) {
+      assert.ok(!/^## step \d+/.test(f.content), `${f.path} starts inside the fenced block`);
+      assert.ok(/^## (One|Two|Three|Four)\n/.test(f.content), `${f.path} does not start at a section: ${f.content.slice(0, 40)}`);
+    }
+    const holder = out.files.find((f) => f.content.includes("## step 0:"));
+    assert.ok(holder.content.includes("## step 149:"), "the fenced block was cut in two");
+  });
+
+  test('emitter: one section over the cap falls back to "### " boundaries', () => {
+    const subs = Array.from({ length: 8 }, (_, i) => `### Sub ${i}\n\n${para(`sub${i}`, 100)}\n`).join("");
+    const source = "---\ndescription: d\n---\n\n# Title\n\nIntro.\n\n## Huge\n\n" + subs + "## Tail\n\nDone.\n";
+    assert.ok(bytes(subs) > MAX_BYTES * 2);
+    const out = checkEmit(source, "huge", { kind: "command" });
+    assert.ok(out.files.length >= 3);
+    for (const f of out.files.slice(1)) {
+      assert.ok(/^(### Sub \d|## Tail)\n/.test(f.content), `${f.path} starts at ${JSON.stringify(f.content.slice(0, 30))}`);
+    }
+  });
+
+  test("emitter: a section with no headings inside falls back to blank lines outside fences", () => {
+    const block = (i) => `Paragraph ${i}.\n${para(`p${i}`, 40)}\n`;
+    const fence = "```\n" + Array.from({ length: 30 }, (_, i) => `code ${i}\n\nafter a blank line inside the fence ${i}`).join("\n") + "\n```\n\n";
+    const source = "---\ndescription: d\n---\n\n## Flat\n\n" +
+      Array.from({ length: 6 }, (_, i) => block(i)).join("") + fence +
+      Array.from({ length: 6 }, (_, i) => block(i + 6)).join("");
+    const out = checkEmit(source, "flat", { kind: "skill" });
+    assert.ok(out.files.length >= 2);
+    for (const f of out.files.slice(1)) {
+      assert.ok(/^(Paragraph \d+\.|```)\n/.test(f.content), `${f.path} starts at ${JSON.stringify(f.content.slice(0, 30))}`);
+    }
+  });
+
+  test("emitter: parts are also cut at 700 lines, even when they are small in bytes", () => {
+    const short = (label, n) => Array.from({ length: n }, (_, i) => `${label}${i}`).join("\n") + "\n";
+    const source = "---\ndescription: d\n---\n\n" +
+      Array.from({ length: 30 }, (_, i) => `## S${i}\n\n${short("l", 300)}\n`).join("");
+    // About 1.6 KB and 303 lines a section. By bytes, what SKILL.md does not
+    // take would fit one part; by lines, a part holds two sections.
+    assert.ok(bytes(source) < MAX_BYTES * 2 + 2000);
+    const out = checkEmit(source, "lines", { kind: "skill" });
+    assert.ok(out.files.length >= 6, `only ${out.files.length} files`);
+    assert.ok(out.files[0].content.split("\n").length > MAX_PART_LINES, "SKILL.md itself has no line limit");
+  });
+
+  test("emitter: a single block that cannot be cut outside a fence is an error, not a broken file", () => {
+    const source = "---\ndescription: d\n---\n\n## One block\n\n```\n" + para("code", 500) + "```\n";
+    assert.ok(bytes(source) > MAX_BYTES);
+    assert.throws(() => cli.emitAntigravitySkill(source, "stuck", { kind: "skill" }), /cannot be split/);
+  });
+
+  test("hooks builder: a Claude matcher with a tool it has no Antigravity name for is an error", () => {
+    const hooksJsonPath = path.join(agy, ".agents", "hooks.json");
+    const scriptsDir = path.join(agy, "scripts");
+    const custom = { hooks: { PreToolUse: [{ matcher: "NotebookEdit", hooks: [{ type: "command", command: "bash scripts/x.sh", timeout: 5 }] }] } };
+    assert.throws(() => cli.buildAntigravityHooksJson({ scope: "local", hooksJsonPath, scriptsDir, settings: custom }), /NotebookEdit/);
+    const built = cli.buildAntigravityHooksJson({ scope: "local", hooksJsonPath, scriptsDir });
+    assert.deepStrictEqual(built, JSON.parse(read(agy, ".agents/hooks.json")));
+  });
+});
+
 // ─── Summary ─────────────────────────────────────────────────────────────────
 
 cleanupFixtures();

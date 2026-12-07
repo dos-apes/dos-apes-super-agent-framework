@@ -6,6 +6,8 @@ const readline = require("readline");
 
 const FRAMEWORK_DIR = path.join(__dirname, "..", "framework");
 const { version: VERSION } = require("../package.json");
+const runtimes = require("../framework/scripts/runtimes.js");
+const hookAdapter = require("../framework/scripts/runtime-hook-adapter.js");
 
 // ─── ANSI Colors ────────────────────────────────────────────────────────────
 
@@ -172,9 +174,21 @@ function ensureDir(dirPath) {
   return false;
 }
 
-// ─── CLAUDE.md Generator ────────────────────────────────────────────────────
+// ─── Brain file generator (CLAUDE.md, GEMINI.md) ────────────────────────────
 
-function generateClaudeMd(config) {
+// Who reads the brain file, by runtime id.
+const BRAIN_FILE_READER = { claude: "Claude", agy: "Antigravity" };
+
+/**
+ * The project brain file for one runtime: CLAUDE.md for `claude`, GEMINI.md
+ * for `agy` (the file name is the registry's `brainFile`). One generator for
+ * both; the two differ only in the line that names the reader.
+ */
+function generateBrainFile(config, runtimeId = runtimes.DEFAULT_RUNTIME) {
+  if (!runtimes.getRuntime(runtimeId) || !BRAIN_FILE_READER[runtimeId]) {
+    throw new Error(`generateBrainFile: unknown runtime ${JSON.stringify(runtimeId)} — expected one of: ${runtimes.RUNTIME_IDS.join(", ")}`);
+  }
+  const reader = BRAIN_FILE_READER[runtimeId];
   const {
     projectName,
     description,
@@ -238,7 +252,7 @@ function generateClaudeMd(config) {
 
   let claudeMd = `# ${projectName || "Project"}
 
-> This file is read by Claude at the start of every session. Keep it under 2000 tokens.
+> This file is read by ${reader} at the start of every session. Keep it under 2000 tokens.
 
 ## Overview
 
@@ -446,6 +460,415 @@ function customizeSettings(config, frameworkDir = FRAMEWORK_DIR) {
   return JSON.stringify(settings, null, 2);
 }
 
+// ─── Runtimes (M-0017 D) ────────────────────────────────────────────────────
+//
+// The installer can set a project up for Claude Code (`claude`, the default),
+// for Google Antigravity's CLI (`agy`), or for both. The registry of runtimes
+// is framework/scripts/runtimes.js; everything that differs per runtime at
+// install time is in this section.
+//
+// framework/commands/*.md and framework/skills/*.md are written for Claude
+// Code and are never edited to suit Antigravity. An agy install derives its
+// files from them here.
+
+const RUNTIME_CHOICES = [
+  { value: "claude", label: "Claude Code", desc: ".claude/ and CLAUDE.md — the default" },
+  { value: "agy", label: "Antigravity (agy CLI)", desc: ".agents/ and GEMINI.md" },
+  { value: "both", label: "Both", desc: "Claude Code and Antigravity side by side" },
+];
+
+/**
+ * The runtimes named by --runtime, in registry order, or null when the flag
+ * is absent. Accepts `--runtime <list>` and `--runtime=<list>`; the list is
+ * comma-separated registry keys, and `both` stands for every runtime.
+ * Throws on a missing value, an unknown key, or a repeated flag.
+ */
+function resolveRuntimes(args) {
+  const known = `expected a comma-separated list of: ${runtimes.RUNTIME_IDS.join(", ")} (or "both")`;
+  let value = null;
+  let seen = 0;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--runtime") {
+      seen++;
+      const next = args[i + 1];
+      if (typeof next !== "string" || next.startsWith("-")) {
+        throw new Error(`--runtime needs a value — ${known}`);
+      }
+      value = next;
+      i++;
+    } else if (arg.startsWith("--runtime=")) {
+      seen++;
+      value = arg.slice("--runtime=".length);
+    }
+  }
+  if (seen === 0) return null;
+  if (seen > 1) throw new Error(`--runtime was given ${seen} times — give it once. ${known}`);
+
+  const chosen = new Set();
+  const parts = value.split(",").map((p) => p.trim()).filter((p) => p !== "");
+  if (parts.length === 0) throw new Error(`--runtime needs a value — ${known}`);
+  for (const part of parts) {
+    if (part === "both") {
+      for (const id of runtimes.RUNTIME_IDS) chosen.add(id);
+    } else if (runtimes.getRuntime(part)) {
+      chosen.add(part);
+    } else {
+      throw new Error(`--runtime: unknown runtime "${part}" — ${known}`);
+    }
+  }
+  return runtimes.RUNTIME_IDS.filter((id) => chosen.has(id));
+}
+
+// Antigravity preloads a skill's SKILL.md and stops reading at this many
+// bytes. Longer skills continue in references/part-N.md.
+const AGY_MAX_FILE_BYTES = 24000;
+const AGY_MAX_PART_LINES = 700;
+const AGY_MAX_NAME_CHARS = 64;
+const AGY_MAX_DESCRIPTION_CHARS = 1024;
+
+const AGY_CALLOUT = [
+  "> **Antigravity Runtime Mapping:**",
+  "> This command was written for Claude Code. Under Antigravity, read its tool names this way.",
+  "> - `TaskCreate`, `TaskUpdate`, `TaskList` (Tasks API): track steps with `update_steps`, and record progress with `node scripts/mission-cli.js workpad <id> \"<note>\"`.",
+  "> - `EnterWorktree`: there is no such tool. Work directly in `.worktrees/<id>`: run commands there and write files under it.",
+  "> - Parallel teammates (Agent Teams): start each one with `invoke_subagent`.",
+  "> - Everything else applies as written.",
+].join("\n") + "\n";
+
+const AGY_CALLOUT_TRIGGER = /\b(TaskCreate|TaskUpdate|TaskList|EnterWorktree)\b/;
+
+function agyPointer(partPaths) {
+  return [
+    "> **This skill continues in other files.**",
+    `> This file is part 1 of ${partPaths.length + 1}. Read every file listed here, in order and in full, before you act on any of it.`,
+    ...partPaths.map((p) => `> - \`${p}\``),
+    "> The paths are relative to the directory that holds this file.",
+  ].join("\n") + "\n";
+}
+
+const utf8Bytes = (text) => Buffer.byteLength(text, "utf8");
+
+// A fence opener or closer: ``` or ~~~ (three or more), indented or not.
+const FENCE_RE = /^\s*(`{3,}|~{3,})(.*)$/;
+
+// For each line, whether it lies inside a fenced code block. The opening and
+// closing fence lines themselves: the opener is outside, the closer inside.
+function fenceStates(lines) {
+  const inside = new Array(lines.length);
+  let open = null;
+  for (let i = 0; i < lines.length; i++) {
+    inside[i] = open !== null;
+    const m = FENCE_RE.exec(lines[i].replace(/\n$/, ""));
+    if (!m) continue;
+    if (open === null) open = m[1];
+    else if (m[1][0] === open[0] && m[1].length >= open.length && m[2].trim() === "") open = null;
+  }
+  return inside;
+}
+
+// One-line scalar from a source frontmatter value: quotes removed.
+function unquoteYamlScalar(raw) {
+  const v = raw.trim();
+  if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+    try { return JSON.parse(v); } catch (_) { return v.slice(1, -1); }
+  }
+  if (v.length >= 2 && v.startsWith("'") && v.endsWith("'")) return v.slice(1, -1).replace(/''/g, "'");
+  return v;
+}
+
+// A description as a YAML value: plain when that is unambiguous, otherwise a
+// double-quoted string (JSON string syntax, which YAML reads the same way).
+function yamlScalar(text) {
+  return /^[A-Za-z0-9][A-Za-z0-9 ,.()/_+&;!?'-]*$/.test(text) && !/\s$/.test(text) ? text : JSON.stringify(text);
+}
+
+/**
+ * Split `body` into chunks at section boundaries, never inside a fenced code
+ * block. Chunk 0 may hold up to firstCapBytes; every later chunk up to
+ * AGY_MAX_FILE_BYTES and AGY_MAX_PART_LINES. Boundaries are tried in order:
+ * "## " lines, then "### " lines, then the line after a blank line. A finer
+ * boundary is used only inside a section that is too large to be a chunk by
+ * itself. The chunks, joined, are `body`.
+ */
+function splitAgyBody(body, firstCapBytes, name) {
+  const lines = body.match(/[^\n]*\n|[^\n]+$/g) || [];
+  const inside = fenceStates(lines);
+  const bytesBefore = [0];
+  for (const line of lines) bytesBefore.push(bytesBefore[bytesBefore.length - 1] + utf8Bytes(line));
+  const size = (start, end) => bytesBefore[end] - bytesBefore[start];
+
+  const isBoundary = [
+    (i) => !inside[i] && lines[i].startsWith("## "),
+    (i) => !inside[i] && lines[i].startsWith("### "),
+    (i) => !inside[i] && i > 0 && lines[i - 1].trim() === "" && lines[i].trim() !== "",
+  ];
+  const fitsPart = (start, end) => size(start, end) <= AGY_MAX_FILE_BYTES && end - start <= AGY_MAX_PART_LINES;
+
+  const cuts = []; // line indexes where a new chunk starts
+  let chunkStart = 0;
+  const fitsCurrent = (end) => (cuts.length === 0
+    ? size(chunkStart, end) <= firstCapBytes
+    : fitsPart(chunkStart, end));
+  const startChunkAt = (i) => { cuts.push(i); chunkStart = i; };
+
+  // Place lines [start, end), which follow directly on what is placed so far.
+  function place(start, end, level) {
+    if (fitsCurrent(end)) return;
+    const currentEmpty = chunkStart === start;
+    if (!currentEmpty && fitsPart(start, end)) {
+      startChunkAt(start);
+      return;
+    }
+    // Too large to be a chunk (or it would leave SKILL.md empty): cut it finer.
+    for (let next = level + 1; next < isBoundary.length; next++) {
+      const starts = [start];
+      for (let i = start + 1; i < end; i++) if (isBoundary[next](i)) starts.push(i);
+      if (starts.length === 1) continue;
+      for (let s = 0; s < starts.length; s++) {
+        place(starts[s], s + 1 < starts.length ? starts[s + 1] : end, next);
+      }
+      return;
+    }
+    if (currentEmpty && cuts.length === 0 && start === 0 && fitsPart(start, end)) {
+      // Nothing can stay in SKILL.md besides its header.
+      startChunkAt(start);
+      return;
+    }
+    const first = lines[start].replace(/\n$/, "").slice(0, 60);
+    throw new Error(
+      `skill "${name}" cannot be split: the block starting at line ${start + 1} of its body (${JSON.stringify(first)}) ` +
+      `is ${size(start, end)} bytes and ${end - start} lines, over the limit of ${AGY_MAX_FILE_BYTES} bytes / ` +
+      `${AGY_MAX_PART_LINES} lines for one file, and has no "## " or "### " heading or blank line outside a fenced code block to cut at`
+    );
+  }
+
+  place(0, lines.length, -1);
+
+  const chunks = [];
+  const edges = [0, ...cuts, lines.length];
+  for (let i = 0; i + 1 < edges.length; i++) chunks.push(lines.slice(edges[i], edges[i + 1]).join(""));
+  return chunks;
+}
+
+/**
+ * One framework command or skill as an Antigravity skill.
+ *
+ *   srcMarkdown  the source file's text (framework/commands/<name>.md or
+ *                framework/skills/<name>.md)
+ *   skillName    the skill's name, which is also its folder name
+ *   opts.kind    "command" or "skill" — only commands get the runtime
+ *                mapping callout
+ *   opts.agyOnly true when Claude Code is not installed beside Antigravity:
+ *                CLAUDE.md in the body becomes GEMINI.md
+ *
+ * Returns { name, description, body, files }. `files` is SKILL.md followed by
+ * references/part-2.md, part-3.md, … when the skill is too long for one file;
+ * each is { path, content } with LF line endings. `body` is the source's body
+ * after the path rewrites: SKILL.md without its header, plus the parts, is
+ * exactly `body`.
+ */
+function emitAntigravitySkill(srcMarkdown, skillName, opts = {}) {
+  const { kind = "skill", agyOnly = false } = opts;
+  if (typeof skillName !== "string" || !/^[a-z0-9][a-z0-9-]*$/.test(skillName)) {
+    throw new Error(`skill name ${JSON.stringify(skillName)} must be lowercase letters, digits and hyphens`);
+  }
+  if (skillName.length > AGY_MAX_NAME_CHARS) {
+    throw new Error(`skill name "${skillName}" is ${skillName.length} characters; the limit is ${AGY_MAX_NAME_CHARS}`);
+  }
+
+  const source = String(srcMarkdown).replace(/\r\n/g, "\n");
+  const fm = /^---\n([\s\S]*?)\n---\n/.exec(source);
+  let body = fm ? source.slice(fm[0].length) : source;
+
+  // Description: the source frontmatter's, else the first heading, else the name.
+  let description = "";
+  if (fm) {
+    const line = fm[1].split("\n").find((l) => /^description:/.test(l));
+    if (line) description = unquoteYamlScalar(line.slice("description:".length));
+  }
+  if (!description) {
+    const bodyLines = body.split("\n");
+    const inside = fenceStates(bodyLines);
+    const heading = bodyLines.find((l, i) => !inside[i] && /^#{1,6}\s+\S/.test(l));
+    if (heading) description = heading.replace(/^#{1,6}\s+/, "").replace(/\s+#*\s*$/, "").trim();
+  }
+  if (!description) description = skillName;
+  description = description.replace(/\s+/g, " ").trim();
+  if (description.length > AGY_MAX_DESCRIPTION_CHARS) {
+    description = description.slice(0, AGY_MAX_DESCRIPTION_CHARS - 3).trimEnd() + "...";
+  }
+
+  // Paths. Skill files move from .claude/skills/<x>.md to
+  // .agents/skills/<x>/SKILL.md; the brain file is GEMINI.md when Claude Code
+  // is not installed beside Antigravity.
+  body = body.replace(/\.claude\/skills\/([A-Za-z0-9_-]+)\.md/g, ".agents/skills/$1/SKILL.md");
+  if (agyOnly) body = body.replace(/\bCLAUDE\.md\b/g, "GEMINI.md");
+
+  const frontmatter = `---\nname: ${skillName}\ndescription: ${yamlScalar(description)}\n---\n`;
+  const callout = kind === "command" && AGY_CALLOUT_TRIGGER.test(body) ? `\n${AGY_CALLOUT}` : "";
+  const header = (partCount) => frontmatter + callout +
+    (partCount > 0 ? "\n" + agyPointer(Array.from({ length: partCount }, (_, i) => `references/part-${i + 2}.md`)) : "");
+
+  // The pointer lists the parts, so its size depends on how many there are.
+  // Reserve room for `reserved` parts and split; if that yields more, reserve
+  // more and split again. The count only grows, so this ends.
+  let reserved = 0;
+  let chunks;
+  for (;;) {
+    const firstCap = AGY_MAX_FILE_BYTES - utf8Bytes(header(reserved));
+    chunks = splitAgyBody(body, firstCap, skillName);
+    if (chunks.length - 1 <= reserved) break;
+    reserved = chunks.length - 1;
+  }
+
+  const files = [{ path: "SKILL.md", content: header(chunks.length - 1) + chunks[0] }];
+  for (let i = 1; i < chunks.length; i++) files.push({ path: `references/part-${i + 1}.md`, content: chunks[i] });
+  return { name: skillName, description, body, files };
+}
+
+// The share of a hook's timeout (hooks.json, seconds) the adapter gives the
+// script before it answers by itself: timeout 10 → --deadline-ms 8000,
+// 5 → 4000. The adapter must answer before Antigravity's timeout, because a
+// hook that times out does not block.
+const AGY_DEADLINE_SHARE = 0.8;
+const AGY_SESSION_HOOK_TIMEOUT_S = 10;
+
+// Antigravity tool names a Claude Code matcher token stands for, from the
+// adapter's own table (Antigravity name → the Claude name the guards are
+// given). `Edit` and `Write` are one class there: both become Write.
+function agyToolsFor(claudeTool) {
+  const wanted = claudeTool === "Edit" ? "Write" : claudeTool;
+  return Object.keys(hookAdapter.TOOL_NAMES).filter((agyName) => hookAdapter.TOOL_NAMES[agyName] === wanted);
+}
+
+function agyMatcher(claudeMatcher) {
+  const names = new Set();
+  for (const token of String(claudeMatcher || "").split("|").map((t) => t.trim()).filter(Boolean)) {
+    const mapped = agyToolsFor(token);
+    if (mapped.length === 0) {
+      throw new Error(
+        `hooks: the Claude Code matcher "${claudeMatcher}" names "${token}", which has no Antigravity tool name in ` +
+        "runtime-hook-adapter.js TOOL_NAMES — the hook cannot be mirrored"
+      );
+    }
+    for (const n of mapped) names.add(n);
+  }
+  if (names.size === 0) throw new Error(`hooks: empty matcher ${JSON.stringify(claudeMatcher)} cannot be mirrored`);
+  return [...names].sort().join("|");
+}
+
+/**
+ * The content of an Antigravity hooks.json that mirrors the Claude Code hook
+ * set in framework/settings.json. Every hook runs through
+ * runtime-hook-adapter.js:
+ *
+ *   PreToolUse  scripts/<guard>.sh   → --mode pre-guard <guard>.sh
+ *   PostToolUse scripts/<script>.sh  → --mode post-advisory <script>.sh
+ *   SessionStart (all handlers)      → one --mode session-start
+ *   Stop (the agent review prompt)   → one --mode stop-review
+ *
+ *   opts.scope          "local" or "global"
+ *   opts.hooksJsonPath  where the hooks.json will be written
+ *   opts.scriptsDir     the installed scripts/ directory
+ *   opts.settings       parsed settings to mirror (default: the framework's)
+ *
+ * A local install names the adapter relative to the directory Antigravity
+ * starts hook processes in (runtimes.hookCwdFor), so the file can be
+ * committed and works in any checkout or worktree. A global install names it
+ * by absolute path.
+ */
+function buildAntigravityHooksJson(opts = {}) {
+  const { scope, hooksJsonPath, scriptsDir } = opts;
+  if (scope !== "local" && scope !== "global") throw new Error(`hooks: scope must be "local" or "global"`);
+  const settings = opts.settings || JSON.parse(fs.readFileSync(path.join(FRAMEWORK_DIR, "settings.json"), "utf8"));
+  const claudeHooks = settings.hooks || {};
+
+  const adapterAbs = path.resolve(scriptsDir, "runtime-hook-adapter.js");
+  let adapter = scope === "local"
+    ? path.relative(runtimes.hookCwdFor(hooksJsonPath), adapterAbs)
+    : adapterAbs;
+  adapter = adapter.split(path.sep).join("/");
+  if (/[\s"&()^%!]/.test(adapter)) adapter = `"${adapter.replace(/"/g, "")}"`;
+
+  const handler = (mode, script, timeout) => ({
+    type: "command",
+    command: `node ${adapter} --runtime agy --mode ${mode}${script ? ` ${script}` : ""} ` +
+      `--deadline-ms ${Math.floor(timeout * 1000 * AGY_DEADLINE_SHARE)}`,
+    timeout,
+  });
+
+  const grouped = (entries, mode) => {
+    const out = [];
+    for (const entry of entries || []) {
+      const hooks = [];
+      for (const h of entry.hooks || []) {
+        const m = /scripts\/([\w.-]+\.sh)/.exec(typeof h.command === "string" ? h.command : "");
+        if (!m) {
+          throw new Error(`hooks: a ${mode} hook in settings.json runs no scripts/*.sh and cannot be mirrored: ${JSON.stringify(h.command || h.type)}`);
+        }
+        if (!Number.isInteger(h.timeout) || h.timeout <= 0) {
+          throw new Error(`hooks: scripts/${m[1]} has no whole-second timeout in settings.json`);
+        }
+        hooks.push(handler(mode, m[1], h.timeout));
+      }
+      if (hooks.length > 0) out.push({ matcher: agyMatcher(entry.matcher), hooks });
+    }
+    return out;
+  };
+
+  return {
+    "dos-apes": {
+      PreToolUse: grouped(claudeHooks.PreToolUse, "pre-guard"),
+      PostToolUse: grouped(claudeHooks.PostToolUse, "post-advisory"),
+      SessionStart: [handler("session-start", null, AGY_SESSION_HOOK_TIMEOUT_S)],
+      Stop: [handler("stop-review", null, AGY_SESSION_HOOK_TIMEOUT_S)],
+    },
+  };
+}
+
+/**
+ * Write every framework command and skill under <agyDir>/skills/ as
+ * <name>/SKILL.md (+ references/part-N.md). Framework-owned, so refreshed on
+ * every install; a part file an earlier version wrote and this one does not
+ * is removed. Returns { skills, files }.
+ */
+function installAntigravitySkills(agyDir, { agyOnly, frameworkDir = FRAMEWORK_DIR } = {}) {
+  const emitted = [];
+  for (const [sub, kind] of [["commands", "command"], ["skills", "skill"]]) {
+    const dir = path.join(frameworkDir, sub);
+    if (!fs.existsSync(dir)) continue;
+    for (const file of fs.readdirSync(dir).sort()) {
+      if (!file.endsWith(".md") || file.toLowerCase() === "readme.md") continue;
+      const name = path.basename(file, ".md");
+      if (emitted.some((e) => e.name === name)) {
+        throw new Error(`a command and a skill are both named "${name}" — Antigravity skill names must be unique`);
+      }
+      emitted.push(emitAntigravitySkill(fs.readFileSync(path.join(dir, file), "utf8"), name, { kind, agyOnly }));
+    }
+  }
+
+  let files = 0;
+  for (const skill of emitted) {
+    const skillDir = path.join(agyDir, "skills", skill.name);
+    for (const f of skill.files) {
+      const dest = path.join(skillDir, ...f.path.split("/"));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, f.content);
+      files++;
+    }
+    const refs = path.join(skillDir, "references");
+    if (fs.existsSync(refs)) {
+      const keep = new Set(skill.files.map((f) => f.path));
+      for (const entry of fs.readdirSync(refs)) {
+        if (/^part-\d+\.md$/.test(entry) && !keep.has(`references/${entry}`)) fs.unlinkSync(path.join(refs, entry));
+      }
+      if (fs.readdirSync(refs).length === 0) fs.rmdirSync(refs);
+    }
+  }
+  return { skills: emitted.length, files };
+}
+
 // ─── Main Install Flow ──────────────────────────────────────────────────────
 
 async function main() {
@@ -464,6 +887,15 @@ async function main() {
     noCi: args.includes("--no-ci"),
   };
 
+  // ── Runtime flag ── validated before anything is printed or written.
+  let chosenRuntimes;
+  try {
+    chosenRuntimes = resolveRuntimes(args);
+  } catch (err) {
+    console.error(`${c.red}  ${err.message}${c.reset}`);
+    process.exit(1);
+  }
+
   // ── Version ──
   if (flags.version) {
     console.log(`dos-apes v${VERSION}`);
@@ -479,11 +911,15 @@ ${c.bold}Usage:${c.reset}
   npx dos-apes-super-agent              Interactive setup
   npx dos-apes-super-agent --local      Install to ./.claude/ (this project)
   npx dos-apes-super-agent --global     Install to ~/.claude/ (all projects)
+  npx dos-apes-super-agent --runtime agy --local
+                                        Install for Antigravity's agy CLI
 
 ${c.bold}Flags:${c.reset}
   --greenfield      New project (skip prompt)
   --brownfield      Existing project (skip prompt)
   --yes, -y         Accept all defaults
+  --runtime <list>  Agent runtime(s) to install for: claude (default), agy,
+                    or both. A comma list works too: --runtime claude,agy
   --no-hooks        Skip hook scripts installation
   --no-ci           Skip CI workflow templates
   --version, -v     Print version
@@ -504,6 +940,13 @@ ${c.bold}What gets installed:${c.reset}
   CLAUDE.md            Project brain (customized for your stack)
   docs/templates/      PRD, ADR, ExecPlan, mission, and pipeline templates
 
+${c.bold}With --runtime agy (Antigravity), instead of .claude/ and CLAUDE.md:${c.reset}
+  .agents/
+  ├── skills/<name>/SKILL.md   Every command and skill, as an Antigravity skill
+  └── hooks.json               The same guards, run through scripts/runtime-hook-adapter.js
+  GEMINI.md                    Project brain
+  (--global: ~/.gemini/config/ in place of .agents/)
+
 ${c.bold}Optional:${c.reset}
   .github/workflows/   CI templates (weekly quality, dep audit, post-merge)
 `);
@@ -517,15 +960,25 @@ ${c.bold}Optional:${c.reset}
   let installBase; // The project root
   let claudeDir;   // .claude/ directory
 
+  let scope;       // "local" or "global"
+  const homeDir = process.env.HOME || process.env.USERPROFILE;
+  const announce = (how) => {
+    const ids = chosenRuntimes || [runtimes.DEFAULT_RUNTIME];
+    const where = ids.map((id) => runtimes.customizationDir(id, { scope, base: installBase, home: homeDir }));
+    print(`  Installing ${how} to ${where.join(" and ")}`, c.blue);
+  };
+
   if (flags.global) {
-    const home = process.env.HOME || process.env.USERPROFILE;
+    const home = homeDir;
     claudeDir = path.join(home, ".claude");
     installBase = home;
-    print(`  Installing globally to ${claudeDir}`, c.blue);
+    scope = "global";
+    announce("globally");
   } else if (flags.local) {
     claudeDir = path.join(process.cwd(), ".claude");
     installBase = process.cwd();
-    print(`  Installing locally to ${claudeDir}`, c.blue);
+    scope = "local";
+    announce("locally");
   } else {
     const location = await askChoice("Where should the framework be installed?", [
       { value: "local", label: "This project", desc: "./.claude/ — recommended" },
@@ -533,14 +986,34 @@ ${c.bold}Optional:${c.reset}
     ]);
 
     if (location === "global") {
-      const home = process.env.HOME || process.env.USERPROFILE;
+      const home = homeDir;
       claudeDir = path.join(home, ".claude");
       installBase = home;
+      scope = "global";
     } else {
       claudeDir = path.join(process.cwd(), ".claude");
       installBase = process.cwd();
+      scope = "local";
     }
   }
+
+  // ── Runtime ──
+  // --runtime decides. Without it: --yes takes the default (claude), and an
+  // interactive install asks.
+  if (chosenRuntimes === null) {
+    if (flags.yes) {
+      chosenRuntimes = [runtimes.DEFAULT_RUNTIME];
+    } else {
+      const choice = await askChoice("Which agent runtime will execute missions?", RUNTIME_CHOICES);
+      chosenRuntimes = choice === "both" ? [...runtimes.RUNTIME_IDS] : [choice];
+    }
+  }
+  const forClaude = chosenRuntimes.includes("claude");
+  const forAgy = chosenRuntimes.includes("agy");
+  const agyDir = forAgy
+    ? runtimes.customizationDir("agy", { scope, base: installBase, home: homeDir })
+    : null;
+  const rel = (p) => path.relative(installBase, p).split(path.sep).join("/") || p;
 
   // ── Project Type ──
   let projectType;
@@ -683,11 +1156,9 @@ ${c.bold}Optional:${c.reset}
   let totalFiles = 0;
 
   // ── 1. Create directory structure ──
-  const dirs = [
-    claudeDir,
-    path.join(claudeDir, "commands"),
-    path.join(claudeDir, "skills"),
-  ];
+  const dirs = forClaude
+    ? [claudeDir, path.join(claudeDir, "commands"), path.join(claudeDir, "skills")]
+    : [];
 
   if (!flags.noHooks) {
     dirs.push(path.join(installBase, "scripts"));
@@ -699,6 +1170,7 @@ ${c.bold}Optional:${c.reset}
     }
   }
 
+  if (forClaude) {
   // ── 2. Slash Commands ──
   const cmdCount = copyDir(
     path.join(FRAMEWORK_DIR, "commands"),
@@ -716,6 +1188,7 @@ ${c.bold}Optional:${c.reset}
   );
   printStep("Skills", `${skillCount} domain skills → .claude/skills/`);
   totalFiles += skillCount;
+  }
 
   // ── 4. Hook Scripts ──
   if (!flags.noHooks) {
@@ -743,6 +1216,7 @@ ${c.bold}Optional:${c.reset}
     printSkip("Library", "skipped (--no-hooks; no script consumers to install for)");
   }
 
+  if (forClaude) {
   // ── 5. Settings.json ──
   const settingsPath = path.join(claudeDir, "settings.json");
   const settingsExist = fs.existsSync(settingsPath);
@@ -917,12 +1391,55 @@ ${c.bold}Optional:${c.reset}
   const claudeMdExists = fs.existsSync(claudeMdPath);
 
   if (!claudeMdExists) {
-    const claudeMd = generateClaudeMd(config);
+    const claudeMd = generateBrainFile(config, "claude");
     fs.writeFileSync(claudeMdPath, claudeMd);
     printStep("CLAUDE.md", "Generated project brain file");
     totalFiles++;
   } else {
     printSkip("CLAUDE.md", "already exists — preserved");
+  }
+  }
+
+  // ── 6b. Antigravity (agy) ──
+  if (forAgy) {
+    // Skills: framework-owned, refreshed on every install.
+    const emitted = installAntigravitySkills(agyDir, { agyOnly: !forClaude });
+    printStep("Antigravity", `${emitted.skills} skills (${emitted.files} files) → ${rel(path.join(agyDir, "skills"))}/`);
+    totalFiles += emitted.files;
+
+    // GEMINI.md: the project's own file once written. Never overwritten.
+    const brainPath = path.join(installBase, runtimes.RUNTIMES.agy.brainFile);
+    if (!fs.existsSync(brainPath)) {
+      fs.writeFileSync(brainPath, generateBrainFile(config, "agy"));
+      printStep("GEMINI.md", "Generated project brain file");
+      totalFiles++;
+    } else {
+      printSkip("GEMINI.md", "already exists — preserved");
+    }
+
+    // hooks.json: the guards, through scripts/runtime-hook-adapter.js. Never
+    // overwritten; without the scripts (--no-hooks) there is nothing to run.
+    if (!flags.noHooks) {
+      const hooksJsonPath = path.join(agyDir, runtimes.RUNTIMES.agy.hooksFile);
+      if (!fs.existsSync(hooksJsonPath)) {
+        const hooksJson = buildAntigravityHooksJson({
+          scope,
+          hooksJsonPath,
+          scriptsDir: path.join(installBase, "scripts"),
+        });
+        fs.mkdirSync(path.dirname(hooksJsonPath), { recursive: true });
+        fs.writeFileSync(hooksJsonPath, JSON.stringify(hooksJson, null, 2) + "\n");
+        printStep("Antigravity hooks", `${rel(hooksJsonPath)} (guards via scripts/runtime-hook-adapter.js)`);
+        if (scope === "local") {
+          print(`    ${c.dim}↳ Commit ${rel(hooksJsonPath)} and scripts/ so every checkout and worktree has the guards.${c.reset}`);
+        }
+        totalFiles++;
+      } else {
+        printSkip("Antigravity hooks", `${rel(hooksJsonPath)} already exists — preserved`);
+      }
+    } else {
+      printSkip("Antigravity hooks", "skipped (--no-hooks)");
+    }
   }
 
   // ── 7. .planning/ directory ──
@@ -1062,6 +1579,20 @@ _Add requirements here or run /apes-build with a PRD._
     if (fs.existsSync(src) && !fs.existsSync(dest)) {
       fs.copyFileSync(src, dest);
       codexCount++;
+      // An Antigravity-only project has no `claude` to apply L8 fixes with:
+      // a new config names agy as the loop's fixer. Only a config created by
+      // this run is touched, and no fixer_model is set.
+      if (file === "codex-review-config.json" && forAgy && !forClaude) {
+        const text = fs.readFileSync(dest, "utf8");
+        const stamped = text.replace(/"fixer":\s*"claude"/, '"fixer": "agy"');
+        if (stamped !== text) {
+          fs.writeFileSync(dest, stamped);
+        } else {
+          const parsed = JSON.parse(text);
+          parsed.fixer = "agy";
+          fs.writeFileSync(dest, JSON.stringify(parsed, null, 2) + "\n");
+        }
+      }
     }
   }
 
@@ -1140,6 +1671,12 @@ _Add requirements here or run /apes-build with a PRD._
   // SUMMARY
   // ═══════════════════════════════════════════════════════════════════════════
 
+  // The line that says how to start, padded to the box's inner width (59).
+  const startPlain = forClaude ? "Start Claude Code and run /apes-help" : "Start agy here and ask for the apes-help skill";
+  const startLine = (forClaude
+    ? `${c.white}Start Claude Code and run ${c.bold}/apes-help${c.reset}`
+    : `${c.white}${startPlain}${c.reset}`) + " ".repeat(59 - startPlain.length);
+
   console.log(`
 ${c.green}╔══════════════════════════════════════════════════════════════╗
 ║                                                              ║
@@ -1147,7 +1684,7 @@ ${c.green}╔══════════════════════�
 ║                                                              ║
 ║   ${c.white}${totalFiles} files installed${c.green}                                       ║
 ║                                                              ║
-║   ${c.white}Start Claude Code and run ${c.bold}/apes-help${c.reset}${c.green}                       ║
+║   ${startLine}${c.green}║
 ║                                                              ║
 ║   ${c.cyan}🦍🦍 Ready to ship!${c.green}                                         ║
 ║                                                              ║
@@ -1202,4 +1739,14 @@ if (require.main === module) {
   });
 }
 
-module.exports = { generateSkillRules, customizeSettings, unpatchWindowsHooks };
+module.exports = {
+  generateSkillRules,
+  customizeSettings,
+  unpatchWindowsHooks,
+  // M-0017 D — runtimes
+  RUNTIME_CHOICES,
+  resolveRuntimes,
+  generateBrainFile,
+  emitAntigravitySkill,
+  buildAntigravityHooksJson,
+};
