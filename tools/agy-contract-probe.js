@@ -112,9 +112,16 @@ function findAgy() {
 }
 
 function quoteForCmd(arg) {
-  // Only used when agy resolves to a .cmd/.bat shim. The probe's own
-  // arguments contain no quotes, percent signs or carets.
-  return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+  // Only used when agy resolves to a .cmd/.bat shim, where the argument goes
+  // through cmd.exe. A double quote or a percent sign cannot be passed
+  // through cmd safely, so such an argument is refused, not escaped. The
+  // probe's own arguments contain neither.
+  if (/["%]/.test(arg)) {
+    throw new Error(`cannot pass an argument with a double quote or percent sign through a .cmd shim: ${arg.slice(0, 40)}`);
+  }
+  if (!/[\s&|<>^()]/.test(arg)) return arg;
+  // Backslashes directly before the closing quote would escape it: double them.
+  return `"${arg.replace(/(\\+)$/, "$1$1")}"`;
 }
 
 function killTree(child) {

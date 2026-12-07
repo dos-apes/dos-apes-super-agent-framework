@@ -36,7 +36,8 @@ Commits, oldest first:
 | `5deb479` | B: configurable loop fixer and guard preflight |
 | `52b7a15` | C: `adjudicate` verb |
 | `b1d75f7` | D: multi-runtime installer, auto-review lookup |
-| (this commit) | P: docs, release prep, gate report |
+| `00e17aa` | P: docs, release prep, gate report |
+| (follow-up) | Probe: refuse arguments cmd cannot carry (CodeQL alert) |
 
 ## 2. G0: the agy hook contract on this machine
 
@@ -568,3 +569,5 @@ Everything above that contradicts or goes beyond the brief, in one place.
 | 14 | 34 existing `cli.test.js` tests, not 27 | 7.5 |
 | 15 | The repository's own `CLAUDE.md` gained one paragraph on `--runtime` (not asked for) | - |
 | 16 | The maintainer-gated workflow in `CLAUDE.md` says to stop after each task and commit only on approval. The brief says to run end to end with one commit per part, and was followed | - |
+| 17 | After the first push CodeQL raised one high alert, `js/incomplete-sanitization`, in `tools/agy-contract-probe.js` (`quoteForCmd` escaped quotes but not backslashes). Fixed in a follow-up commit: an argument with a double quote or percent sign is refused, not escaped. That function runs only when `agy` is a `.cmd` shim; here it is `agy.exe`, so the committed probe result did not go through it and was not re-run | 2 |
+| 18 | The same security review that raised point 7 ran again on the push and raised it again. Same answer: documented limit, design fixed by the brief, follow-up suggested in section 5 | 5 |
