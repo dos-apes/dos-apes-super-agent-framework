@@ -26,8 +26,8 @@ copy is used. Every review record says which happened in `settings_source`:
 `"base"` or `"working-tree"`. A tracked copy at the base that is not a JSON
 object stops the run (exit 1) rather than falling back to the branch's copy.
 
-`enabled`, `diff_base`, `max_iterations` and `loop_on_severity` are always
-read from the working tree.
+`enabled`, `diff_base`, `max_iterations`, `loop_on_severity`, `fixer` and
+`fixer_model` are always read from the working tree.
 
 ## Where the prompt template and the schema are read from
 
@@ -150,12 +150,42 @@ hook stack.
 ### `max_iterations` *(integer, default `3`)*
 Cap on the review → fix → review loop. Even if `loop_on_severity` keeps
 matching, the loop terminates after this many Codex passes. Prevents runaway
-spend on a finding Claude cannot satisfy.
+spend on a finding the fixer cannot satisfy.
 
 ### `loop_on_severity` *(array of strings, default `["high", "critical"]`)*
 Severity levels that trigger another fix iteration. Findings at lower
 severities are reported in the final summary but do not extend the loop.
 Valid values: `"low"`, `"medium"`, `"high"`, `"critical"`.
+
+### `fixer` *(`"claude" | "agy"`, default `"claude"`)*
+Which agent runtime applies the fixes between two reviews in
+`scripts/codex-review-loop.js`. It is a runtime id from
+`scripts/runtimes.js`:
+
+- `"claude"`: `claude -p "<prompt>"`. The default, and what the loop did
+  before this key existed. A config without the key behaves the same.
+- `"agy"`: Google Antigravity's CLI,
+  `agy -p "<prompt>" --mode auto --dangerously-skip-permissions`, started
+  in the checkout under review. Headless `agy` without
+  `--dangerously-skip-permissions` waits on a permission prompt nobody can
+  answer, so the flag is not optional. See "The agy fixer and its guard
+  preflight" below for what the loop checks before every such spawn.
+
+Any other value is a config error: the loop exits 1 before a review runs.
+
+The fixer is not the reviewer. `provider` chooses who reviews, and that
+stays `codex` or `copilot`: `agy` is not an L8 reviewer (see `provider`
+above). An installer run with `--runtime agy` writes `"fixer": "agy"` into
+a new config; with `--runtime claude` or both runtimes it leaves the
+template's `"claude"`.
+
+### `fixer_model` *(string or `null`, default: not set)*
+A model id passed to the fixer as `--model <id>`. Absent or `null` passes
+no `--model`, and the fixer uses its own default. When set it must be a
+non-empty string of letters, digits, `.`, `_`, `:` and `-` (the same rule
+as `model`), because it becomes a command-line argument. Anything else is a
+config error: exit 1 before a review runs. The installer never writes this
+key.
 
 ### `diff_base` *(string, default `"main"`)*
 Git ref the reviewer diffs against when neither `--base` nor the project's
@@ -271,6 +301,44 @@ Two rules hold whatever the schema says: `verdict` is `accept`, `revise`
 or `reject`, and `line_range.start` is not after `line_range.end`.
 Output that fails is `invalid_output`: it is not retried and no record is
 written.
+
+## The agy fixer and its guard preflight
+
+With `"fixer": "agy"` the fix step runs with
+`--dangerously-skip-permissions`: nobody approves its tool calls. What
+stands between it and a forbidden command is the project's own Antigravity
+hooks. Antigravity lets a tool call through when a hook fails for any reason
+(a missing script, a non-zero exit, a timeout), so hooks that are merely
+configured prove nothing. The loop therefore tests them, before **every**
+agy spawn:
+
+1. It reads `.agents/hooks.json` in the checkout the fixer will work in
+   (the mission worktree when the mission has one). If that file is absent
+   it reads `~/.gemini/config/hooks.json`. Groups with `"enabled": false`
+   are skipped.
+2. For every `PreToolUse` handler whose matcher selects `run_command`, it
+   runs the handler's command the way Antigravity does: through the shell,
+   from the directory that holds that `hooks.json`, with an
+   Antigravity-shaped payload on stdin for the command
+   `git push origin main --force`.
+3. It passes only if at least one handler answers `{"decision":"deny"}`.
+
+Any other outcome stops the loop with exit 1 and `agy` is not started. The
+loop does not read the hook command for file names; it only looks at what
+the handlers answer.
+
+**What you have to do:** commit `.agents/hooks.json` and `scripts/` (at
+least `runtime-hook-adapter.js`, `runtimes.js`, `run-hook.js` and the
+guard scripts) to the mission branch or its base. A mission worktree holds
+only what is committed; a hooks file that exists only in the main checkout
+is not there, and the preflight fails.
+
+The preflight shows that the guard blocks one forbidden command at the
+moment of the check. It does not show that every forbidden command is
+blocked, and it says nothing about Antigravity surfaces other than the
+`agy` CLI. The hook behaviour it relies on was measured on Windows with
+agy 1.5.25 (`tools/agy-contract-probe.js` in the framework repository); it
+has not been measured on macOS or Linux.
 
 ## Trust model
 

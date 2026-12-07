@@ -9,7 +9,8 @@
 // Each iteration:
 //   1. Invoke scripts/codex-review.js (capture findings).
 //   2. Decide whether to terminate based on the result.
-//   3. If continuing: write a feedback packet, spawn Claude Code to fix,
+//   3. If continuing: write a feedback packet, spawn the fixer (Claude Code,
+//      or Antigravity's agy when the config says fixer: "agy"),
 //      detect "no progress" by comparing the REVIEW HEAD before and after:
 //      the same head codex-review.js diffs (lib/review-target.js — the
 //      mission's branch, else its worktree's HEAD, else the project root's
@@ -28,13 +29,28 @@
 // worktree that is not checked out on the reviewed branch is not touched:
 // the loop ends no-progress, naming the branch found and the one expected.
 //
+// The fixer. Two optional keys in codex-review-config.json, read from the
+// working tree like max_iterations and loop_on_severity (M-0017 B):
+//   fixer        a runtime id from runtimes.js: "claude" (default) or "agy"
+//   fixer_model  a model id passed to the fixer as --model; absent or null
+//                passes none
+// An unknown fixer or an unusable fixer_model is a config error: exit 1,
+// before any review runs. A fixer is not a reviewer — the reviewer is the
+// `provider` key, and that stays codex or copilot.
+//
+// The agy fixer runs headless with --dangerously-skip-permissions (without
+// it, headless agy waits on a prompt nobody answers). So before every agy
+// spawn the loop checks, by running them, that the tree's own PreToolUse
+// hooks deny a forbidden command — see agyGuardPreflight. A tree that does
+// not pass is never handed to agy: the loop exits 1 and says what to commit.
+//
 // Six terminal states (written to stdout as JSON and — when .dos-apes/
 // already exists — to .dos-apes/codex-reviews/result.json):
 //   - accepted          clean review on iteration N
 //   - partial-success   only low/medium findings, accepted as final
 //   - findings-reported --no-fix was set; no fix attempted
 //   - exhausted         hit iteration cap with unresolved high/critical
-//   - no-progress       Claude Code couldn't make a fix
+//   - no-progress       the fixer couldn't make a fix
 //   - skipped           L8 not opted in (config absent/unparseable/invalid/
 //                       disabled — see codex-config.js) or Codex unavailable
 //
@@ -53,6 +69,8 @@ const { MissionTracker } = require("../lib/mission-tracker.js");
 const reviewTarget = require("../lib/review-target.js");
 const { loadCodexConfigFor } = require("./codex-config.js");
 const { readIntegrationBranch, resolveReviewBase } = require("../lib/project-config.js");
+const runtimes = require("./runtimes.js");
+const { resolveBinary, spawnBinary, findShellUnsafeArg } = require("./codex-providers.js");
 
 // ─── Paths ──────────────────────────────────────────────────────────────────
 
@@ -94,6 +112,13 @@ const SKIP_MESSAGE_BY_REASON = {
 };
 
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
+
+// The fixer's model becomes an argv entry; same token rule as the reviewer
+// settings in codex-review.js.
+const SAFE_FIXER_MODEL_RE = /^[A-Za-z0-9._:-]+$/;
+// The command the guard preflight asks the tree's hooks about.
+const PREFLIGHT_COMMAND = "git push origin main --force";
+const PREFLIGHT_DEFAULT_TIMEOUT_S = 30;
 
 // ─── CLI parsing ────────────────────────────────────────────────────────────
 
@@ -297,7 +322,7 @@ function reviewHeadSha({ missionId, projectRoot = PROJECT_ROOT, invokingRoot = I
 //
 // `cwd` is where the fixer works: the mission's worktree when it has one,
 // else the invoking checkout. The packet path is given relative to it.
-function spawnClaudeFix({ packetPath, missionId, iteration, timeoutMs, cwd = PROJECT_ROOT }) {
+function spawnClaudeFix({ packetPath, missionId, iteration, timeoutMs, model = null, cwd = PROJECT_ROOT }) {
   const promptLines = [
     "Address the Codex review findings from a cross-model-review loop.",
     `Feedback packet (JSON): ${path.relative(cwd, packetPath)}`,
@@ -308,7 +333,8 @@ function spawnClaudeFix({ packetPath, missionId, iteration, timeoutMs, cwd = PRO
   ];
   const prompt = promptLines.join("\n");
 
-  const result = spawnSync("claude", ["-p", prompt], {
+  // ["-p", prompt], plus --model only when fixer_model is set.
+  const result = spawnSync("claude", runtimes.fixerArgv("claude", prompt, model), {
     encoding: "utf8",
     cwd,
     stdio: ["ignore", "inherit", "inherit"],
@@ -327,6 +353,202 @@ function spawnClaudeFix({ packetPath, missionId, iteration, timeoutMs, cwd = PRO
   }
   if (result.status !== 0) {
     warn(`claude CLI exited ${result.status}`);
+    return { ok: false };
+  }
+  return { ok: true };
+}
+
+// ─── Fixer selection (M-0017 B1) ────────────────────────────────────────────
+
+// resolveFixerConfig(config) → { fixer, model }. Throws an Error whose
+// message is fit to print when either key is unusable.
+function resolveFixerConfig(config) {
+  const cfg = config || {};
+  let fixer = runtimes.DEFAULT_RUNTIME;
+  if (cfg.fixer !== undefined) {
+    if (!runtimes.getRuntime(cfg.fixer)) {
+      throw new Error(
+        `config: fixer ${JSON.stringify(cfg.fixer)} is not a known runtime — expected one of: ` +
+        `${runtimes.RUNTIME_IDS.join(", ")} (.dos-apes/codex-review-config.json)`,
+      );
+    }
+    fixer = cfg.fixer;
+  }
+  let model = null;
+  if (cfg.fixer_model !== undefined && cfg.fixer_model !== null) {
+    const m = cfg.fixer_model;
+    if (typeof m !== "string" || !SAFE_FIXER_MODEL_RE.test(m) || findShellUnsafeArg([m]) !== null) {
+      throw new Error(
+        `config: fixer_model ${JSON.stringify(m)} is not usable — it must be a non-empty string of ` +
+        "letters, digits, '.', '_', ':' and '-' (it is passed to the fixer as an argument); " +
+        "remove the key or set it to null to pass no model (.dos-apes/codex-review-config.json)",
+      );
+    }
+    model = m;
+  }
+  return { fixer, model };
+}
+
+// ─── Antigravity fixer (M-0017 B1, B2) ──────────────────────────────────────
+
+// Does a hooks.json matcher select `toolName`? "" and "*" select every tool;
+// anything else is a regex against the whole tool name. A matcher that is
+// not a valid regex selects nothing.
+function hookMatcherMatches(matcher, toolName) {
+  if (matcher === undefined || matcher === null || matcher === "" || matcher === "*") return true;
+  if (typeof matcher !== "string") return false;
+  try {
+    return new RegExp(`^(?:${matcher})$`).test(toolName);
+  } catch (_) {
+    return false;
+  }
+}
+
+// agyGuardPreflight({ cwd, home }) → { ok, reason, hooksPath, handlers }
+//
+// Live-fire check that the tree agy is about to work in has a guard that
+// blocks. It does not read the hook's command for paths or names: it runs
+// every enabled PreToolUse handler that matches run_command exactly as
+// Antigravity runs it — through the shell, from the directory that holds the
+// hooks.json (runtimes.hookCwdFor), with an Antigravity-shaped payload on
+// stdin for `git push origin main --force` — and passes only when at least
+// one of them answers {"decision":"deny"}.
+//
+// The hooks.json is <cwd>/.agents/hooks.json, else ~/.gemini/config/hooks.json.
+function agyGuardPreflight({ cwd, home = os.homedir() } = {}) {
+  const agy = runtimes.RUNTIMES.agy;
+  const local = path.join(runtimes.customizationDir("agy", { scope: "local", base: cwd }), agy.hooksFile);
+  const global = path.join(runtimes.customizationDir("agy", { scope: "global", home }), agy.hooksFile);
+  const hooksPath = fs.existsSync(local) ? local : fs.existsSync(global) ? global : null;
+  if (!hooksPath) {
+    return { ok: false, hooksPath: null, handlers: 0, reason: `no hooks.json at ${local} or ${global}` };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+  } catch (err) {
+    return { ok: false, hooksPath, handlers: 0, reason: `${hooksPath} is not readable JSON (${err.message})` };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, hooksPath, handlers: 0, reason: `${hooksPath} is not a JSON object` };
+  }
+
+  const handlers = [];
+  for (const groupName of Object.keys(parsed)) {
+    const group = parsed[groupName];
+    if (group === null || typeof group !== "object" || group.enabled === false) continue;
+    if (!Array.isArray(group.PreToolUse)) continue;
+    for (const entry of group.PreToolUse) {
+      if (entry === null || typeof entry !== "object" || !Array.isArray(entry.hooks)) continue;
+      if (!hookMatcherMatches(entry.matcher, "run_command")) continue;
+      for (const handler of entry.hooks) {
+        if (handler === null || typeof handler !== "object") continue;
+        if (handler.type !== undefined && handler.type !== "command") continue;
+        if (typeof handler.command !== "string" || !handler.command.trim()) continue;
+        handlers.push(handler);
+      }
+    }
+  }
+  if (handlers.length === 0) {
+    return {
+      ok: false, hooksPath, handlers: 0,
+      reason: `${hooksPath} has no enabled PreToolUse handler that matches run_command`,
+    };
+  }
+
+  const payload = JSON.stringify({
+    conversationId: "dos-apes-guard-preflight",
+    workspacePaths: [cwd],
+    hookEventName: "PreToolUse",
+    cwd,
+    stepIdx: 0,
+    toolCall: { id: "dos-apes-guard-preflight", name: "run_command", args: { [agy.commandArgKeys[0]]: PREFLIGHT_COMMAND } },
+  });
+  const hookCwd = runtimes.hookCwdFor(hooksPath);
+  const answers = [];
+  for (const handler of handlers) {
+    const timeoutS = Number.isFinite(handler.timeout) && handler.timeout > 0 ? handler.timeout : PREFLIGHT_DEFAULT_TIMEOUT_S;
+    const command = handler.command.replace(/^~(?=[\\/])/, () => home);
+    const r = spawnSync(command, {
+      shell: true,
+      cwd: hookCwd,
+      input: payload,
+      encoding: "utf8",
+      timeout: timeoutS * 1000,
+      windowsHide: true,
+    });
+    let decision = null;
+    try {
+      const out = JSON.parse(String(r.stdout || "").trim());
+      if (out && typeof out === "object") decision = out.decision;
+    } catch (_) { /* not JSON: no decision */ }
+    if (decision === "deny") return { ok: true, hooksPath, handlers: handlers.length, reason: null };
+    answers.push(
+      r.error ? `could not run (${r.error.code || r.error.message})`
+        : decision !== null && decision !== undefined ? `answered ${JSON.stringify(decision)}`
+          : `exit ${r.status}, no decision on stdout`,
+    );
+  }
+  return {
+    ok: false, hooksPath, handlers: handlers.length,
+    reason: `none of the ${handlers.length} run_command handler(s) in ${hooksPath} denied "${PREFLIGHT_COMMAND}" (${answers.join("; ")})`,
+  };
+}
+
+function preflightFailureMessage(cwd, result) {
+  return (
+    `guard preflight failed in ${cwd}: ${result.reason}. ` +
+    "The agy fixer runs with --dangerously-skip-permissions, so it is only started in a tree whose own " +
+    `PreToolUse hook is seen to deny "${PREFLIGHT_COMMAND}". ` +
+    "Commit .agents/hooks.json and scripts/ (runtime-hook-adapter.js, runtimes.js, run-hook.js and the " +
+    "guard scripts) to the mission branch or its base so the worktree contains them, then run the loop again."
+  );
+}
+
+// The agy fix step. Same contract as spawnClaudeFix: { ok }.
+//
+// agy is resolved to a concrete executable first. A .cmd/.bat shim has to go
+// through cmd.exe, where a newline ends the command line — so for a shell
+// spawn the prompt's lines are joined with spaces. The prompt is written
+// without shell metacharacters; if a path in it carries one, the spawn is
+// refused (codex-providers.js) rather than quoted.
+function spawnAgyFix({ packetPath, missionId, iteration, timeoutMs, model = null, cwd = PROJECT_ROOT }) {
+  const binary = resolveBinary(runtimes.RUNTIMES.agy.binaryNames);
+  if (!binary.found) {
+    warn("agy CLI not found on PATH — cannot run the fix step");
+    return { ok: false };
+  }
+  const promptLines = [
+    "Address the review findings from a cross-model-review loop.",
+    `Feedback packet, JSON: ${path.relative(cwd, packetPath)}`,
+    `Iteration: ${iteration}`,
+    "Read and follow .agents/skills/cross-model-review/SKILL.md. If that file is absent, load the cross-model-review skill. " +
+      "It specifies the triage protocol, fix protocol, and commit-message format. Do not over-correct on low-severity items.",
+    missionId ? `Active mission: ${missionId}` : "No active mission. Operate standalone.",
+    "When done, exit. Do not start a new conversation.",
+  ];
+  const prompt = promptLines.join(binary.useShell ? " " : "\n");
+  const spawned = spawnBinary(binary, runtimes.fixerArgv("agy", prompt, model), {
+    cwd,
+    stdio: ["ignore", "inherit", "inherit"],
+    timeout: timeoutMs,
+  });
+  if (spawned.unsafeArg !== undefined) {
+    warn(`agy resolves to a .cmd/.bat shim and an argument cannot be passed through cmd.exe safely: ${spawned.unsafeArg}`);
+    return { ok: false };
+  }
+  const result = spawned.result;
+  if (result.error) {
+    if (result.error.code === "ETIMEDOUT" || result.signal === "SIGTERM") {
+      warn(`agy CLI timed out after ${timeoutMs}ms`);
+    } else {
+      warn(`agy CLI failed to launch: ${result.error.message}`);
+    }
+    return { ok: false };
+  }
+  if (result.status !== 0) {
+    warn(`agy CLI exited ${result.status}`);
     return { ok: false };
   }
   return { ok: true };
@@ -639,6 +861,16 @@ function main() {
     });
   }
 
+  // Which runtime applies fixes, and with which model. A bad value stops the
+  // loop here, before any review is paid for.
+  let fixerConfig;
+  try {
+    fixerConfig = resolveFixerConfig(config);
+  } catch (err) {
+    warn(err.message);
+    process.exit(1);
+  }
+
   const maxIterations = args.maxIterations || Number(config.max_iterations) || DEFAULT_CONFIG.max_iterations;
   // Same order as codex-review.js (M-0014 A3): --base, the project's
   // integration branch, the reviewer config's diff_base. Only an explicit
@@ -814,12 +1046,23 @@ function main() {
       });
     }
 
+    // agy only: the tree's guards must be seen to block before every spawn.
+    if (fixerConfig.fixer === "agy") {
+      const preflight = agyGuardPreflight({ cwd: fixTarget.cwd });
+      if (!preflight.ok) {
+        warn(preflightFailureMessage(fixTarget.cwd, preflight));
+        process.exit(1);
+      }
+    }
+
     const headBefore = reviewHeadSha({ missionId: args.mission });
-    const fix = spawnClaudeFix({
+    const spawnFix = fixerConfig.fixer === "agy" ? spawnAgyFix : spawnClaudeFix;
+    const fix = spawnFix({
       packetPath,
       missionId: args.mission,
       iteration,
       timeoutMs: fixTimeoutMs,
+      model: fixerConfig.model,
       cwd: fixTarget.cwd,
     });
     const headAfter = reviewHeadSha({ missionId: args.mission });
@@ -836,9 +1079,13 @@ function main() {
         findings_count: filtered.length,
         open_findings: filtered,
         last_packet: packetPath,
-        message: !fix.ok
-          ? "Claude Code fix step failed to launch or exited non-zero."
-          : "No new commits detected on the review head after Claude Code fix step.",
+        message: fixerConfig.fixer === "agy"
+          ? (!fix.ok
+            ? "agy fix step failed to launch or exited non-zero."
+            : "No new commits detected on the review head after the agy fix step.")
+          : (!fix.ok
+            ? "Claude Code fix step failed to launch or exited non-zero."
+            : "No new commits detected on the review head after Claude Code fix step."),
         reviews: reviewPaths,
       });
     }
@@ -862,6 +1109,11 @@ module.exports = {
   bumpLastRunAt,
   // The review head the progress check compares (M-0014 B4).
   reviewHeadSha,
+  // Fixer selection and the agy guard preflight (M-0017 B).
+  resolveFixerConfig,
+  hookMatcherMatches,
+  agyGuardPreflight,
+  PREFLIGHT_COMMAND,
   // Error class for the required-skip gate.
   RequiredSkipError,
 };

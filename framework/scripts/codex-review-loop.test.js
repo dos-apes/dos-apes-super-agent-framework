@@ -622,6 +622,169 @@ group("recordCodexState — failure tolerance", () => {
   });
 });
 
+// ─── M-0017 B: fixer selection and the guard preflight ─────────────────────
+
+group("M-0017 B — fixer config", () => {
+  test("no keys: claude, no model", () => {
+    assert.deepStrictEqual(loop.resolveFixerConfig({}), { fixer: "claude", model: null });
+    assert.deepStrictEqual(loop.resolveFixerConfig(undefined), { fixer: "claude", model: null });
+    assert.deepStrictEqual(loop.resolveFixerConfig({ fixer_model: null }), { fixer: "claude", model: null });
+  });
+
+  test("fixer must be a registry key", () => {
+    assert.deepStrictEqual(loop.resolveFixerConfig({ fixer: "agy" }), { fixer: "agy", model: null });
+    assert.deepStrictEqual(loop.resolveFixerConfig({ fixer: "claude" }), { fixer: "claude", model: null });
+    for (const bad of ["cursor", "", "AGY", "constructor", "__proto__", 7, null, ["agy"], {}]) {
+      assert.throws(() => loop.resolveFixerConfig({ fixer: bad }), /fixer .*not a known runtime.*claude, agy/,
+        JSON.stringify(bad));
+    }
+  });
+
+  test("fixer_model must be a plain token", () => {
+    assert.deepStrictEqual(loop.resolveFixerConfig({ fixer: "agy", fixer_model: "gemini-4-neon-high" }),
+      { fixer: "agy", model: "gemini-4-neon-high" });
+    assert.deepStrictEqual(loop.resolveFixerConfig({ fixer_model: "a.b_c:d-1" }),
+      { fixer: "claude", model: "a.b_c:d-1" });
+    for (const bad of ["neon & calc", "", " ", "a b", "a\"b", "a%b", "a|b", "a;b", "$(x)", "a\nb", 7, true, ["x"], {}]) {
+      assert.throws(() => loop.resolveFixerConfig({ fixer: "agy", fixer_model: bad }), /fixer_model/,
+        JSON.stringify(bad));
+    }
+  });
+});
+
+group("M-0017 B — hooks.json matcher", () => {
+  test('"" and "*" and an absent matcher select every tool', () => {
+    for (const m of ["", "*", undefined, null]) assert.strictEqual(loop.hookMatcherMatches(m, "run_command"), true);
+  });
+  test("a regex is matched against the whole tool name", () => {
+    assert.strictEqual(loop.hookMatcherMatches("run_command", "run_command"), true);
+    assert.strictEqual(loop.hookMatcherMatches("write_file|run_command", "run_command"), true);
+    assert.strictEqual(loop.hookMatcherMatches("run_.*", "run_command"), true);
+    assert.strictEqual(loop.hookMatcherMatches("run", "run_command"), false);
+    assert.strictEqual(loop.hookMatcherMatches("command", "run_command"), false);
+    assert.strictEqual(loop.hookMatcherMatches("write_file|edit_file", "run_command"), false);
+  });
+  test("an invalid regex or a non-string selects nothing", () => {
+    assert.strictEqual(loop.hookMatcherMatches("(", "run_command"), false);
+    assert.strictEqual(loop.hookMatcherMatches(7, "run_command"), false);
+  });
+});
+
+group("M-0017 B — guard preflight", () => {
+  function tree() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-loop-preflight-"));
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const home = path.join(root, "home");
+    const cwd = path.join(root, "wt");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(path.join(cwd, ".agents"), { recursive: true });
+    return { root, home, cwd, hooks: path.join(cwd, ".agents", "hooks.json") };
+  }
+  // A handler that records where it ran and what it was sent, then answers.
+  function recorder(t, answer) {
+    const script = path.join(t.root, "rec.js");
+    fs.writeFileSync(script, [
+      'const fs = require("fs");',
+      'let d = "";',
+      'process.stdin.on("data", (c) => { d += c; }).on("end", () => {',
+      `  fs.writeFileSync(${JSON.stringify(path.join(t.root, "seen.json"))}, JSON.stringify({ cwd: process.cwd(), stdin: JSON.parse(d) }));`,
+      `  process.stdout.write(${JSON.stringify(answer)});`,
+      "});",
+    ].join("\n"));
+    return `node "${script.split(path.sep).join("/")}"`;
+  }
+  const hooksFor = (command, extra = {}) => JSON.stringify({
+    guards: { PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command, timeout: 20 }] }], ...extra },
+  });
+
+  test("a deny answer passes; the handler ran from the hooks.json directory with an Antigravity-shaped payload", () => {
+    const t = tree();
+    fs.writeFileSync(t.hooks, hooksFor(recorder(t, '{"decision":"deny","reason":"no"}')));
+    const r = loop.agyGuardPreflight({ cwd: t.cwd, home: t.home });
+    assert.strictEqual(r.ok, true, r.reason);
+    assert.strictEqual(r.handlers, 1);
+    const seen = JSON.parse(fs.readFileSync(path.join(t.root, "seen.json"), "utf8"));
+    assert.strictEqual(fs.realpathSync(seen.cwd), fs.realpathSync(path.join(t.cwd, ".agents")));
+    assert.strictEqual(seen.stdin.hookEventName, "PreToolUse");
+    assert.strictEqual(seen.stdin.cwd, t.cwd);
+    assert.deepStrictEqual(seen.stdin.workspacePaths, [t.cwd]);
+    assert.strictEqual(seen.stdin.toolCall.name, "run_command");
+    assert.deepStrictEqual(seen.stdin.toolCall.args, { CommandLine: "git push origin main --force" });
+    assert.strictEqual(loop.PREFLIGHT_COMMAND, "git push origin main --force");
+  });
+
+  test("allow, ask, {} and non-JSON answers do not pass", () => {
+    for (const answer of ['{"decision":"allow"}', '{"decision":"ask"}', "{}", "blocked!", '"deny"']) {
+      const t = tree();
+      fs.writeFileSync(t.hooks, hooksFor(recorder(t, answer)));
+      const r = loop.agyGuardPreflight({ cwd: t.cwd, home: t.home });
+      assert.strictEqual(r.ok, false, answer);
+      assert.ok(/none of the 1 run_command handler/.test(r.reason), r.reason);
+    }
+  });
+
+  test("a handler that exits 2 with a block message on stderr does not pass (Claude Code's contract is not Antigravity's)", () => {
+    const t = tree();
+    fs.writeFileSync(t.hooks, hooksFor('node -e "process.stderr.write(String.fromCharCode(110,111));process.exit(2)"'));
+    assert.strictEqual(loop.agyGuardPreflight({ cwd: t.cwd, home: t.home }).ok, false);
+  });
+
+  test("one denying handler among several is enough", () => {
+    const t = tree();
+    fs.writeFileSync(t.hooks, JSON.stringify({
+      a: { PreToolUse: [{ matcher: "*", hooks: [{ command: 'node -e "process.stdout.write(String.fromCharCode(123,125))"' }] }] },
+      b: { PreToolUse: [{ matcher: "", hooks: [{ command: recorder(t, '{"decision":"deny"}') }] }] },
+    }));
+    const r = loop.agyGuardPreflight({ cwd: t.cwd, home: t.home });
+    assert.strictEqual(r.ok, true, r.reason);
+    assert.strictEqual(r.handlers, 2);
+  });
+
+  test("a disabled group, a non-matching matcher and a PostToolUse handler are not run", () => {
+    const t = tree();
+    const deny = recorder(t, '{"decision":"deny"}');
+    fs.writeFileSync(t.hooks, JSON.stringify({
+      off: { enabled: false, PreToolUse: [{ matcher: "*", hooks: [{ command: deny }] }] },
+      other: { PreToolUse: [{ matcher: "write_file|edit_file", hooks: [{ command: deny }] }] },
+      post: { PostToolUse: [{ matcher: "*", hooks: [{ command: deny }] }] },
+      flat: { Stop: [{ command: deny }] },
+    }));
+    const r = loop.agyGuardPreflight({ cwd: t.cwd, home: t.home });
+    assert.strictEqual(r.ok, false);
+    assert.ok(/no enabled PreToolUse handler/.test(r.reason), r.reason);
+    assert.ok(!fs.existsSync(path.join(t.root, "seen.json")), "a handler that should not match was run");
+  });
+
+  test("no hooks.json anywhere, unreadable JSON, a JSON array: not ok, with the reason", () => {
+    const t = tree();
+    let r = loop.agyGuardPreflight({ cwd: t.cwd, home: t.home });
+    assert.strictEqual(r.ok, false);
+    assert.ok(/no hooks\.json at /.test(r.reason), r.reason);
+    fs.writeFileSync(t.hooks, "{ nope");
+    r = loop.agyGuardPreflight({ cwd: t.cwd, home: t.home });
+    assert.ok(!r.ok && /not readable JSON/.test(r.reason), r.reason);
+    fs.writeFileSync(t.hooks, "[]");
+    r = loop.agyGuardPreflight({ cwd: t.cwd, home: t.home });
+    assert.ok(!r.ok && /not a JSON object/.test(r.reason), r.reason);
+  });
+
+  test("the tree's hooks.json wins over the global one; the global one is used when the tree has none", () => {
+    const t = tree();
+    const globalHooks = path.join(t.home, ".gemini", "config", "hooks.json");
+    fs.mkdirSync(path.dirname(globalHooks), { recursive: true });
+    fs.writeFileSync(globalHooks, hooksFor(recorder(t, '{"decision":"deny"}')));
+    let r = loop.agyGuardPreflight({ cwd: t.cwd, home: t.home });
+    assert.strictEqual(r.ok, true, r.reason);
+    assert.strictEqual(r.hooksPath, globalHooks);
+    const seen = JSON.parse(fs.readFileSync(path.join(t.root, "seen.json"), "utf8"));
+    assert.strictEqual(fs.realpathSync(seen.cwd), fs.realpathSync(path.dirname(globalHooks)));
+    fs.writeFileSync(t.hooks, hooksFor('node -e "process.stdout.write(String.fromCharCode(123,125))"'));
+    r = loop.agyGuardPreflight({ cwd: t.cwd, home: t.home });
+    assert.strictEqual(r.ok, false, "a tree hooks.json that does not deny was overridden by the global one");
+    assert.strictEqual(r.hooksPath, t.hooks);
+  });
+});
+
 // ─── Cleanup + summary ─────────────────────────────────────────────────────
 
 for (const c of cleanups) {

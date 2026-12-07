@@ -1378,6 +1378,259 @@ group("B7 — every review record carries mission_source and head_source", () =>
   });
 });
 
+// ─── M-0017 Part B — configurable fixer ──────────────────────────────────────
+
+const FAKE_AGY = path.join(__dirname, "fixtures", "codex-review", "fake-agy.js");
+
+// A fake `agy` on PATH: a shim that runs fake-agy.js with the fixer's argv.
+function installFakeAgy() {
+  const dir = h.mkdtemp("fake-agy-");
+  if (h.IS_WINDOWS) {
+    fs.writeFileSync(path.join(dir, "agy.cmd"), `@echo off\r\nnode "${FAKE_AGY}" %*\r\n`);
+  } else {
+    const shim = path.join(dir, "agy");
+    fs.writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_AGY}" "$@"\n`);
+    fs.chmodSync(shim, 0o755);
+  }
+  const log = path.join(dir, "agy.jsonl");
+  return { dir, log, env: { FAKE_AGY_LOG: log } };
+}
+
+// An empty home, so the developer's own ~/.gemini/config/hooks.json can never
+// decide a preflight result.
+function emptyHome() {
+  const home = h.mkdtemp("fixer-home-");
+  return { home, env: { HOME: home, USERPROFILE: home } };
+}
+
+const GUARD_COMMAND =
+  "node ../scripts/runtime-hook-adapter.js --runtime agy --mode pre-guard guard-forbidden-commands.sh --deadline-ms 8000";
+
+// Hand-write what an Antigravity install has to hold for the preflight to
+// pass: the adapter, its two requires and the guard under <dir>/scripts, and
+// a hooks.json that wires the guard to run_command.
+function guardScripts(dir) {
+  const scripts = path.join(dir, "scripts");
+  fs.mkdirSync(scripts, { recursive: true });
+  for (const f of ["runtime-hook-adapter.js", "runtimes.js", "run-hook.js", "guard-forbidden-commands.sh"]) {
+    fs.copyFileSync(path.join(__dirname, f), path.join(scripts, f));
+  }
+}
+function writeHooksJson(file, { command = GUARD_COMMAND, matcher = "run_command", enabled } = {}) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const group = { PreToolUse: [{ matcher, hooks: [{ type: "command", command, timeout: 10 }] }] };
+  if (enabled !== undefined) group.enabled = enabled;
+  fs.writeFileSync(file, JSON.stringify({ "dos-apes": group }, null, 2));
+}
+function guardTree(dir, options) {
+  guardScripts(dir);
+  writeHooksJson(path.join(dir, ".agents", "hooks.json"), options);
+}
+
+group("M-0017 B — the loop's fixer is configurable", () => {
+  function loopProject(rootConfig) {
+    const proj = makeWt({ missionAt: "both", rootConfig });
+    stageFramework(proj.root);
+    return proj;
+  }
+  const reviseOnce = () => ({
+    FAKE_REVIEWER_MODE: "revise-once",
+    FAKE_REVIEWER_RESPONSE: HIGH_FINDING,
+    FAKE_REVIEWER_STATE: path.join(h.mkdtemp("revise-once-"), "seen"),
+  });
+
+  test("no fixer key: claude -p <prompt> and nothing else; agy is not run", () => {
+    const proj = loopProject();
+    const claude = installFakeClaude();
+    const agy = installFakeAgy();
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [claude.dir, agy.dir],
+      env: { ...claude.env, ...agy.env, ...emptyHome().env, FAKE_CLAUDE_COMMIT_IN: "@cwd", ...reviseOnce() },
+    });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.json.state, "accepted", h.describe(res));
+    const runs = h.readLog(claude.log);
+    assert.strictEqual(runs.length, 1);
+    const argv = runs[0].argv;
+    const at = argv.indexOf("-p");
+    assert.ok(at !== -1, JSON.stringify(argv));
+    assert.ok(argv[at + 1].startsWith("Address the Codex review findings from a cross-model-review loop.\n"), argv[at + 1]);
+    assert.ok(argv[at + 1].includes("Load and follow the cross-model-review skill — it specifies"), argv[at + 1]);
+    assert.ok(!argv.includes("--model"), "a model was passed with none configured");
+    assert.ok(!argv.includes("--dangerously-skip-permissions"));
+    assert.deepStrictEqual(h.readLog(agy.log), [], "agy was run with no fixer configured");
+  });
+
+  test('fixer "claude" is the same as no fixer key', () => {
+    const proj = loopProject({ fixer: "claude" });
+    const claude = installFakeClaude();
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [claude.dir],
+      env: { ...claude.env, ...emptyHome().env, FAKE_CLAUDE_COMMIT_IN: "@cwd", ...reviseOnce() },
+    });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(res.json.state, "accepted", h.describe(res));
+    assert.strictEqual(h.readLog(claude.log).length, 1);
+  });
+
+  // The Windows fake claude is a copy of node, and node rejects --model as
+  // one of its own options before the fake can run.
+  if (!h.IS_WINDOWS) {
+    test('fixer "claude" with fixer_model: claude -p <prompt> --model <id>', () => {
+      const proj = loopProject({ fixer: "claude", fixer_model: "opus-5.5" });
+      const claude = installFakeClaude();
+      const res = runLoop(proj, proj.root, {
+        args: ["--max-iterations", "3"],
+        pathDirs: [claude.dir],
+        env: { ...claude.env, ...emptyHome().env, FAKE_CLAUDE_COMMIT_IN: "@cwd", ...reviseOnce() },
+      });
+      assert.strictEqual(res.status, 0, h.describe(res));
+      const argv = h.readLog(claude.log)[0].argv;
+      assert.deepStrictEqual(argv.slice(argv.indexOf("-p") + 2), ["--model", "opus-5.5"]);
+    });
+  }
+
+  test('fixer "agy" with fixer_model: agy runs in the mission worktree with the registry argv, and the loop converges', () => {
+    const proj = loopProject({ fixer: "agy", fixer_model: "gemini-4-neon-high" });
+    guardTree(proj.wt);
+    const agy = installFakeAgy();
+    const claude = installFakeClaude();
+    const rootHead = h.git(proj.root, "rev-parse", "HEAD");
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [agy.dir, claude.dir],
+      env: { ...agy.env, ...emptyHome().env, FAKE_CLAUDE_LOG: claude.log, FAKE_AGY_COMMIT_IN: "@cwd", ...reviseOnce() },
+    });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    const runs = h.readLog(agy.log);
+    assert.strictEqual(runs.length, 1, h.describe(res));
+    assert.ok(lib().samePath(runs[0].cwd, proj.wt), `fixer cwd was ${runs[0].cwd}`);
+    const argv = runs[0].argv;
+    assert.strictEqual(argv[0], "-p");
+    assert.deepStrictEqual(argv.slice(2),
+      ["--mode", "auto", "--dangerously-skip-permissions", "--model", "gemini-4-neon-high"]);
+    assert.ok(/\.agents\/skills\/cross-model-review\/SKILL\.md/.test(argv[1]), argv[1]);
+    assert.ok(/cross-model-review skill/.test(argv[1]), argv[1]);
+    assert.ok(argv[1].includes("feedback.json"), argv[1]);
+    assert.ok(argv[1].includes(ID), argv[1]);
+    assert.deepStrictEqual(h.readLog(claude.log), [], "claude was run with fixer agy");
+    assert.strictEqual(h.git(proj.root, "rev-parse", "HEAD"), rootHead, "the fix landed on the main checkout's branch");
+    assert.notStrictEqual(h.git(proj.root, "rev-parse", BRANCH), proj.branchSha, "the review head did not advance");
+    assert.strictEqual(res.json.state, "accepted", h.describe(res));
+    assert.strictEqual(res.json.iteration, 2);
+    assert.strictEqual(res.json.fix_cwd_source, "mission-worktree");
+  });
+
+  test('fixer "agy" with no fixer_model passes no --model', () => {
+    const proj = loopProject({ fixer: "agy" });
+    guardTree(proj.wt);
+    const agy = installFakeAgy();
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [agy.dir],
+      env: { ...agy.env, ...emptyHome().env, FAKE_AGY_COMMIT_IN: "@cwd", ...reviseOnce() },
+    });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    const argv = h.readLog(agy.log)[0].argv;
+    assert.deepStrictEqual(argv.slice(2), ["--mode", "auto", "--dangerously-skip-permissions"]);
+    assert.strictEqual(res.json.state, "accepted", h.describe(res));
+  });
+
+  test("the preflight also passes on the global hooks.json when the tree has none", () => {
+    const proj = loopProject({ fixer: "agy" });
+    const { home, env } = emptyHome();
+    guardScripts(home);
+    const adapter = path.join(home, "scripts", "runtime-hook-adapter.js").split(path.sep).join("/");
+    writeHooksJson(path.join(home, ".gemini", "config", "hooks.json"), {
+      command: `node "${adapter}" --runtime agy --mode pre-guard guard-forbidden-commands.sh --deadline-ms 8000`,
+      matcher: "*",
+    });
+    const agy = installFakeAgy();
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [agy.dir],
+      env: { ...agy.env, ...env, FAKE_AGY_COMMIT_IN: "@cwd", ...reviseOnce() },
+    });
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.strictEqual(h.readLog(agy.log).length, 1, h.describe(res));
+    assert.strictEqual(res.json.state, "accepted", h.describe(res));
+  });
+
+  function assertConfigRefused(rootConfig, pattern) {
+    const proj = loopProject(rootConfig);
+    guardTree(proj.wt);
+    const agy = installFakeAgy();
+    const claude = installFakeClaude();
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [agy.dir, claude.dir],
+      env: { ...agy.env, ...claude.env, ...emptyHome().env, FAKE_REVIEWER_RESPONSE: HIGH_FINDING },
+    });
+    assert.strictEqual(res.status, 1, h.describe(res));
+    assert.ok(pattern.test(res.stderr), res.stderr);
+    assert.ok(!/at .*\.js:\d+/.test(res.stderr), "a stack trace was printed: " + res.stderr);
+    assert.deepStrictEqual(res.calls, [], "a review ran before the config was refused");
+    assert.deepStrictEqual(h.readLog(agy.log), []);
+    assert.deepStrictEqual(h.readLog(claude.log), []);
+  }
+
+  test('an unknown fixer ("cursor") exits 1 before any review runs', () => {
+    assertConfigRefused({ fixer: "cursor" }, /fixer "cursor".*claude, agy/);
+  });
+
+  test('an unsafe fixer_model ("neon & calc") exits 1 before any review runs', () => {
+    assertConfigRefused({ fixer: "agy", fixer_model: "neon & calc" }, /fixer_model/);
+  });
+
+  test("a fixer or fixer_model of the wrong type exits 1", () => {
+    assertConfigRefused({ fixer: 7 }, /fixer/);
+    assertConfigRefused({ fixer: "agy", fixer_model: "" }, /fixer_model/);
+    assertConfigRefused({ fixer: "claude", fixer_model: ["x"] }, /fixer_model/);
+  });
+
+  function assertPreflightRefused(prepare, pattern) {
+    const proj = loopProject({ fixer: "agy" });
+    prepare(proj);
+    const agy = installFakeAgy();
+    const res = runLoop(proj, proj.root, {
+      args: ["--max-iterations", "3"],
+      pathDirs: [agy.dir],
+      env: { ...agy.env, ...emptyHome().env, FAKE_AGY_COMMIT_IN: "@cwd", FAKE_REVIEWER_RESPONSE: HIGH_FINDING },
+    });
+    assert.strictEqual(res.status, 1, h.describe(res));
+    assert.deepStrictEqual(h.readLog(agy.log), [], "agy was started in a tree that did not pass the preflight");
+    assert.ok(/guard preflight/.test(res.stderr), res.stderr);
+    assert.ok(/\.agents\/hooks\.json/.test(res.stderr) && /scripts\//.test(res.stderr),
+      "the error does not say what to commit: " + res.stderr);
+    if (pattern) assert.ok(pattern.test(res.stderr), res.stderr);
+    assert.strictEqual(h.git(proj.root, "rev-parse", BRANCH), proj.branchSha);
+  }
+
+  test("preflight: no hooks.json in the tree or the home directory → exit 1, agy not started", () => {
+    assertPreflightRefused(() => {}, /no hooks\.json/);
+  });
+
+  test("preflight: the guard's hook group is disabled → exit 1, agy not started", () => {
+    assertPreflightRefused((proj) => guardTree(proj.wt, { enabled: false }));
+  });
+
+  test("preflight: hooks.json present but the adapter is not in the tree → exit 1, agy not started", () => {
+    assertPreflightRefused((proj) => writeHooksJson(path.join(proj.wt, ".agents", "hooks.json")));
+  });
+
+  test("preflight: a guard wired to another tool only → exit 1, agy not started", () => {
+    assertPreflightRefused((proj) => guardTree(proj.wt, { matcher: "write_file" }));
+  });
+
+  test("preflight: a hook that allows the forbidden push → exit 1, agy not started", () => {
+    assertPreflightRefused((proj) => guardTree(proj.wt, {
+      command: `node -e "process.stdout.write(JSON.stringify({decision:'allow'}))"`,
+    }));
+  });
+});
+
 h.cleanup();
 
 process.stdout.write(`\nreview-target: ${passed} passed, ${failed} failed\n`);
