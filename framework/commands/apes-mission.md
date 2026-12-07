@@ -29,6 +29,7 @@ node scripts/mission-cli.js workpad    <M-NNNN> "<note>"
 node scripts/mission-cli.js update     <M-NNNN> --field <key>=<value>
 node scripts/mission-cli.js record-merge <M-NNNN> [--commit <sha>]
 node scripts/mission-cli.js record-merge <M-NNNN> --none --reason "<text>"
+node scripts/mission-cli.js adjudicate <M-NNNN> --actor "<name>" --low <int> --medium <int> --obligation "<text>"... --rationale "<path-or-ref>" [--at "<iso-8601>"]
 node scripts/mission-cli.js deps       <M-NNNN>
 node scripts/mission-cli.js can-transition <M-NNNN> <new-state>
 node scripts/mission-cli.js next-id

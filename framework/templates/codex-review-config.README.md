@@ -336,7 +336,15 @@ is not there, and the preflight fails.
 The preflight shows that the guard blocks one forbidden command at the
 moment of the check. It does not show that every forbidden command is
 blocked, and it says nothing about Antigravity surfaces other than the
-`agy` CLI. The hook behaviour it relies on was measured on Windows with
+`agy` CLI.
+
+Known limit: `.agents/hooks.json` and the guard scripts are files in the
+checkout the fixer works in. Nothing stops a fixer from editing them after
+the check has passed, and the check is not repeated during a fix. The
+preflight catches a tree that was never guarded; it is not a sandbox. Review
+a fixer's commits for changes to `.agents/hooks.json` and `scripts/` as you
+would any other change, and do not run the agy fixer on a tree you would
+not let an unattended agent work in. The hook behaviour it relies on was measured on Windows with
 agy 1.5.25 (`tools/agy-contract-probe.js` in the framework repository); it
 has not been measured on macOS or Linux.
 

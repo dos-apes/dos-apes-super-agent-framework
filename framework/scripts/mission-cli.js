@@ -49,7 +49,17 @@
 //   move <id> <state>               transition the mission's state
 //   workpad <id> "<note>"           append a timestamped workpad entry
 //   update <id> --field <key>=<val> shallow-merge a single frontmatter field
-//                                   (not `merge` — see record-merge)
+//                                   (not `merge` — see record-merge; not
+//                                   `human_adjudication` — see adjudicate; not
+//                                   `codex` — the L8 scripts write it)
+//   adjudicate <id> --actor "<name>" --low <int> --medium <int>
+//              --obligation "<text>" [--obligation "<text>" ...]
+//              --rationale "<path-or-ref>" [--at "<iso-8601-datetime>"]
+//                                   record a human's acceptance of the low and
+//                                   medium findings a partial-success review
+//                                   left open (MissionTracker.
+//                                   setHumanAdjudication). Never changes what
+//                                   the reviewer reported.
 //   record-merge <id> [--commit <sha>]
 //                                   record that the mission's branch was merged
 //                                   into the integration branch, after verifying
@@ -122,6 +132,12 @@ function tracker() {
 function requireValidId(id) {
   if (typeof id !== "string" || !MISSION_ID_REGEX.test(id)) {
     die(EXIT_INVALID_INPUT, `invalid mission ID "${id}" — must match M-NNNN`);
+  }
+}
+
+function requireValidIdFor(verb, id) {
+  if (typeof id !== "string" || !MISSION_ID_REGEX.test(id)) {
+    die(EXIT_INVALID_INPUT, `${verb}: invalid mission ID "${id}" — must match M-NNNN`);
   }
 }
 
@@ -370,6 +386,20 @@ function cmdUpdate(args) {
     if (key === "id") {
       die(EXIT_INVALID_INPUT, "update: cannot change `id` (mission IDs are immutable)");
     }
+    // Two blocks have their own writers and are refused here, whole or by a
+    // dotted key (M-0017 C1). `merge` is refused the same way one level
+    // down, by MissionTracker.updateFrontmatter.
+    if (key === "human_adjudication" || key.startsWith("human_adjudication.")) {
+      die(EXIT_INVALID_INPUT,
+        "update: cannot write `human_adjudication` — it is a human's recorded decision, written only by " +
+        "`mission-cli.js adjudicate <id> --actor … --low … --medium … --obligation … --rationale …`");
+    }
+    if (key === "codex" || key.startsWith("codex.")) {
+      die(EXIT_INVALID_INPUT,
+        "update: cannot write `codex` — the block is what the reviewer reported and is written only by the " +
+        "L8 scripts (scripts/codex-review-loop.js, scripts/codex-review.js). To accept the findings a " +
+        "partial-success review left open, use `mission-cli.js adjudicate`");
+    }
     partial[key] = coerceFieldValue(rawValue);
   }
 
@@ -438,6 +468,99 @@ function cmdRecordMerge(args) {
     catch (err) { die(EXIT_PRECONDITION, `record-merge: ${err.message}`); }
   }
   emit({ id, path: projectRelative(result.path), merge: result.merge });
+  return EXIT_OK;
+}
+
+// Thin verb over MissionTracker.setHumanAdjudication (M-0007; verb M-0017 C1).
+// The verdict being adjudicated and the "no critical or high remaining"
+// statement are fixed here: partial-success is the only adjudicable verdict,
+// and the library and schema refuse anything that does not fit it.
+const ADJUDICATE_FLAGS = ["actor", "low", "medium", "obligation", "rationale", "at"];
+const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+function cmdAdjudicate(args) {
+  const { positional, flags, repeated } = parseArgs(args);
+  const id = positional[0];
+  if (!id) die(EXIT_INVALID_INPUT, "adjudicate: mission ID is required");
+  requireValidIdFor("adjudicate", id);
+  if (positional.length > 1) {
+    die(EXIT_INVALID_INPUT, `adjudicate: unexpected argument "${positional[1]}"`);
+  }
+  for (const key of Object.keys(flags)) {
+    if (!ADJUDICATE_FLAGS.includes(key)) {
+      die(EXIT_INVALID_INPUT,
+        `adjudicate: unsupported flag --${key} — the verdict and the reviewer's counts are never supplied here`);
+    }
+  }
+  for (const key of Object.keys(repeated)) {
+    if (key !== "obligation") die(EXIT_INVALID_INPUT, `adjudicate: --${key} given more than once`);
+  }
+
+  const text = (key) => {
+    const v = flags[key];
+    if (typeof v !== "string" || v.trim() === "") {
+      die(EXIT_INVALID_INPUT, `adjudicate: --${key} is required and takes a non-empty value`);
+    }
+    return v.trim();
+  };
+  const count = (key) => {
+    const v = flags[key];
+    if (typeof v !== "string" || !/^\d{1,9}$/.test(v)) {
+      die(EXIT_INVALID_INPUT,
+        `adjudicate: --${key} is required and must be a non-negative integer` +
+        (v === undefined || v === true ? "" : `, got "${v}"`));
+    }
+    return parseInt(v, 10);
+  };
+
+  const actor = text("actor");
+  const low = count("low");
+  const medium = count("medium");
+  const obligations = repeated.obligation
+    ? repeated.obligation
+    : (flags.obligation !== undefined ? [flags.obligation] : []);
+  if (obligations.length === 0) {
+    die(EXIT_INVALID_INPUT, "adjudicate: at least one --obligation \"<text>\" is required");
+  }
+  for (const o of obligations) {
+    if (typeof o !== "string" || o.trim() === "") {
+      die(EXIT_INVALID_INPUT, "adjudicate: every --obligation takes a non-empty value");
+    }
+  }
+  const rationale = text("rationale");
+  let at;
+  if (flags.at !== undefined) {
+    if (typeof flags.at !== "string" || !ISO_DATETIME_RE.test(flags.at) || Number.isNaN(Date.parse(flags.at))) {
+      die(EXIT_INVALID_INPUT,
+        `adjudicate: --at must be an ISO 8601 datetime such as 2026-12-06T09:30:00Z, got "${flags.at}"`);
+    }
+    at = flags.at;
+  } else {
+    at = new Date().toISOString();
+  }
+
+  const t = tracker();
+  if (!t.findMissionById(id)) die(EXIT_NOT_FOUND, `adjudicate: mission ${id} not found`);
+  let newPath;
+  try {
+    newPath = t.setHumanAdjudication(id, {
+      actor,
+      at,
+      adjudicated_verdict: "partial-success",
+      no_critical_or_high_remaining: true,
+      remaining_low: low,
+      remaining_medium: medium,
+      accepted_obligations: obligations.map((o) => o.trim()),
+      rationale_ref: rationale,
+    });
+  } catch (err) {
+    die(EXIT_PRECONDITION, `adjudicate: ${err.message}`);
+  }
+  emit({
+    id,
+    path: projectRelative(newPath),
+    human_adjudication: t.findMissionById(id).frontmatter.human_adjudication,
+  });
   return EXIT_OK;
 }
 
@@ -549,6 +672,7 @@ const VERBS = {
   "workpad":         cmdWorkpad,
   "update":          cmdUpdate,
   "record-merge":    cmdRecordMerge,
+  "adjudicate":      cmdAdjudicate,
   "deps":            cmdDeps,
   "active":          cmdActive,
   "set-active":      cmdSetActive,
@@ -572,6 +696,10 @@ function usage() {
     "                                  record the verified merge of the mission branch",
     "  record-merge <id> --none --reason \"<text>\"",
     "                                  record that the mission closed without a merge",
+    "  adjudicate <id> --actor \"<name>\" --low <int> --medium <int>",
+    "             --obligation \"<text>\" [--obligation \"<text>\" ...]",
+    "             --rationale \"<path-or-ref>\" [--at \"<iso-8601-datetime>\"]",
+    "                                  record a human's acceptance of a partial-success review",
     "  deps <id>                       dependencies, unmet deps, cycles",
     "  active                          read .planning/active-mission",
     "  set-active <id>                 write .planning/active-mission",
