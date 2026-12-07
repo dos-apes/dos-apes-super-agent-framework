@@ -344,7 +344,16 @@ the check has passed, and the check is not repeated during a fix. The
 preflight catches a tree that was never guarded; it is not a sandbox. Review
 a fixer's commits for changes to `.agents/hooks.json` and `scripts/` as you
 would any other change, and do not run the agy fixer on a tree you would
-not let an unattended agent work in. The hook behaviour it relies on was measured on Windows with
+not let an unattended agent work in.
+
+Commit `.agents/hooks.json` and `scripts/`. The loop runs the fixer in the
+mission's worktree, and a worktree is a checkout: it holds the hooks and the
+guard scripts only if they are committed. In a worktree without them the
+preflight fails and the loop stops, unless a global install
+(`~/.gemini/config/hooks.json`) supplies the guards.
+
+`fixer` chooses who applies fixes, not who reviews. The reviewers are still
+`codex` and `copilot` (`provider`); `agy` is not a reviewer. The hook behaviour it relies on was measured on Windows with
 agy 1.5.25 (`tools/agy-contract-probe.js` in the framework repository); it
 has not been measured on macOS or Linux.
 
