@@ -3,9 +3,9 @@
 //
 // check-pack-eol.js — publish gate (M-0018 A4).
 //
-// npm packs the bytes that are on disk. 4.1.1 and 4.2.0 were published from
-// a Windows checkout whose files git had converted to CRLF; bash on macOS
-// and Linux cannot run a CRLF script, so every guard crashed.
+// npm packs the bytes that are on disk. Most packages up to 4.2.0 were
+// published from a Windows checkout whose files git had converted to CRLF;
+// bash on macOS and Linux cannot run a CRLF script, so every guard crashed.
 //
 // This script asks npm which files it would pack from the current directory
 // (npm pack --dry-run --json, the same list the packaging tests use) and

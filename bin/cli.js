@@ -163,7 +163,7 @@ function copyDir(src, dest, label) {
     } else {
       if (entry.name.endsWith(".sh")) {
         // A shell script is written with LF whatever the source has: bash on
-        // macOS and Linux cannot run a CRLF script (M-0018 A5; 4.1.1 and
+        // macOS and Linux cannot run a CRLF script (M-0018 A5; packages up to
         // 4.2.0 shipped CRLF). Every other file is copied byte for byte.
         fs.writeFileSync(destPath, stripCarriageReturns(fs.readFileSync(srcPath)));
       } else {

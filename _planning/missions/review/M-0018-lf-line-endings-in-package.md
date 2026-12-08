@@ -2,7 +2,7 @@
 id: M-0018
 schema_version: 2
 title: LF line endings in package
-state: doing
+state: review
 created: 2026-12-08
 updated: 2026-12-08
 workspace:
@@ -33,27 +33,27 @@ file bytes.
 
 ## Acceptance
 
-- [ ] K: M-0017 closeout. recordMerge("M-0017", { commit: "b20318f" }) on root
+- [x] K: M-0017 closeout. recordMerge("M-0017", { commit: "b20318f" }) on root
       _planning/missions; on success the reviewer confirmation is appended
       verbatim and M-0017 moves review -> done; a refusal is recorded verbatim
       and M-0017 stays in review/.
-- [ ] A1: a test over the exact file set npm would pack fails, naming each
+- [x] A1: a test over the exact file set npm would pack fails, naming each
       file, if any contains a CR byte. Shown failing in the Windows worktree
       before any fix.
-- [ ] A2: .gitattributes at the repo root ("* text=auto eol=lf"); .cmd, .bat,
+- [x] A2: .gitattributes at the repo root ("* text=auto eol=lf"); .cmd, .bat,
       .ps1 and binary files listed first and exempted if any exist.
-- [ ] A3: the worktree is refreshed to LF without touching the primary
+- [x] A3: the worktree is refreshed to LF without touching the primary
       checkout; git ls-files --eol shows no w/crlf; git status shows no
       content change other than the new files.
-- [ ] A4: tools/check-pack-eol.js (zero-dep, outside framework/) wired as
+- [x] A4: tools/check-pack-eol.js (zero-dep, outside framework/) wired as
       package.json prepublishOnly; exits 1 naming the files when any packed
       file contains a CR byte; tested both ways.
-- [ ] A5: bin/cli.js writes *.sh files with LF whatever the source has; a test
+- [x] A5: bin/cli.js writes *.sh files with LF whatever the source has; a test
       feeds a CRLF source and asserts LF output.
-- [ ] A6: the A1 test runs in all 4 CI matrix jobs.
-- [ ] B: the installer "Next steps" block follows the runtime set (agy only,
+- [x] A6: the A1 test runs in all 4 CI matrix jobs.
+- [x] B: the installer "Next steps" block follows the runtime set (agy only,
       claude byte-identical to 4.2.0, both); tests for the three cases.
-- [ ] P: CHANGELOG [4.2.1], README Troubleshooting, CLAUDE.md hazard;
+- [x] P: CHANGELOG [4.2.1], README Troubleshooting, CLAUDE.md hazard;
       affected-version table from the registry; 4.2.1; npm test; the packed
       .tgz itself has zero files with a CR byte; M-0018 in review; gate
       report; branch pushed, PR opened, gh pr checks watched on all 4 matrix
@@ -80,3 +80,6 @@ publishing, npm deprecate.
 ## Workpad
 
 <!-- Append timestamped entries; do not delete prior entries. -->
+
+### 2026-12-08 22:53
+Builder report (Claude Code, one unattended session, Windows 11, Node 24.19.0). Step 1 4452e7b: mission filed. K 9ea4869: recordMerge(M-0017, b20318f) succeeded at the first attempt; reviewer confirmation appended verbatim; M-0017 is in done/. A f0729eb: .gitattributes (* text=auto eol=lf, no exemptions needed), pack EOL test in bin/cli.test.js (red: 98 of 98 packed files had a CR byte in this worktree), worktree refreshed to LF (git ls-files --eol: 198 w/crlf before, 0 after), tools/check-pack-eol.js as prepublishOnly, installer writes *.sh with LF. B a370674: Next steps follows the runtime set; claude output byte-identical to 4.2.0. P: CHANGELOG [4.2.1], README Troubleshooting, CLAUDE.md hazard 14, ARCHITECTURE version row, 4.2.1. npm test: exit 0; the 25 suite summary lines add up to 1036 passed, 0 failed. npm pack: 98 files, 0 CR bytes in the decompressed archive; .tgz deleted. Registry check: 3.0.0, 3.3.0, 3.4.0 and 3.6.0 through 4.2.0 ship CRLF shell scripts, a wider range than the brief named. Gate report _planning/M-0018-gate-report.md (flagged items in its section 9). CI result is on the PR, not in this entry. Not merged, not tagged, not published, no npm deprecate.

@@ -487,7 +487,7 @@ group("packaging (npm pack --dry-run --json)", () => {
   });
 
   test("no file npm would pack contains a CR byte (M-0018 A1)", () => {
-    // npm packs the bytes that are on disk. 4.1.1 and 4.2.0 were published
+    // npm packs the bytes that are on disk. Packages up to 4.2.0 were published
     // from a Windows checkout whose files git had converted to CRLF, and
     // bash on macOS and Linux cannot run a CRLF script. The file set is the
     // one npm reports, the same one the checks above use.
