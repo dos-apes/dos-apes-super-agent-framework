@@ -366,10 +366,36 @@ human_adjudication:
   rationale_ref: .planning/missions/review/M-0004/adversarial-review-findings.md
 ```
 
-Write it through `MissionTracker.setHumanAdjudication(id, record)`, never by
-hand. That method refuses to touch any reviewer-reported field, refuses a
+Write it with the `adjudicate` verb, never by hand:
+
+```
+node scripts/mission-cli.js adjudicate <M-NNNN>   --actor "<name>"   --low <int>   --medium <int>   --obligation "<text>" [--obligation "<text>" ...]   --rationale "<path-or-ref>"   [--at "<iso-8601-datetime>"]
+```
+
+- `--actor` is the human who decides. `--low` and `--medium` are the number
+  of low and medium findings still open; together they must equal
+  `codex.unresolved_findings`. Each `--obligation` names one thing being
+  accepted or deferred; at least one is required. `--rationale` points at the
+  written reasoning (a file path or another reference). `--at` defaults to now.
+- The verb always records `adjudicated_verdict: partial-success` and
+  `no_critical_or_high_remaining: true`. There is no flag for either, and none
+  for the verdict or the reviewer's counts.
+- It prints one JSON object, `{ id, path, human_adjudication }`, and exits `0`.
+  Exit `1`: a missing or invalid flag, or a bad mission id. Exit `2`: no such
+  mission. Exit `3`: the review cannot be adjudicated (the verdict is not
+  `partial-success`, the counts do not add up to `codex.unresolved_findings`,
+  or `codex.last_run_at` / `codex.last_review_path` is missing).
+- **This is a human's decision.** An agent runs the verb only when a human has
+  given it the actor, the counts, the obligations and the rationale for this
+  mission. It is never a way for an agent to get a mission past the gate.
+
+The verb is a thin wrapper over `MissionTracker.setHumanAdjudication(id,
+record)`. That method refuses to touch any reviewer-reported field, refuses a
 verdict that does not match what the reviewer actually returned, and refuses to
 adjudicate a review that never ran or that was already `accepted`.
+`mission-cli.js update` refuses `--field human_adjudication=…` and
+`--field codex=…` (exit `1`): the first has this verb, the second is
+written only by the L8 scripts.
 
 **Invariants, all enforced in the schema.** They are checked by
 `validateFrontmatter`, which runs on every write **and** is re-run by the

@@ -6,6 +6,7 @@
   "sandbox": "read-only",
   "max_iterations": 3,
   "loop_on_severity": ["high", "critical"],
+  "fixer": "claude",
   "diff_base": "main",
   "timeout_seconds": 300,
   "skip_paths": ["node_modules/**", "dist/**", "build/**", ".worktrees/**"]

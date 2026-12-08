@@ -9,7 +9,8 @@
 //   .planning/missions/<state>/M-NNNN-<slug>.md          (mission file)
 //   .planning/missions/<state>/M-NNNN/verification.jsonl (verification log)
 //   .planning/missions/<state>/M-NNNN/screenshots/       (optional L7 artifacts)
-//   .claude/auto-reviews/M-NNNN-*.md                     (optional, most recent)
+//   .dos-apes/auto-reviews/M-NNNN-*.md                   (optional; the most recent
+//   .claude/auto-reviews/M-NNNN-*.md                      across the two is used)
 //
 // Writes (always under .planning/missions/review/M-NNNN/evidence/, regardless
 // of the mission's current state — the packet is the artifact a reviewer
@@ -175,23 +176,36 @@ function computeDiff(root, branch, excludeGlob) {
 
 // ─── Auto-review lookup ─────────────────────────────────────────────────────
 
+// Where an L0.5 auto-review may have been written. .dos-apes/ is the
+// runtime-neutral location; .claude/ is where Claude Code installs have
+// always put it. Both are read (M-0017 D3).
+const AUTO_REVIEW_DIRS = Object.freeze([
+  [".dos-apes", "auto-reviews"],
+  [".claude", "auto-reviews"],
+]);
+
+// The newest <id>-*.md across both directories, or null.
 function findAutoReview(root, id) {
-  const dir = path.join(root, ".claude", "auto-reviews");
-  if (!fs.existsSync(dir)) return null;
-  let entries;
-  try {
-    entries = fs.readdirSync(dir);
-  } catch {
-    return null;
-  }
-  const matches = entries
-    .filter((f) => f.startsWith(`${id}-`) && f.endsWith(".md"))
-    .map((f) => {
+  const matches = [];
+  for (const segments of AUTO_REVIEW_DIRS) {
+    const dir = path.join(root, ...segments);
+    let entries;
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const f of entries) {
+      if (!f.startsWith(`${id}-`) || !f.endsWith(".md")) continue;
       const full = path.join(dir, f);
-      const stat = fs.statSync(full);
-      return { full, mtimeMs: stat.mtimeMs };
-    })
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      try {
+        matches.push({ full, mtimeMs: fs.statSync(full).mtimeMs });
+      } catch {
+        /* gone between readdir and stat */
+      }
+    }
+  }
+  matches.sort((a, b) => b.mtimeMs - a.mtimeMs);
   return matches.length > 0 ? matches[0].full : null;
 }
 
@@ -283,7 +297,7 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, screensh
     lines.push("");
     lines.push("Local copy: [`auto-review.md`](./auto-review.md)");
   } else {
-    lines.push("_No auto-review file found in `.claude/auto-reviews/`._");
+    lines.push("_No auto-review file found in `.dos-apes/auto-reviews/` or `.claude/auto-reviews/`._");
   }
   lines.push("");
 

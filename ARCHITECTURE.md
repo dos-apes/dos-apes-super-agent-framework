@@ -71,6 +71,26 @@
 
 Dos Apes spans two Claude surfaces. Claude Desktop handles **authoring** — interviewing the user, producing PRDs and mission stubs — via the skills in `framework/claude-desktop-skills/`. Claude Code handles **execution** — building from the missions — via the rest of the framework. The two surfaces are connected by mission files and PRDs as the canonical artifact: Claude Desktop writes them; Claude Code reads them and acts on them. Each surface has its own conventions (Claude Desktop skill files use `audience: claude-desktop` frontmatter; Claude Code skill files use the `name: / description:` shape) so the loaders don't conflate them.
 
+### Runtimes
+
+The execution surface is a **runtime**: the agent CLI that builds from missions. Two are supported, listed in `framework/scripts/runtimes.js`: `claude` (Claude Code, the default) and `agy` (Google Antigravity's CLI). The installer's `--runtime` flag takes one, a comma list, or `both`.
+
+`framework/commands/*.md` and `framework/skills/*.md` are written for Claude Code and are the only source. Everything Antigravity needs is derived in `bin/cli.js` at install time:
+
+| Claude Code | Antigravity | Derived by |
+|-------------|-------------|------------|
+| `.claude/commands/<name>.md`, `.claude/skills/<name>.md` | `.agents/skills/<name>/SKILL.md`, plus `references/part-N.md` when the file would pass 24,000 bytes | `emitAntigravitySkill` |
+| `.claude/settings.json` hooks | `.agents/hooks.json` | `buildAntigravityHooksJson` |
+| `CLAUDE.md` | `GEMINI.md` | `generateBrainFile` (one generator for both) |
+
+A global install uses `~/.gemini/config/` in place of `.agents/`.
+
+The hook scripts are shared. They speak Claude Code's contract (JSON with `tool_name` and `tool_input` on stdin, exit 2 to block). Antigravity's differs: a hook blocks only by exiting 0 and printing `{"decision":"deny"}`, the tool call arrives under other names, and the hook process starts in the directory that holds `hooks.json`. `framework/scripts/runtime-hook-adapter.js` bridges the two. It has four modes: `pre-guard` (fail closed: allow only when the guard exits 0), `post-advisory` (best effort), `session-start` and `stop-review`. It always exits 0 and prints one JSON object, and it answers before the hook's timeout, because under Antigravity a hook that times out does not block.
+
+The agy contract was measured with `tools/agy-contract-probe.js` (repository only) on Windows with agy 1.5.25 and on macOS with agy 1.5.26. It has not been measured on Linux, and hook enforcement in the Antigravity IDE and desktop app is not verified.
+
+A runtime is not a reviewer. In the L8 loop the runtime can be the **fixer** (`fixer` in `codex-review-config.json`: `claude` or `agy`); the reviewers stay `codex` and `copilot`. Before each agy fix the loop runs the installed PreToolUse hook on a forbidden command and continues only on a deny.
+
 ---
 
 ## Task State Machine
@@ -456,7 +476,7 @@ Claude Code's Tasks API replaces v1's manual STATE.md and PLAN.md:
 
 ---
 
-## File Inventory (91 shipped files)
+## File Inventory (93 shipped files)
 
 ```
 framework/
@@ -504,7 +524,7 @@ framework/
 │   ├── evidence-packets.md          # Evidence packet format
 │   ├── cross-model-review.md        # L8 consumer protocol
 │   └── README.md
-├── scripts/                         # 29 shipped hook + helper scripts (tests and fixtures do not ship)
+├── scripts/                         # 31 shipped hook + helper scripts (tests and fixtures do not ship)
 │   ├── guard-main-branch.sh
 │   ├── guard-forbidden-commands.sh  # PreToolUse (Bash) deny backstop
 │   ├── run-hook.js                  # Runs a guard with a bash that works; --blocking exits 2 when none does (4.1.0)
@@ -533,7 +553,9 @@ framework/
 │   ├── codex-envelope.js            # L8 — result classifier for /apes-verify
 │   ├── codex-review.js              # L8 — single-shot review primitive
 │   ├── codex-providers.js           # L8 — reviewer-CLI adapters (codex, copilot)
-│   └── codex-review-loop.js         # L8 — review-fix-review loop driver
+│   ├── codex-review-loop.js         # L8 — review-fix-review loop driver; fixer claude or agy (4.2.0)
+│   ├── runtimes.js                  # Runtime registry: claude, agy (4.2.0)
+│   └── runtime-hook-adapter.js      # Hook scripts under Antigravity's hook contract (4.2.0)
 ├── ci/                              # 3 CI workflows
 │   ├── weekly-quality.yml
 │   ├── dependency-audit.yml
@@ -583,6 +605,7 @@ Plus: `bin/cli.js`, `package.json`, `assets/banner.txt`, `README.md`, `LICENSE`
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 4.2.0 | 2026-12 | Antigravity (`agy`) as a second runtime (M-0017). `--runtime claude\|agy\|both` in the installer; an agy install writes `.agents/skills/<name>/SKILL.md` (split under `references/` past 24,000 bytes), `.agents/hooks.json` and `GEMINI.md`. `runtimes.js` is the registry; `runtime-hook-adapter.js` runs the hook scripts under Antigravity's contract and fails closed for guards. The L8 loop's fixer is configurable (`fixer`, `fixer_model`) with a live guard check before each agy fix; reviewers are unchanged. `mission-cli.js adjudicate` records a human adjudication. agy evidence is for Windows, agy 1.5.25; macOS, the IDE and the desktop app are unverified. A Claude Code install gains two scripts and is otherwise unchanged. M-0016 closed out. |
 | 4.1.1 | 2026-12 | Documentation only (M-0016). README rewritten as a guide to the current release; stale counts and statements corrected here and in `framework/skills/README.md`. No code change. M-0015 closed out. |
 | 4.1.0 | 2026-12 | Hook runner and repository CI (M-0015). The two PreToolUse guards are launched as `node scripts/run-hook.js --blocking scripts/<guard>.sh` instead of `bash scripts/<guard>.sh`: a `bash` on PATH that cannot run anything (the WSL launcher with no usable distribution) made the hook exit 1, which Claude Code does not treat as a block, so the guards failed open. `run-hook.js` picks a bash that passes `bash -c "echo ok"` (Windows: `CLAUDE_CODE_GIT_BASH_PATH`, then Git for Windows' bash derived from git's location, then PATH) and exits 2 when there is none. Existing installs keep their old hook lines; the CHANGELOG gives the two lines to paste. The other hooks are unchanged. This repository gets its own CI, `.github/workflows/test.yml` (`npm test` on pull requests and pushes to `main`; ubuntu-latest and windows-latest; Node 22 and 24; not shipped) (M-0010). M-0014 closed out with the first real `record-merge`. |
 | 4.0.0 | 2026-12 | Merge provenance, integration branch, one review-target resolver (M-0014). **Breaking:** `review → done` needs a valid `merge` block, written only by `mission-cli.js record-merge <id> [--commit <sha>]` (verified by content: `git merge-tree --write-tree` of the branch tip onto the candidate's first parent must reproduce the candidate's tree) or `record-merge <id> --none --reason`; a mission in review at upgrade needs one of the two before it can close. `.dos-apes/project-config.json` names the `integration_branch` (`lib/project-config.js`), used for worktree bases, sync, evidence diffs and the review base (`base_source`). `lib/review-target.js` resolves the mission file (invoking worktree, then project root) and the review head (`workspace.branch`, declared worktree root, project root; the invoking checkout's HEAD without a mission; a merged mission is not reviewable) for `codex-review.js`, `codex-review-loop.js` and `log-verification.js`; records carry `mission_source` and `head_source`; the L8 log entry goes to the reviewed mission, not the active one; a worktree can tighten its review but not relax it; a `codex.required` review takes settings, prompt and schema from the base revision or is refused, and is diffed against the integration branch only; the loop's fix step runs in the checkout under review (`fix_cwd_source`); shipped commands no longer pin `--base main`. M-0013 closed out. |

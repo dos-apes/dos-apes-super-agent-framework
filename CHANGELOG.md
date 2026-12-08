@@ -6,6 +6,116 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.0] — 2026-12-07
+
+**Antigravity (`agy`) as a second runtime.** One mission ships: M-0017.
+Claude Code stays the default. A Claude Code install gains two files under
+`scripts/` (`runtimes.js`, `runtime-hook-adapter.js`) and is otherwise
+what 4.1.1 installed, with the exceptions listed under "For an existing
+install". Nothing to do on an existing install.
+
+Enforcement is measured for the `agy` CLI on Windows (agy 1.5.25) and on
+macOS (agy 1.5.26). Linux is not measured. Hook enforcement in the
+Antigravity IDE and the Antigravity desktop app is not verified. Other agy
+behavior described here was measured on Windows with agy 1.5.25.
+
+### Added — M-0017: runtime registry and hook adapter
+
+- **`scripts/runtimes.js`**: the two runtimes, `claude` and `agy`, with
+  their directories, brain file names and headless command lines.
+- **`scripts/runtime-hook-adapter.js`**: runs the framework's hook scripts
+  under Antigravity's hook contract. Antigravity blocks a tool call only
+  when a hook exits 0 and prints `{"decision":"deny"}`; a hook that fails
+  or times out lets the call through. The adapter always exits 0, prints
+  one JSON object, and in `pre-guard` mode prints a deny unless the guard
+  ran and exited 0: a missing script, no working bash, unreadable input and
+  a passed deadline all deny. A guard is run once for every file path a
+  tool call names. Other modes: `post-advisory`, `session-start`,
+  `stop-review`.
+- **`tools/agy-contract-probe.js`** (repository only, not in the package):
+  measures the agy hook contract on the machine it runs on.
+
+### Added — M-0017: `--runtime` in the installer
+
+- **`--runtime`** takes `claude` (default), `agy`, `both`, or a comma list.
+  An unknown value exits 1 before anything is written. Without the flag,
+  `--yes` installs for `claude` and an interactive install asks.
+- **An agy install** writes every command and skill (33) as
+  `.agents/skills/<name>/SKILL.md`, with `name` and `description`
+  frontmatter, skill paths rewritten, and on commands that use the Tasks
+  API or `EnterWorktree` a short note mapping those to Antigravity's tools.
+  It writes `GEMINI.md` and `.agents/hooks.json` when absent and never
+  overwrites either. `--global` uses `~/.gemini/config/`. An agy-only
+  install writes no `.claude/` and no `CLAUDE.md`.
+- **Long skills are split.** A skill whose `SKILL.md` would pass 24,000
+  bytes continues in `references/part-N.md` (each at most 24,000 bytes and
+  700 lines), cut at `## ` headings, then `### ` headings, then blank
+  lines, and never inside a fenced code block. `apes-build` and `missions`
+  are split.
+- **`.agents/hooks.json`** mirrors the Claude Code hook set: both
+  PreToolUse guards, the six PostToolUse scripts, SessionStart and Stop,
+  each through the adapter with a deadline below the hook's timeout.
+- The source command and skill files are not edited for agy.
+
+### Added — M-0017: the L8 loop's fixer is configurable
+
+- **`fixer`** in `.dos-apes/codex-review-config.json`: `"claude"` (default)
+  or `"agy"`. **`fixer_model`** optionally names the fixer's model. A value
+  that is not one of the two, or a model that is not a plain token, stops
+  the loop with exit 1 before any review runs.
+- **Guard preflight.** agy runs headless as
+  `agy -p "<prompt>" --dangerously-skip-permissions [--model <id>]`. No
+  `--mode` is passed: `--mode auto` fell back to the default mode in every
+  measured run. Before every agy fix the loop runs the
+  installed PreToolUse hook on `git push origin main --force` and goes on
+  only if the answer is a deny; otherwise it exits 1. The check shows the
+  guard was live at that moment. It is not a sandbox: the hooks and guard
+  scripts are files in the tree the fixer works in.
+- **No allowlist, no isolation.** The `claude` fixer runs under Claude
+  Code's permission allowlist. The `agy` fixer has none: with permissions
+  skipped, the denylist guards are the only control. Use it only on
+  repositories whose content you trust. On Windows agy's shell is
+  PowerShell and the forbidden-commands guard was written for bash
+  commands; its coverage of PowerShell-native commands is not measured.
+- A new config on an agy-only install gets `"fixer": "agy"`.
+- **agy is not a reviewer.** The reviewers are still `codex` and `copilot`.
+
+### Added — M-0017: `mission-cli.js adjudicate`
+
+- **`adjudicate <id> --actor --low --medium --obligation [...] --rationale
+  [--at]`** records a human's acceptance of the low and medium findings a
+  `partial-success` review left open. It prints
+  `{ id, path, human_adjudication }`. Exit 1: a missing or invalid flag, or
+  a bad id. Exit 2: no such mission. Exit 3: the review cannot be
+  adjudicated. The reviewer's fields are never written.
+- **`update` refuses** `--field human_adjudication=...` and
+  `--field codex=...` with exit 1. Before, the first failed schema
+  validation with exit 3 and the second was accepted.
+
+### Changed — M-0017
+
+- **`evidence-packet.js`** looks for the L0.5 auto-review in
+  `.dos-apes/auto-reviews/` and `.claude/auto-reviews/` and takes the
+  newest match.
+- **README, ARCHITECTURE and the config README** describe the above.
+  Statements that `agy` is "not supported" now say "not supported as a
+  reviewer".
+
+### For an existing install
+
+- No action needed. Re-running the installer adds the two scripts.
+- Compared with 4.1.1, a Claude Code install differs in: the two added
+  scripts; `.claude/commands/apes-mission.md` and
+  `.claude/skills/missions.md` (the `adjudicate` verb); the scripts this
+  release changed; the version stamp; and, for a new project only,
+  `"fixer": "claude"` in `.dos-apes/codex-review-config.json` and its
+  README. An existing config is never overwritten, and a config without
+  `fixer` means `claude`.
+
+### Closed out
+
+- M-0016 moved to `done` with its merge recorded (`b85721e`, PR #34).
+
 ## [4.1.1] — 2026-12-05
 
 **Documentation only.** One mission ships: M-0016. No code, test, template

@@ -48,10 +48,11 @@ npx dos-apes-super-agent
 
 ### Prerequisites
 
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/getting-started) installed and authenticated
+- An agent runtime, installed and signed in: the [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/getting-started) (the default) or the Antigravity CLI (`agy`). See [Antigravity (agy) runtime](#antigravity-agy-runtime)
 - Node.js 18+
 - Git. Mission worktrees need 2.20 or newer; recording a merge (`record-merge`) needs 2.38 or newer
 - On Windows: [Git for Windows](https://git-scm.com/download/win). The hooks are bash scripts and run under Git Bash; see [Windows](#windows)
+- On macOS and Linux: nothing extra, bash is already there. Under `agy`, enforcement is measured on Windows and macOS only
 
 #### Optional: a reviewer CLI (for L8 Adversarial Review)
 
@@ -71,7 +72,7 @@ codex login
 
 The default reviewer model for a new installation is **`gpt-6.1-sol`** with `reasoning_effort: high`: an explicit model ID, never a floating "latest" alias, so a review stays attributable to a known model. The installer never overwrites an existing `.dos-apes/codex-review-config.json`, so a project that already names a model keeps it. Don't configure `gpt-5-codex`: that slug silently drops `--output-schema`, which breaks the structured-findings parser. The prerequisite check (`scripts/codex-check.js`) verifies that the configured model honors structured outputs before a review runs.
 
-Gemini through the Antigravity CLI (`agy`) is **not supported**. See [Cross-Model Review (L8)](#cross-model-review-l8) for the reason.
+Gemini through the Antigravity CLI (`agy`) is **not supported as a reviewer**. See [Cross-Model Review (L8)](#cross-model-review-l8) for the reason. `agy` is supported as a runtime: see [Antigravity (agy) runtime](#antigravity-agy-runtime).
 
 ### Install
 
@@ -85,6 +86,7 @@ npx dos-apes-super-agent
 
 The installer will ask you:
 1. **Install location** — This project (recommended) or global
+1. **Agent runtime** — Claude Code (default), Antigravity (`agy`), or both
 2. **Project type** — Greenfield (new) or brownfield (existing)
 3. **Product description** — What you're building (flows into PROJECT.md)
 4. **Tech stack** — Preset or custom (generates a tailored CLAUDE.md)
@@ -104,6 +106,21 @@ claude
 /apes-build --idea "Build a task management app with team collaboration"
 ```
 
+With Antigravity, install for `agy` and start `agy` in the project. The `/apes-*` commands are the same:
+
+```bash
+# Install for the Antigravity CLI
+npx dos-apes-super-agent --runtime agy
+
+# Start agy in the project
+agy
+
+# Same commands
+/apes-build --prd requirements.md --ralph
+```
+
+The `agy` CLI is the measured surface. The Antigravity IDE and the Antigravity desktop app are unverified. Read [Antigravity (agy) runtime](#antigravity-agy-runtime) before the first mission.
+
 ### Add to an Existing Project
 
 ```bash
@@ -117,6 +134,17 @@ claude
 # For multi-phase features with a PRD, use build (works for brownfield too)
 /apes-build --prd feature-prd.md --ralph
 ```
+
+With Antigravity, the same in an existing project:
+
+```bash
+npx dos-apes-super-agent --runtime agy --brownfield
+agy
+
+/apes-map                                    # Same commands as above
+```
+
+As above, the `agy` CLI is the measured surface and the Antigravity IDE and desktop app are unverified. See [Antigravity (agy) runtime](#antigravity-agy-runtime).
 
 ---
 
@@ -425,7 +453,7 @@ L8 is opt-in cross-model review. A second model reads the diff produced by the f
 **The basics:**
 
 - **Opt-in.** Disabled by default. Turn it on with `/apes-codex-review --enable` or by setting `"enabled": true` in `.dos-apes/codex-review-config.json`.
-- **Read-only.** The reviewer never changes files. `sandbox` must be `read-only`; a config naming anything else refuses the run. Fixes are made by Claude Code, under the normal hooks.
+- **Read-only.** The reviewer never changes files. `sandbox` must be `read-only`; a config naming anything else refuses the run. Fixes are made by the loop's fixer under the hooks: Claude Code by default, or `agy` when `fixer` says so.
 - **Fails open.** A reviewer that is missing, unauthenticated or not ready is reported as `skipped` and the surrounding command continues. A review that starts and then fails exits 1 with a JSON line naming the kind of failure (`launch_failed`, `timeout`, `terminated`, `input_too_large`, `nonzero_exit`, `invalid_output`).
 - **Severity-gated loop.** `/apes-codex-review --loop` addresses only `high` and `critical` findings (`loop_on_severity`), for at most `max_iterations` passes (default 3). `low` and `medium` findings are reported, never auto-fixed.
 - **Recorded.** Each review is written to `.dos-apes/codex-reviews/`, and the latest verdict and unresolved-finding count go into the mission's `codex` frontmatter block, which `/apes-status` shows.
@@ -441,7 +469,7 @@ L8 is opt-in cross-model review. A second model reads the diff produced by the f
 
 Set `model` to an ID the chosen provider serves; the default `gpt-6.1-sol` is a Codex model. Every review record names the `provider`, `model` and `effort_used` that produced it. **Verdicts from different providers or models are not comparable within one mission**: pick one and keep it until the mission is done.
 
-**Gemini via `agy` is not supported.** A reviewer must not be able to change anything. In a canary run the Antigravity CLI (agy 1.5.24), started headless with `--sandbox` and without any permission-skipping flag, wrote a file and ran a shell command when the prompt asked it to. There is no way to run it that cannot write, so there is no adapter. The providers are `codex` and `copilot`.
+**Gemini via `agy` is not supported as a reviewer.** A reviewer must not be able to change anything. In a canary run the Antigravity CLI (agy 1.5.24), started headless with `--sandbox` and without any permission-skipping flag, wrote a file and ran a shell command when the prompt asked it to. There is no way to run it that cannot write, so there is no reviewer adapter. The providers are `codex` and `copilot`. This is about reviewing only: `agy` can be the runtime that builds, and the fixer in the loop. See [Antigravity (agy) runtime](#antigravity-agy-runtime).
 
 #### Where a review's inputs come from
 
@@ -475,7 +503,16 @@ Set `codex.required: true` in a mission's frontmatter when the mission must not 
 
 A value of `codex.required` that is not a boolean is treated as required and refuses the move to `done` until it is corrected.
 
-**Human adjudication** is the governed way out when a review ran to completion, every critical and high finding is resolved, and only disclosed low or medium findings remain (verdict `partial-success`). A human records, in a top-level `human_adjudication` block, who accepted the residual findings, when, how many remain by severity, and which obligations were accepted. It is written with `MissionTracker.setHumanAdjudication(id, record)`, not by hand, and there is no CLI verb or slash command for it: it is a human decision, not a step for the agent. The rules:
+**Human adjudication** is the governed way out when a review ran to completion, every critical and high finding is resolved, and only disclosed low or medium findings remain (verdict `partial-success`). A human records, in a top-level `human_adjudication` block, who accepted the residual findings, when, how many remain by severity, and which obligations were accepted. It is written with `node scripts/mission-cli.js adjudicate`, not by hand:
+
+```bash
+node scripts/mission-cli.js adjudicate M-0042 \
+  --actor "allen" --low 3 --medium 1 \
+  --obligation "per-runtime inventories before qualification" \
+  --rationale ".planning/missions/review/M-0042/findings.md"
+```
+
+`--low` and `--medium` are the open findings by severity and must add up to the reviewer's count. `--obligation` can be repeated; `--at` sets the time (default: now). The verb always records the verdict `partial-success` and never writes the reviewer's fields. It exits 1 on a missing or invalid flag, 2 when the mission does not exist, and 3 when the review cannot be adjudicated. `mission-cli.js update` refuses `--field human_adjudication=...` and `--field codex=...`. There is no slash command for it: it is a human decision, and an agent runs the verb only with the values a human gave it. The rules:
 
 - Only `partial-success` can be adjudicated. Every other non-accepted verdict means the review is unfinished.
 - The reviewer's verdict is never rewritten. `codex.last_verdict` stays what the reviewer said; the adjudication sits beside it.
@@ -558,6 +595,51 @@ Claude Code blocks a tool call only when a hook exits 2; exit 1 is a non-blockin
 
 The permission policy behind the guards is explained in `.claude/settings.README.md`.
 
+### Antigravity (agy) runtime
+
+Claude Code is the default runtime. The installer can also set a project up for Google Antigravity's CLI, `agy`, alone or beside Claude Code:
+
+```bash
+npx dos-apes-super-agent --runtime agy --local     # Antigravity only
+npx dos-apes-super-agent --runtime both --local    # Claude Code and Antigravity
+```
+
+`--runtime` takes `claude` (the default), `agy`, `both`, or a comma list (`claude,agy`). An unknown value stops the installer before it writes anything. The two runtimes are listed in `scripts/runtimes.js`.
+
+**What agy is here, and what it is not.** agy is a runtime: it executes missions, and it can be the fixer in the L8 loop. It is not an L8 reviewer. The reviewers are `codex` and `copilot`; see [Choosing the reviewer](#choosing-the-reviewer).
+
+**What an agy install writes:**
+
+| Path | What it is |
+|------|------------|
+| `.agents/skills/<name>/SKILL.md` | Every command and skill (33) as an Antigravity skill. The folder name is the skill name |
+| `.agents/skills/<name>/references/part-N.md` | The rest of a skill that is too long for one file |
+| `.agents/hooks.json` | The guards and the other hooks, each run through `scripts/runtime-hook-adapter.js` |
+| `GEMINI.md` | The project brain file, as `CLAUDE.md` is for Claude Code |
+| `scripts/`, `lib/`, `.planning/`, `.dos-apes/`, `docs/templates/` | The same as a Claude Code install |
+
+With `--global` the skills and `hooks.json` go to `~/.gemini/config/`. An agy-only install writes no `.claude/` and no `CLAUDE.md`. The skills are regenerated on every install; `GEMINI.md` and `hooks.json` are never overwritten.
+
+**Long skills are split.** Antigravity reads at most 24,000 bytes of a `SKILL.md`. A skill over that continues in `references/part-2.md`, `part-3.md` and so on (each at most 24,000 bytes and 700 lines), cut at section headings and never inside a code block. Its `SKILL.md` starts with the list of parts and says to read them all, in order, before acting. `apes-build` and `missions` are split today.
+
+**The source files are not changed.** `.claude/commands/*.md` and `.claude/skills/*.md` stay written for Claude Code. The agy copies are made at install time: skill paths are rewritten, and a command that uses the Tasks API or `EnterWorktree` gets a short note at the top mapping those to Antigravity's tools.
+
+**Hooks.** Antigravity blocks a tool call only when a hook exits 0 and prints `{"decision":"deny"}`; a hook that fails or times out lets the call through. The framework's guards speak Claude Code's contract (exit 2 to block), so `scripts/runtime-hook-adapter.js` sits between them: it translates the tool call, runs the guard, and prints a deny whenever the guard blocks or cannot run. The file's name is permanent, because an installed `hooks.json` names it.
+
+Commit `.agents/hooks.json` and `scripts/`. A mission worktree is a checkout of the repository, so it has the guards only if they are committed.
+
+**Where the hooks are known to work.** Enforcement was measured for the `agy` CLI on Windows (agy 1.5.25) and on macOS (agy 1.5.26): a forbidden command and a file write on `main` were both denied, also with `--dangerously-skip-permissions`. It has not been measured on Linux. Whether the Antigravity IDE and the Antigravity desktop app run these hooks is not verified; do not rely on the guards there.
+
+**agy as the L8 fixer.** In `.dos-apes/codex-review-config.json`, `"fixer": "agy"` makes the review loop hand findings to `agy` instead of `claude` (an agy-only install sets this in a new config). `fixer_model` optionally names the model. The loop runs agy headless as `agy -p "<prompt>" --dangerously-skip-permissions`, so before every fix it checks that the guards are live: it runs the installed PreToolUse hook on a forbidden command and goes on only if the answer is a deny. If not, the loop stops with exit 1 and says what was missing. The check and its limits are described in `.dos-apes/codex-review-config.README.md`. It shows the guards were live at that moment; it is not a sandbox.
+
+**What the agy fixer is not.** The `claude` fixer runs under Claude Code's permission allowlist (`.claude/settings.json`). The `agy` fixer has no allowlist: with permissions skipped, the denylist guards are the only control, and there is no isolation boundary around it. Use it only on repositories whose content you trust. On Windows agy's shell is PowerShell, and the forbidden-commands guard was written for bash commands; its coverage of PowerShell-native commands is not measured.
+
+**Before your first mission:**
+
+1. Commit `.agents/hooks.json` and `scripts/`, so that mission worktrees contain the guards.
+2. Make sure `node` is on `PATH`. Every hook in `hooks.json` starts with `node`.
+3. Check the guards once. On `main`, ask `agy` to write a file, and confirm that the answer is a denial ("tool call denied by pre-tool hook: Cannot edit files on main branch") and that the file was not created.
+
 ### What Gets Installed
 
 ```
@@ -607,7 +689,7 @@ project-root/
 │   ├── mission-tracker.js       # MissionTracker — identity, state, deps, workpad, authoring, merge record
 │   ├── project-config.js        # Reads .dos-apes/project-config.json (integration branch)
 │   └── review-target.js         # Which mission file and which head an L8 review looks at
-├── scripts/                     # 29 hook + helper scripts
+├── scripts/                     # 31 hook + helper scripts
 │   ├── guard-main-branch.sh
 │   ├── guard-forbidden-commands.sh
 │   ├── run-hook.js              # Runs a guard with a bash that works; blocks when none does
@@ -636,7 +718,9 @@ project-root/
 │   ├── codex-envelope.js        # L8 result classifier used by /apes-verify
 │   ├── codex-review.js          # L8 single-shot review primitive
 │   ├── codex-providers.js       # L8 reviewer-CLI adapters (codex, copilot)
-│   └── codex-review-loop.js     # L8 review-fix-review loop driver
+│   ├── codex-review-loop.js     # L8 review-fix-review loop driver
+│   ├── runtimes.js              # The runtimes the framework runs under (claude, agy)
+│   └── runtime-hook-adapter.js  # Runs the hook scripts under Antigravity's hook contract
 ├── .planning/                   # Project state
 │   ├── PROJECT.md               # Vision, users, success criteria
 │   ├── ROADMAP.md               # Strategic phases + auto-tracked missions
@@ -665,6 +749,8 @@ project-root/
 ```
 
 The installer never overwrites an existing `CLAUDE.md`, `.claude/settings.json`, `.planning/`, `.dos-apes/codex-review-config.json` or `.dos-apes/project-config.json`. With `--no-hooks`, `scripts/` and `lib/` are not installed.
+
+This is a Claude Code install (`--runtime claude`, the default). For what `--runtime agy` writes instead of `.claude/` and `CLAUDE.md`, see [Antigravity (agy) runtime](#antigravity-agy-runtime); it never overwrites an existing `GEMINI.md` or `.agents/hooks.json`.
 
 ---
 
@@ -727,6 +813,8 @@ The L8 reviewer config. Defaults for a new installation:
 | `sandbox` | `"read-only"` | The only value accepted |
 | `max_iterations` | `3` | Cap on the review-fix-review loop |
 | `loop_on_severity` | `["high", "critical"]` | Severities that trigger another fix pass |
+| `fixer` | `"claude"` | Who applies fixes in the loop: `"claude"` or `"agy"`. A new config on an agy-only install gets `"agy"` |
+| `fixer_model` | absent | Optional model for the fixer; absent means the fixer's own default |
 | `diff_base` | `"main"` | Diff base when neither `--base` nor `integration_branch` supplies one |
 | `timeout_seconds` | `300` | Per-review timeout |
 | `skip_paths` | `node_modules/**`, `dist/**`, `build/**`, `.worktrees/**` | Globs excluded from review |
@@ -751,6 +839,7 @@ npx dos-apes-super-agent --global          # Install to ~/.claude/ (all projects
 npx dos-apes-super-agent --greenfield      # New project (skip prompt)
 npx dos-apes-super-agent --brownfield      # Existing project (skip prompt)
 npx dos-apes-super-agent --yes             # Accept all defaults
+npx dos-apes-super-agent --runtime agy     # Runtime: claude (default), agy, both, or claude,agy
 npx dos-apes-super-agent --no-hooks        # Skip hook scripts
 npx dos-apes-super-agent --no-ci           # Skip CI workflow templates
 npx dos-apes-super-agent --version         # Print version
@@ -799,6 +888,8 @@ Quality checks fire deterministically regardless of agent behavior. TypeScript i
 
 Slash commands must be in `.claude/commands/`. If you installed globally, they're in `~/.claude/commands/`. Restart Claude Code after installing.
 
+Under `agy` the commands are skills in `.agents/skills/`, or in `~/.gemini/config/skills/` for a global install. On agy 1.5.26 the `/skills` menu can report "0 skills" while the commands work. Type `/` to see them.
+
 ### Hooks not firing
 
 Check that the `scripts/` directory exists in your project root and that the scripts are executable. On Windows, Claude Code runs hook commands through Git Bash; install [Git for Windows](https://git-scm.com/download/win), and if Git Bash is in a nonstandard location set `CLAUDE_CODE_GIT_BASH_PATH` in your settings `env`. See [Windows](#windows).
@@ -812,6 +903,8 @@ A message starting `run-hook:` means a guard could not run, and it blocked inste
 ### The guards do not block anything
 
 If a write on `main` or a force push goes through, check the two guard lines under `hooks.PreToolUse` in `.claude/settings.json`. If they read `bash scripts/guard-*.sh`, the install predates the launcher; paste the two replacement lines from "Upgrading an existing install". An install made with `--no-hooks` has no guard scripts at all.
+
+Under `agy`, check four things: `.agents/hooks.json` is present and committed; `scripts/` is present; `node` is on `PATH`; and the install was not made with `--no-hooks`, which writes no `hooks.json` and no scripts.
 
 ### `record-merge` refuses
 

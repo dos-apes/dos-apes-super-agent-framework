@@ -70,6 +70,8 @@ dos-apes/
 9. Creates `.planning/` with PROJECT.md, ROADMAP.md, MEMORY.md stubs
 10. Copies PRD and ADR templates to `docs/templates/`
 
+`--runtime claude|agy|both` (default `claude`) chooses the agent runtime. For `agy` the CLI writes `.agents/skills/<name>/SKILL.md` (derived from the same command and skill files, which are never edited to suit agy), `.agents/hooks.json` and `GEMINI.md` instead of `.claude/` and `CLAUDE.md`.
+
 Key behaviors:
 - Won't overwrite existing CLAUDE.md, settings.json, or .planning/
 - Strips v1 artifacts (_comment, contextFiles) from settings.json

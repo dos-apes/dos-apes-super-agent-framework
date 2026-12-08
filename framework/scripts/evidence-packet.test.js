@@ -180,6 +180,61 @@ group("evidence exclusion covers every lane (M-0011 R2)", () => {
   });
 });
 
+group("auto-review lookup is runtime-neutral (M-0017 D3)", () => {
+  // Write <root>/<dir>/auto-reviews/<name> with a set modification time.
+  function review(proj, dir, name, text, mtime) {
+    const file = path.join(proj.root, dir, "auto-reviews", name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    fs.utimesSync(file, mtime, mtime);
+  }
+  const OLD = new Date("2026-12-01T10:00:00Z");
+  const NEW = new Date("2026-12-02T10:00:00Z");
+  const copied = (proj) => fs.readFileSync(path.join(proj.evidenceDir, "auto-review.md"), "utf8");
+  const summary = (proj) => fs.readFileSync(path.join(proj.evidenceDir, "summary.md"), "utf8");
+
+  test("a review under .claude/auto-reviews/ is still found", () => {
+    const proj = makeProject();
+    review(proj, ".claude", `${proj.id}-a.md`, "CLAUDE_REVIEW", OLD);
+    generate(proj);
+    assert.strictEqual(copied(proj), "CLAUDE_REVIEW");
+    assert.ok(summary(proj).includes(".claude/auto-reviews/"), summary(proj));
+  });
+
+  test("a review under .dos-apes/auto-reviews/ is found", () => {
+    const proj = makeProject();
+    review(proj, ".dos-apes", `${proj.id}-a.md`, "NEUTRAL_REVIEW", OLD);
+    generate(proj);
+    assert.strictEqual(copied(proj), "NEUTRAL_REVIEW");
+    assert.ok(summary(proj).includes(".dos-apes/auto-reviews/"), summary(proj));
+  });
+
+  test("with reviews in both, the newest wins, whichever directory holds it", () => {
+    let proj = makeProject();
+    review(proj, ".claude", `${proj.id}-a.md`, "CLAUDE_OLD", OLD);
+    review(proj, ".dos-apes", `${proj.id}-b.md`, "NEUTRAL_NEW", NEW);
+    generate(proj);
+    assert.strictEqual(copied(proj), "NEUTRAL_NEW");
+
+    proj = makeProject();
+    review(proj, ".claude", `${proj.id}-a.md`, "CLAUDE_NEW", NEW);
+    review(proj, ".dos-apes", `${proj.id}-b.md`, "NEUTRAL_OLD", OLD);
+    generate(proj);
+    assert.strictEqual(copied(proj), "CLAUDE_NEW");
+  });
+
+  test("another mission's review and a non-.md file are not picked up", () => {
+    const proj = makeProject();
+    review(proj, ".dos-apes", "M-0078-a.md", "OTHER_MISSION", NEW);
+    review(proj, ".dos-apes", `${proj.id}-a.txt`, "NOT_MD", NEW);
+    generate(proj);
+    assert.ok(!fs.existsSync(path.join(proj.evidenceDir, "auto-review.md")));
+    const text = summary(proj);
+    assert.ok(text.includes(".dos-apes/auto-reviews/") && text.includes(".claude/auto-reviews/"),
+      "the summary does not name both directories it looked in: " + text);
+  });
+});
+
 // ─── Teardown ───────────────────────────────────────────────────────────────
 
 for (const c of cleanups) {
