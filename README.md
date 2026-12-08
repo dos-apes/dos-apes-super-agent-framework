@@ -48,10 +48,11 @@ npx dos-apes-super-agent
 
 ### Prerequisites
 
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/getting-started) installed and authenticated
+- An agent runtime, installed and signed in: the [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/getting-started) (the default) or the Antigravity CLI (`agy`). See [Antigravity (agy) runtime](#antigravity-agy-runtime)
 - Node.js 18+
 - Git. Mission worktrees need 2.20 or newer; recording a merge (`record-merge`) needs 2.38 or newer
 - On Windows: [Git for Windows](https://git-scm.com/download/win). The hooks are bash scripts and run under Git Bash; see [Windows](#windows)
+- On macOS and Linux: nothing extra, bash is already there. Under `agy`, enforcement is measured on Windows and macOS only
 
 #### Optional: a reviewer CLI (for L8 Adversarial Review)
 
@@ -105,6 +106,21 @@ claude
 /apes-build --idea "Build a task management app with team collaboration"
 ```
 
+With Antigravity, install for `agy` and start `agy` in the project. The `/apes-*` commands are the same:
+
+```bash
+# Install for the Antigravity CLI
+npx dos-apes-super-agent --runtime agy
+
+# Start agy in the project
+agy
+
+# Same commands
+/apes-build --prd requirements.md --ralph
+```
+
+The `agy` CLI is the measured surface. The Antigravity IDE and the Antigravity desktop app are unverified. Read [Antigravity (agy) runtime](#antigravity-agy-runtime) before the first mission.
+
 ### Add to an Existing Project
 
 ```bash
@@ -118,6 +134,17 @@ claude
 # For multi-phase features with a PRD, use build (works for brownfield too)
 /apes-build --prd feature-prd.md --ralph
 ```
+
+With Antigravity, the same in an existing project:
+
+```bash
+npx dos-apes-super-agent --runtime agy --brownfield
+agy
+
+/apes-map                                    # Same commands as above
+```
+
+As above, the `agy` CLI is the measured surface and the Antigravity IDE and desktop app are unverified. See [Antigravity (agy) runtime](#antigravity-agy-runtime).
 
 ---
 
@@ -607,6 +634,12 @@ Commit `.agents/hooks.json` and `scripts/`. A mission worktree is a checkout of 
 
 **What the agy fixer is not.** The `claude` fixer runs under Claude Code's permission allowlist (`.claude/settings.json`). The `agy` fixer has no allowlist: with permissions skipped, the denylist guards are the only control, and there is no isolation boundary around it. Use it only on repositories whose content you trust. On Windows agy's shell is PowerShell, and the forbidden-commands guard was written for bash commands; its coverage of PowerShell-native commands is not measured.
 
+**Before your first mission:**
+
+1. Commit `.agents/hooks.json` and `scripts/`, so that mission worktrees contain the guards.
+2. Make sure `node` is on `PATH`. Every hook in `hooks.json` starts with `node`.
+3. Check the guards once. On `main`, ask `agy` to write a file, and confirm that the answer is a denial ("tool call denied by pre-tool hook: Cannot edit files on main branch") and that the file was not created.
+
 ### What Gets Installed
 
 ```
@@ -855,6 +888,8 @@ Quality checks fire deterministically regardless of agent behavior. TypeScript i
 
 Slash commands must be in `.claude/commands/`. If you installed globally, they're in `~/.claude/commands/`. Restart Claude Code after installing.
 
+Under `agy` the commands are skills in `.agents/skills/`, or in `~/.gemini/config/skills/` for a global install. On agy 1.5.26 the `/skills` menu can report "0 skills" while the commands work. Type `/` to see them.
+
 ### Hooks not firing
 
 Check that the `scripts/` directory exists in your project root and that the scripts are executable. On Windows, Claude Code runs hook commands through Git Bash; install [Git for Windows](https://git-scm.com/download/win), and if Git Bash is in a nonstandard location set `CLAUDE_CODE_GIT_BASH_PATH` in your settings `env`. See [Windows](#windows).
@@ -868,6 +903,8 @@ A message starting `run-hook:` means a guard could not run, and it blocked inste
 ### The guards do not block anything
 
 If a write on `main` or a force push goes through, check the two guard lines under `hooks.PreToolUse` in `.claude/settings.json`. If they read `bash scripts/guard-*.sh`, the install predates the launcher; paste the two replacement lines from "Upgrading an existing install". An install made with `--no-hooks` has no guard scripts at all.
+
+Under `agy`, check four things: `.agents/hooks.json` is present and committed; `scripts/` is present; `node` is on `PATH`; and the install was not made with `--no-hooks`, which writes no `hooks.json` and no scripts.
 
 ### `record-merge` refuses
 
