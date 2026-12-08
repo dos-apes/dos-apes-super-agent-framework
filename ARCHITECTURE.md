@@ -87,7 +87,7 @@ A global install uses `~/.gemini/config/` in place of `.agents/`.
 
 The hook scripts are shared. They speak Claude Code's contract (JSON with `tool_name` and `tool_input` on stdin, exit 2 to block). Antigravity's differs: a hook blocks only by exiting 0 and printing `{"decision":"deny"}`, the tool call arrives under other names, and the hook process starts in the directory that holds `hooks.json`. `framework/scripts/runtime-hook-adapter.js` bridges the two. It has four modes: `pre-guard` (fail closed: allow only when the guard exits 0), `post-advisory` (best effort), `session-start` and `stop-review`. It always exits 0 and prints one JSON object, and it answers before the hook's timeout, because under Antigravity a hook that times out does not block.
 
-The agy contract was measured with `tools/agy-contract-probe.js` (repository only) on Windows with agy 1.5.25. It has not been measured on macOS or Linux, and hook enforcement in the Antigravity IDE and desktop app is not verified.
+The agy contract was measured with `tools/agy-contract-probe.js` (repository only) on Windows with agy 1.5.25 and on macOS with agy 1.5.26. It has not been measured on Linux, and hook enforcement in the Antigravity IDE and desktop app is not verified.
 
 A runtime is not a reviewer. In the L8 loop the runtime can be the **fixer** (`fixer` in `codex-review-config.json`: `claude` or `agy`); the reviewers stay `codex` and `copilot`. Before each agy fix the loop runs the installed PreToolUse hook on a forbidden command and continues only on a deny.
 

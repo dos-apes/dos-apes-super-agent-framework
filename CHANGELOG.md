@@ -14,9 +14,10 @@ Claude Code stays the default. A Claude Code install gains two files under
 what 4.1.1 installed, with the exceptions listed under "For an existing
 install". Nothing to do on an existing install.
 
-All agy behavior described here was measured on Windows with agy 1.5.25.
-It has not been measured on macOS or Linux. Hook enforcement in the
-Antigravity IDE and the Antigravity desktop app is not verified.
+Enforcement is measured for the `agy` CLI on Windows (agy 1.5.25) and on
+macOS (agy 1.5.26). Linux is not measured. Hook enforcement in the
+Antigravity IDE and the Antigravity desktop app is not verified. Other agy
+behavior described here was measured on Windows with agy 1.5.25.
 
 ### Added — M-0017: runtime registry and hook adapter
 

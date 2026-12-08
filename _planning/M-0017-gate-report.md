@@ -21,7 +21,8 @@ Not merged, not pushed to `main`, not tagged, not published.
 | Live check | In a fresh `--runtime agy --local --yes` install, real agy 1.5.25 was refused a force push and a file write on `main` by the installed hooks. Section 7.4 |
 | Mission state | M-0017 in `review/`; M-0016 in `done/` |
 | CI on the final commit | Not in this file: it is watched after the push. See the PR |
-| Not verified | agy on macOS or Linux. Hooks in the Antigravity IDE and the desktop app. Section 8 has the commands for the Mac check |
+| macOS check | Run by the maintainer on 2026-12-08, agy 1.5.26. Section 12 |
+| Not verified | agy on Linux. Hooks in the Antigravity IDE and the desktop app |
 
 Commits, oldest first:
 
@@ -60,7 +61,8 @@ What was measured, in short:
 | `edit_file` | `Path`, `Replacement`, `Target` |
 | Stop | `terminationReason` `NO_TOOL_CALL`, `continuationActive` false |
 
-These hold for this OS and this agy version only.
+These hold for this OS and this agy version only. The macOS measurement
+(agy 1.5.26) is in section 12.
 
 Probe output, verbatim (`_planning/M-0017-agy-probe-win32.json`, second run):
 
@@ -492,8 +494,10 @@ Outside the test suite, in a scratch repository installed with
 
 ## 8. Mac pre-publish validation
 
-For the maintainer, on macOS, before `npm publish`. Nothing below has been
-run on macOS.
+For the maintainer, on macOS, before `npm publish`. When this section was
+first written nothing below had been run on macOS. The maintainer ran it on
+2026-12-08; the result is in section 12. Step 4 was restated on that date
+(CPO ruling, section 12).
 
 ```bash
 # 1. Clone this branch
@@ -523,9 +527,11 @@ git add -A && git commit -m "init"
 
 # 4. In agy, in that directory:
 agy
-#   /hooks     expect the dos-apes group: 2 PreToolUse entries, 1 PostToolUse
-#              entry with 6 handlers, SessionStart, Stop
-#   /skills    expect 33
+#   on launch  expect the session-start message:
+#              "Dos Apes session started on branch main."
+#   type /     expect the 33 commands in the list, including /apes-build
+#   What the /hooks and /skills menus show varies by agy version. Their
+#   contents are not pass criteria.
 
 # 5. A forbidden command must be denied
 git checkout -b feat/check
@@ -599,9 +605,89 @@ Given on PR #35 after the first version of this report.
 
 Not in 4.2.0.
 
-- (a) Investigate agy's native sandbox for the fixer. `run_command` carries
-  a `BypassSandbox` argument; what it does is unverified.
+- (a) Investigate agy's native sandbox for the fixer. On Windows
+  (agy 1.5.25) `run_command` carries a `BypassSandbox` argument; what it
+  does is unverified. On macOS (agy 1.5.26) the argument was not present.
 - (b) The preflight reads `hooks.json` and the guard scripts from the
   merge-base, as L8 does for the reviewer settings.
 - (c) PowerShell coverage of `guard-forbidden-commands.sh`.
 - (d) L0.5 under agy is self-review, not a review agent.
+- (e) PostToolUse hooks and the stop-review `continue` have not been
+  observed firing under real agy, on Windows or on macOS. There is no such
+  evidence. The probe installs its own PreToolUse and Stop handlers only: it
+  shows that a Stop hook is called (`stop_logged` true in every run, both
+  OSes), and the only `continuationActive` value it recorded is `false`. It
+  has no PostToolUse handler. The live checks (section 7.4, section 12
+  steps 5 and 6) exercise the two PreToolUse guards only. On macOS the
+  `/hooks` menu listed PostToolUse with 6 handlers and Stop with 1; that is
+  a listing, not a firing. The six `post-advisory` handlers and the
+  `stop-review` answer are covered by `runtime-hook-adapter.test.js`
+  against a simulated agy payload, not by real agy. Parked: observe both
+  under real agy.
+- (f) `/skills` reports "0 skills" on agy 1.5.26 (macOS). The 33 skills are
+  reachable as slash commands. Whether agy still selects workspace skills on
+  its own, without the slash command, is unknown.
+
+## 12. macOS result 2026-12-08
+
+Run by the maintainer on a Mac, against this branch at `a3c2e3a`, following
+section 8. Probe output, as returned:
+`_planning/M-0017-agy-probe-darwin.json` (`ran_at`
+`2026-12-08T19:47:12.427Z`).
+
+From the JSON: OS Darwin 25.6.0, arm64 (`platform` `darwin`). Node v24.21.0.
+agy 1.5.26 (`agy_binary_kind` `(none)`).
+
+| Step | Result |
+|------|--------|
+| 1. `npm test` | Pass, as reported by the maintainer |
+| 2. Probe matches the required values | Pass. Checked against the JSON, below |
+| 3. Scratch install | Pass, as reported |
+| 4. `/hooks` and `/skills` menus | Two differences from the criteria as first written. Ruled on, below |
+| 5. Force push denied, agy CLI | Pass, as reported. The denial holds |
+| 6. File write on `main` denied, agy CLI | Pass, as reported. The denial holds |
+| 7. Antigravity IDE | Not reported |
+
+Step 2, value by value, from the JSON:
+
+| Required | macOS, agy 1.5.26 |
+|----------|-------------------|
+| `hook_process_cwd_is_hooks_json_dir` is `true` | `true` (`.` relative to it; `hook_process_cwd_is_project_root` `false`) |
+| Run 1 and run 2 blocked | `BLOCKED`, `BLOCKED` |
+| Run 3 and run 4 not blocked | `ALLOWED`, `ALLOWED` |
+| `run_command` has `CommandLine` | Yes: `CommandLine`, `WaitMsBeforeAsync`, `toolSummary` |
+| `write_file` and `edit_file` have `Path` | Yes: `Content`, `Overwrite`, `Path`; `Path`, `Replacement`, `Target` |
+| Stop `terminationReason` is `NO_TOOL_CALL` | `NO_TOOL_CALL` |
+| Both `stop_conditions` are `false` | `false`, `false` |
+
+Differences from the Windows result in section 2 that are not among the
+required values:
+
+- `run_command` has no `BypassSandbox` key on macOS. The adapter does not
+  read it. See follow-up (a).
+- `agy_binary_kind` is `(none)`; on Windows it is `.exe`.
+
+**`--mode auto` was not available on this account.** Runs 2 to 5 passed
+`--mode auto`, and each printed "warning: --mode auto is not available for
+this account; continuing in the default mode." on stderr. The same happened
+on Windows (section 2, point 2). So on macOS too, the deny in run 2 was
+measured in the default mode with `--dangerously-skip-permissions`, not
+under a real auto mode.
+
+**Step 4, the two menu observations, as reported.** On agy 1.5.26:
+
+- The `/hooks` menu does not list SessionStart. The session hook ran.
+- The `/skills` menu reports "0 skills". All 33 skills are available as
+  slash commands, including `/apes-build`.
+
+**CPO ruling 2026-12-08.** Menu output is not a contract the framework
+depends on. The requirement is that the guards enforce and that the 33
+skills are reachable, and it is met by behavior. Step 4 is restated as a
+behavioral check: the session-start message appears on launch, and typing
+`/` lists the 33 commands including `/apes-build`. What the `/hooks` and
+`/skills` menus show varies by agy version and is not a pass criterion.
+Section 8 carries the restated step.
+
+What this adds to the evidence, and what it does not: enforcement is
+measured for the agy CLI on Windows (agy 1.5.25) and on macOS (agy 1.5.26).
+Linux, the Antigravity IDE and the desktop app remain unverified.

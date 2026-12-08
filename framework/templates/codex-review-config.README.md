@@ -363,9 +363,10 @@ preflight fails and the loop stops, unless a global install
 (`~/.gemini/config/hooks.json`) supplies the guards.
 
 `fixer` chooses who applies fixes, not who reviews. The reviewers are still
-`codex` and `copilot` (`provider`); `agy` is not a reviewer. The hook behaviour it relies on was measured on Windows with
-agy 1.5.25 (`tools/agy-contract-probe.js` in the framework repository); it
-has not been measured on macOS or Linux.
+`codex` and `copilot` (`provider`); `agy` is not a reviewer. The hook behaviour it relies on was measured for the `agy` CLI on Windows
+(agy 1.5.25) and on macOS (agy 1.5.26) (`tools/agy-contract-probe.js` in the
+framework repository). It has not been measured on Linux, and the
+Antigravity IDE and desktop app are not verified.
 
 ## Trust model
 

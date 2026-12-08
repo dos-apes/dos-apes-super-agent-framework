@@ -601,7 +601,7 @@ With `--global` the skills and `hooks.json` go to `~/.gemini/config/`. An agy-on
 
 Commit `.agents/hooks.json` and `scripts/`. A mission worktree is a checkout of the repository, so it has the guards only if they are committed.
 
-**Where the hooks are known to work.** Enforcement was measured for the `agy` CLI on Windows (agy 1.5.25): a forbidden command and a file write on `main` were both denied, also with `--dangerously-skip-permissions`. It has not been measured on macOS or Linux. Whether the Antigravity IDE and the Antigravity desktop app run these hooks is not verified; do not rely on the guards there.
+**Where the hooks are known to work.** Enforcement was measured for the `agy` CLI on Windows (agy 1.5.25) and on macOS (agy 1.5.26): a forbidden command and a file write on `main` were both denied, also with `--dangerously-skip-permissions`. It has not been measured on Linux. Whether the Antigravity IDE and the Antigravity desktop app run these hooks is not verified; do not rely on the guards there.
 
 **agy as the L8 fixer.** In `.dos-apes/codex-review-config.json`, `"fixer": "agy"` makes the review loop hand findings to `agy` instead of `claude` (an agy-only install sets this in a new config). `fixer_model` optionally names the model. The loop runs agy headless as `agy -p "<prompt>" --dangerously-skip-permissions`, so before every fix it checks that the guards are live: it runs the installed PreToolUse hook on a forbidden command and goes on only if the answer is a deny. If not, the loop stops with exit 1 and says what was missing. The check and its limits are described in `.dos-apes/codex-review-config.README.md`. It shows the guards were live at that moment; it is not a sandbox.
 

@@ -21,9 +21,9 @@
 //   - the tool call arrives as toolCall { name, args } with other key names;
 //   - the hook process starts in the directory that holds hooks.json, not in
 //     the project root.
-// Measured with tools/agy-contract-probe.js on Windows, agy 1.5.25, and
-// stated the same way in agy's built-in documentation. It has not been
-// measured on another OS.
+// Measured with tools/agy-contract-probe.js on Windows (agy 1.5.25) and on
+// macOS (agy 1.5.26), and stated the same way in agy's built-in
+// documentation. It has not been measured on Linux.
 //
 // Rules for every mode:
 //   - Exit code 0, always. stdout carries exactly one JSON object and

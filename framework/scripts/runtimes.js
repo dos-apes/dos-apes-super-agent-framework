@@ -18,7 +18,9 @@
 // rest was measured with tools/agy-contract-probe.js (repository only, not in
 // the package): the hook process cwd, the argument key names and the Stop
 // reason. Those measurements hold for the OS and agy version the probe ran
-// on (Windows, agy 1.5.25). They have not been measured on another OS.
+// on: Windows (agy 1.5.25) and macOS (agy 1.5.26), where enforcement is
+// measured for the agy CLI. Linux, the Antigravity IDE and the desktop app
+// are unverified.
 //
 // Zero dependencies: Node built-ins only.
 //
