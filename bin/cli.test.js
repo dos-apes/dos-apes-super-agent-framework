@@ -1367,6 +1367,101 @@ group("installer — runtimes (M-0017 D)", () => {
     const built = cli.buildAntigravityHooksJson({ scope: "local", hooksJsonPath, scriptsDir });
     assert.deepStrictEqual(built, JSON.parse(read(agy, ".agents/hooks.json")));
   });
+
+  // ── "Next steps" follows the runtime set (M-0018 B) ──
+  //
+  // 4.2.0 named CLAUDE.md and "Start Claude Code" on every install. The
+  // block now names what the chosen runtimes use. For claude it is what
+  // 4.2.0 printed, byte for byte: the two literals below are 4.2.0's output.
+
+  const R = "\x1b[0m", BOLD = "\x1b[1m", DIM = "\x1b[2m", WHITE = "\x1b[37m", CYAN = "\x1b[36m", BLUE = "\x1b[34m";
+  const line = (msg, color) => `${color}${msg}${R}\n`;
+  const DESKTOP =
+    line("    4. (Optional) Enable the Claude Desktop authoring workflow:", WHITE) +
+    line("       Copy ./claude-desktop-skills/*.md into your Claude Desktop project.", DIM) +
+    line("       Lets Claude Desktop guide you through PRDs, feature missions, and bug reports.", DIM);
+  const GREENFIELD_4_2_0 =
+    line("  Next steps:", BOLD) + "\n" +
+    line("    1. Review CLAUDE.md and customize for your project", WHITE) +
+    line("    2. Create your PRD (see docs/templates/PRD-TEMPLATE.md)", WHITE) +
+    line("    3. Start Claude Code and run:", WHITE) + "\n" +
+    line("       /apes-build --prd your-prd.md", CYAN) + "\n" +
+    DESKTOP + "\n" +
+    line("    The framework will plan, build, test, and ship autonomously. 🚀", DIM);
+  const BROWNFIELD_4_2_0 =
+    line("  Next steps:", BOLD) + "\n" +
+    line("    1. Start Claude Code", WHITE) +
+    line("    2. Run /apes-map to analyze your codebase", WHITE) +
+    line("    3. Then use:", WHITE) + "\n" +
+    line('       /apes-feature "Add user authentication"', CYAN) +
+    line('       /apes-fix "Login button not responding"', CYAN) +
+    line('       /apes-refactor "Extract API client"', CYAN) + "\n" +
+    DESKTOP + "\n" +
+    line("    The framework will plan, implement, test, and commit. 🚀", DIM);
+  const DOCS_TAIL = "\n" + line("  Docs: https://github.com/dos-apes/dos-apes-super-agent-framework", BLUE) + "\n";
+
+  // What main() prints for the block: null is a blank line.
+  const renderSteps = (projectType, ids) => cli.nextStepsLines(projectType, ids)
+    .map((l) => (l === null ? "\n" : line(l[0], l[1]))).join("");
+  // The installer's stdout from "Next steps:" to the end.
+  const stepsOf = (args) => {
+    const { res } = install(args);
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    const at = res.stdout.indexOf(`${BOLD}  Next steps:`);
+    assert.ok(at >= 0, "no Next steps block in the installer's output");
+    return res.stdout.slice(at);
+  };
+  const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+  const README_POINTER = 'Before the first mission, follow "Before your first mission" in the README';
+
+  test("next steps, claude: byte-identical to 4.2.0 (default and --runtime claude, greenfield and brownfield)", () => {
+    assert.strictEqual(stepsOf(["--local"]), GREENFIELD_4_2_0 + DOCS_TAIL);
+    assert.strictEqual(stepsOf(["--local", "--runtime", "claude"]), GREENFIELD_4_2_0 + DOCS_TAIL);
+    assert.strictEqual(renderSteps("greenfield", ["claude"]), GREENFIELD_4_2_0);
+    assert.strictEqual(renderSteps("brownfield", ["claude"]), BROWNFIELD_4_2_0);
+  });
+
+  test("next steps, agy only: GEMINI.md, 'Start agy in the project', the same commands, one README pointer", () => {
+    const out = stepsOf(["--local", "--runtime", "agy"]);
+    const text = plain(out);
+    assert.ok(text.includes("    1. Review GEMINI.md and customize for your project\n"), text);
+    assert.ok(text.includes("    3. Start agy in the project and run:\n"), text);
+    assert.ok(text.includes("       /apes-build --prd your-prd.md\n"), text);
+    assert.ok(!text.includes("CLAUDE.md"), "an agy-only install has no CLAUDE.md to review");
+    assert.ok(!text.includes("Claude Code"), "an agy-only install does not start Claude Code");
+    assert.strictEqual(text.split("\n").filter((l) => l.includes(README_POINTER)).length, 1);
+    assert.ok(out.includes(DESKTOP), "the Claude Desktop authoring lines stay on every install");
+    assert.ok(out.endsWith(DOCS_TAIL));
+
+    const brown = plain(renderSteps("brownfield", ["agy"]));
+    assert.ok(brown.includes("    1. Start agy in the project\n"), brown);
+    assert.ok(!brown.includes("Claude Code") && !brown.includes("CLAUDE.md"), brown);
+    for (const cmd of ["/apes-map", '/apes-feature "Add user authentication"', '/apes-fix "Login button not responding"', '/apes-refactor "Extract API client"']) {
+      assert.ok(brown.includes(cmd), cmd);
+    }
+    assert.strictEqual(brown.split("\n").filter((l) => l.includes(README_POINTER)).length, 1);
+    assert.ok(renderSteps("brownfield", ["agy"]).includes(DESKTOP));
+  });
+
+  test("next steps, both: names both brain files and both runtimes, and keeps the README pointer", () => {
+    for (const args of [["--local", "--runtime", "both"], ["--local", "--runtime", "claude,agy"]]) {
+      const out = stepsOf(args);
+      const text = plain(out);
+      assert.ok(text.includes("    1. Review CLAUDE.md and GEMINI.md and customize for your project\n"), text);
+      assert.ok(text.includes("    3. Start Claude Code or agy in the project and run:\n"), text);
+      assert.ok(text.includes("       /apes-build --prd your-prd.md\n"), text);
+      assert.strictEqual(text.split("\n").filter((l) => l.includes(README_POINTER)).length, 1);
+      assert.ok(out.includes(DESKTOP));
+    }
+    const brown = plain(renderSteps("brownfield", ["claude", "agy"]));
+    assert.ok(brown.includes("    1. Start Claude Code or agy in the project\n"), brown);
+  });
+
+  test("next steps: the brain file names come from the runtime registry", () => {
+    assert.strictEqual(runtimes.RUNTIMES.claude.brainFile, "CLAUDE.md");
+    assert.strictEqual(runtimes.RUNTIMES.agy.brainFile, "GEMINI.md");
+    assert.throws(() => cli.nextStepsLines("greenfield", []), /at least one runtime/);
+  });
 });
 
 // ─── Summary ─────────────────────────────────────────────────────────────────
