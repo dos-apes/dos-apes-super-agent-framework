@@ -128,6 +128,18 @@ async function askMultiChoice(question, options) {
 
 // ─── File Operations ────────────────────────────────────────────────────────
 
+// CRLF → LF on raw bytes. A CR that is not followed by LF is left alone.
+function stripCarriageReturns(buf) {
+  if (!buf.includes(0x0d)) return buf;
+  const out = Buffer.alloc(buf.length);
+  let n = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0x0d && buf[i + 1] === 0x0a) continue;
+    out[n++] = buf[i];
+  }
+  return out.subarray(0, n);
+}
+
 function copyDir(src, dest, label) {
   if (!fs.existsSync(src)) {
     printWarn(`Source not found: ${src}`);
@@ -149,7 +161,14 @@ function copyDir(src, dest, label) {
     if (entry.isDirectory()) {
       count += copyDir(srcPath, destPath, label);
     } else {
-      fs.copyFileSync(srcPath, destPath);
+      if (entry.name.endsWith(".sh")) {
+        // A shell script is written with LF whatever the source has: bash on
+        // macOS and Linux cannot run a CRLF script (M-0018 A5; 4.1.1 and
+        // 4.2.0 shipped CRLF). Every other file is copied byte for byte.
+        fs.writeFileSync(destPath, stripCarriageReturns(fs.readFileSync(srcPath)));
+      } else {
+        fs.copyFileSync(srcPath, destPath);
+      }
       count++;
 
       // Make shell scripts executable on Unix
@@ -1749,4 +1768,6 @@ module.exports = {
   generateBrainFile,
   emitAntigravitySkill,
   buildAntigravityHooksJson,
+  // M-0018 A5 — exported for the line-ending test
+  copyDir,
 };
