@@ -2,12 +2,18 @@
 id: M-0017
 schema_version: 2
 title: Antigravity runtime, hook adapter, adjudicate CLI
-state: review
+state: done
 created: 2026-12-07
-updated: 2026-12-07
+updated: 2026-12-08
 workspace:
   branch: feat/m-0017-antigravity-runtime-hook-adapter-adjudicate-cli
   worktree: .worktrees/M-0017
+merge:
+  merged: true
+  commit: b20318fdca934c6e432ce35dfbc7d0c6885626e1
+  branch_tip: a3c8f65dd67ea2e6e6410abfe3e5f6b03992fe1e
+  integration_branch: main
+  merged_at: 2026-12-08T22:27:20.939Z
 ---
 
 ## Context
@@ -71,3 +77,6 @@ tagging, publishing.
 
 ### 2026-12-07 20:10
 Builder report (Claude Code, one unattended session, Windows 11, agy 1.5.25). G0 d40b396 + 09843c3: probe ran, no STOP condition. deny blocks (also with --dangerously-skip-permissions); exit 2 and timeout do not block; hook cwd is the hooks.json directory. K 48cb4b2: recordMerge(M-0016, b85721e) succeeded at the first attempt; M-0016 is in done/. A a59ee82 + 362e281: runtimes.js, runtime-hook-adapter.js. B 5deb479: fixer / fixer_model, guard preflight. C 52b7a15: adjudicate verb. D b1d75f7: --runtime, skill emitter, hooks.json, GEMINI.md, two-directory auto-review lookup. P: docs, 4.2.0, CHANGELOG, gate report _planning/M-0017-gate-report.md (deviations and flagged items are in its section 9). npm test: exit 0; the 24 suite summary lines add up to 1020 passed, 0 failed. Live: a fresh --runtime agy install, real agy, denied a force push and a file write on main. Unverified: macOS and Linux agy behavior; hooks in the Antigravity IDE and desktop app. CI result is on the PR, not in this entry. Not merged, not tagged, not published.
+
+### 2026-12-08 22:27
+2026-12-08 Reviewer confirmation (CPO review, Claude Desktop; approved by Allen). Merged as b20318f, PR #35. macOS probe passed on agy 1.5.26. Published as 4.2.0.
