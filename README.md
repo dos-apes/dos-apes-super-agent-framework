@@ -900,6 +900,12 @@ If your `.claude/settings.json` hook commands reference the retired `scripts\run
 
 A message starting `run-hook:` means a guard could not run, and it blocked instead of letting the call through. The message names the reason: usually no working bash (install Git for Windows, or set `CLAUDE_CODE_GIT_BASH_PATH`), or a guard script missing from `scripts/` (re-run the installer).
 
+### A guard script crashes, or every tool call is denied, on macOS or Linux
+
+If a guard prints `command not found` and `syntax error: unexpected end of file` (for example `guard-main-branch.sh: line 18: : command not found`), or every tool call is denied right after an install on macOS or Linux, the install came from a package whose shell scripts have Windows line endings. bash cannot run them. Versions 3.0.0, 3.3.0, 3.4.0 and 3.6.0 through 4.2.0 are affected.
+
+Upgrade to 4.2.1 or later and run the installer again in the project (`npx dos-apes-super-agent@latest`, with the same `--runtime` as before). It rewrites `scripts/` and leaves `CLAUDE.md`, `GEMINI.md`, your settings and `.planning/` alone. Then commit `scripts/`.
+
 ### The guards do not block anything
 
 If a write on `main` or a force push goes through, check the two guard lines under `hooks.PreToolUse` in `.claude/settings.json`. If they read `bash scripts/guard-*.sh`, the install predates the launcher; paste the two replacement lines from "Upgrading an existing install". An install made with `--no-hooks` has no guard scripts at all.

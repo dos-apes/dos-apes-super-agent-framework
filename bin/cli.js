@@ -128,6 +128,18 @@ async function askMultiChoice(question, options) {
 
 // ─── File Operations ────────────────────────────────────────────────────────
 
+// CRLF → LF on raw bytes. A CR that is not followed by LF is left alone.
+function stripCarriageReturns(buf) {
+  if (!buf.includes(0x0d)) return buf;
+  const out = Buffer.alloc(buf.length);
+  let n = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0x0d && buf[i + 1] === 0x0a) continue;
+    out[n++] = buf[i];
+  }
+  return out.subarray(0, n);
+}
+
 function copyDir(src, dest, label) {
   if (!fs.existsSync(src)) {
     printWarn(`Source not found: ${src}`);
@@ -149,7 +161,14 @@ function copyDir(src, dest, label) {
     if (entry.isDirectory()) {
       count += copyDir(srcPath, destPath, label);
     } else {
-      fs.copyFileSync(srcPath, destPath);
+      if (entry.name.endsWith(".sh")) {
+        // A shell script is written with LF whatever the source has: bash on
+        // macOS and Linux cannot run a CRLF script (M-0018 A5; packages up to
+        // 4.2.0 shipped CRLF). Every other file is copied byte for byte.
+        fs.writeFileSync(destPath, stripCarriageReturns(fs.readFileSync(srcPath)));
+      } else {
+        fs.copyFileSync(srcPath, destPath);
+      }
       count++;
 
       // Make shell scripts executable on Unix
@@ -1693,41 +1712,80 @@ ${c.green}╔══════════════════════�
   // ── Next Steps ──
   console.log();
 
-  if (projectType === "greenfield") {
-    print("  Next steps:", c.bold);
-    console.log();
-    print("    1. Review CLAUDE.md and customize for your project", c.white);
-    print("    2. Create your PRD (see docs/templates/PRD-TEMPLATE.md)", c.white);
-    print("    3. Start Claude Code and run:", c.white);
-    console.log();
-    print("       /apes-build --prd your-prd.md", c.cyan);
-    console.log();
-    print("    4. (Optional) Enable the Claude Desktop authoring workflow:", c.white);
-    print("       Copy ./claude-desktop-skills/*.md into your Claude Desktop project.", c.dim);
-    print("       Lets Claude Desktop guide you through PRDs, feature missions, and bug reports.", c.dim);
-    console.log();
-    print("    The framework will plan, build, test, and ship autonomously. 🚀", c.dim);
-  } else {
-    print("  Next steps:", c.bold);
-    console.log();
-    print("    1. Start Claude Code", c.white);
-    print("    2. Run /apes-map to analyze your codebase", c.white);
-    print("    3. Then use:", c.white);
-    console.log();
-    print('       /apes-feature "Add user authentication"', c.cyan);
-    print('       /apes-fix "Login button not responding"', c.cyan);
-    print('       /apes-refactor "Extract API client"', c.cyan);
-    console.log();
-    print("    4. (Optional) Enable the Claude Desktop authoring workflow:", c.white);
-    print("       Copy ./claude-desktop-skills/*.md into your Claude Desktop project.", c.dim);
-    print("       Lets Claude Desktop guide you through PRDs, feature missions, and bug reports.", c.dim);
-    console.log();
-    print("    The framework will plan, implement, test, and commit. 🚀", c.dim);
+  for (const l of nextStepsLines(projectType, chosenRuntimes)) {
+    if (l === null) console.log();
+    else print(l[0], l[1]);
   }
 
   console.log();
   print("  Docs: https://github.com/dos-apes/dos-apes-super-agent-framework", c.blue);
   console.log();
+}
+
+// ─── Next steps ─────────────────────────────────────────────────────────────
+
+/**
+ * The "Next steps" block printed at the end of an install, for the runtimes
+ * that were installed (M-0018 B). Returns the lines in order: [text, color],
+ * or null for a blank line.
+ *
+ * For claude alone the block is what 4.2.0 printed, byte for byte. With agy
+ * in the set it names GEMINI.md and agy, and points at the README's "Before
+ * your first mission" steps (commit the hooks, check the guards once). The
+ * Claude Desktop authoring lines are on every install.
+ */
+function nextStepsLines(projectType, runtimeIds) {
+  const ids = runtimes.RUNTIME_IDS.filter((id) => (runtimeIds || []).includes(id));
+  if (ids.length === 0) {
+    throw new Error("nextStepsLines: at least one runtime is required");
+  }
+  const forClaude = ids.includes("claude");
+  const forAgy = ids.includes("agy");
+  const brainFiles = ids.map((id) => runtimes.RUNTIMES[id].brainFile).join(" and ");
+  const start = forClaude && forAgy
+    ? "Start Claude Code or agy in the project"
+    : forAgy ? "Start agy in the project" : "Start Claude Code";
+
+  const desktop = [
+    ["    4. (Optional) Enable the Claude Desktop authoring workflow:", c.white],
+    ["       Copy ./claude-desktop-skills/*.md into your Claude Desktop project.", c.dim],
+    ["       Lets Claude Desktop guide you through PRDs, feature missions, and bug reports.", c.dim],
+    null,
+  ];
+  const agyPointer = forAgy
+    ? [["    Before the first mission, follow \"Before your first mission\" in the README (agy).", c.white], null]
+    : [];
+
+  if (projectType === "greenfield") {
+    return [
+      ["  Next steps:", c.bold],
+      null,
+      [`    1. Review ${brainFiles} and customize for your project`, c.white],
+      ["    2. Create your PRD (see docs/templates/PRD-TEMPLATE.md)", c.white],
+      [`    3. ${start} and run:`, c.white],
+      null,
+      ["       /apes-build --prd your-prd.md", c.cyan],
+      null,
+      ...desktop,
+      ...agyPointer,
+      ["    The framework will plan, build, test, and ship autonomously. 🚀", c.dim],
+    ];
+  }
+  return [
+    ["  Next steps:", c.bold],
+    null,
+    [`    1. ${start}`, c.white],
+    ["    2. Run /apes-map to analyze your codebase", c.white],
+    ["    3. Then use:", c.white],
+    null,
+    ['       /apes-feature "Add user authentication"', c.cyan],
+    ['       /apes-fix "Login button not responding"', c.cyan],
+    ['       /apes-refactor "Extract API client"', c.cyan],
+    null,
+    ...desktop,
+    ...agyPointer,
+    ["    The framework will plan, implement, test, and commit. 🚀", c.dim],
+  ];
 }
 
 // ─── Run ────────────────────────────────────────────────────────────────────
@@ -1749,4 +1807,8 @@ module.exports = {
   generateBrainFile,
   emitAntigravitySkill,
   buildAntigravityHooksJson,
+  // M-0018 A5 — exported for the line-ending test
+  copyDir,
+  // M-0018 B
+  nextStepsLines,
 };

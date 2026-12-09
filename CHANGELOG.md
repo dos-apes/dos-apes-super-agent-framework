@@ -6,6 +6,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.1] — 2026-12-08
+
+**Hotfix: the npm package shipped shell scripts with Windows line endings.**
+One mission ships: M-0018.
+
+### The defect
+
+These published versions contain CRLF line endings in every
+`framework/scripts/*.sh` file, and in almost every other file in the
+package, including `bin/cli.js` and the `.js` scripts that start with a
+shebang:
+
+**3.0.0, 3.3.0, 3.4.0, 3.6.0, 3.7.0, 3.8.0, 3.9.0, 4.0.0, 4.1.0, 4.1.1 and
+4.2.0.**
+
+3.1.0, 3.2.0, 3.5.0 and 3.5.1 are clean. (In 3.0.0, 10 of the 12 shell
+scripts are affected; in every other affected version, all of them.) Each
+version was checked by downloading its tarball from the registry.
+
+bash on macOS and Linux cannot run a script with CRLF line endings. An
+install of an affected version on macOS or Linux has hook scripts that
+crash instead of running. What a user saw, reported from an install of
+4.2.0 with `--runtime agy` on macOS:
+
+```
+guard-main-branch.sh: line 18: : command not found
+...
+syntax error: unexpected end of file
+```
+
+The guards never ran. Because the agy hook adapter denies a tool call when
+a guard cannot run, **every tool call was denied** and the install was
+unusable. The same scripts are installed for Claude Code, where bash cannot
+run them either; that case was not reproduced for this release. Windows
+installs keep working: Git Bash runs these scripts with CRLF.
+
+The files in git have always had LF. The repository had no
+`.gitattributes`, the affected versions were published from a Windows
+checkout in which git had converted text files to CRLF, and npm packs the
+bytes that are on disk. CI and the pre-publish check on macOS both ran from
+a git checkout, never from the tarball that was published, and the
+packaging test compared file names, not file contents.
+
+### Fixed — M-0018
+
+- **4.2.1 is packed with LF in every file.** The tarball built for the
+  release was itself inspected, not the directory it was built from.
+- **`.gitattributes`** (`* text=auto eol=lf`): every text file is checked
+  out with LF on every platform.
+- **A test** reads the exact file set npm would pack and fails, naming each
+  file, if any contains a CR byte. It runs in CI on Linux and Windows.
+- **A publish gate.** `tools/check-pack-eol.js` (repository only, not in
+  the package) runs as `prepublishOnly` and makes the same check, so
+  `npm publish` from a CRLF checkout stops before anything is uploaded.
+- **The installer writes `*.sh` files with LF** whatever line endings the
+  source has.
+
+### Changed — M-0018: the installer's "Next steps"
+
+- The closing "Next steps" text named `CLAUDE.md` and "Start Claude Code"
+  on every install. It now follows `--runtime`: an agy install names
+  `GEMINI.md` and "Start agy in the project" and points at "Before your
+  first mission" in the README; `--runtime both` names both. A Claude Code
+  install prints exactly what 4.2.0 printed.
+
+### For an existing install
+
+On macOS or Linux, if the install was made with an affected version:
+install 4.2.1 or later and run the installer again in the project
+(`npx dos-apes-super-agent@latest`). It rewrites `scripts/`; it does not
+overwrite `CLAUDE.md`, `GEMINI.md`, settings or `.planning/`. Then commit
+`scripts/`. On Windows nothing needs to be done.
+
+M-0017 is closed out: its merge is recorded as `b20318f`.
+
 ## [4.2.0] — 2026-12-07
 
 **Antigravity (`agy`) as a second runtime.** One mission ships: M-0017.

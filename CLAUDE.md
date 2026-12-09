@@ -147,6 +147,8 @@ These rules are learned from real incidents in this codebase. Each is short, beh
 
 13. **Merge detection is structurally broken under squash + linear history.** This repo's `Main` ruleset requires linear history and merges are squash-only. A squash rewrites branch commits into one new commit with a different SHA and a different patch-id, so no branch tip is ever an ancestor of `main`, and the squash's patch-id differs from those of the commits it replaced except in the single-commit case described below. Consequence: `git branch -r --merged main` is always wrong here — the squash always carries a new SHA, so the branch tip is never an ancestor of `main`. `git cherry -v main <branch>` is wrong for any branch with more than one commit; it happens to be correct when a squash collapses exactly one commit, because a single-commit squash preserves the patch-id. That exception is not usable — it depends on a property of the branch you'd have to check first, and the tool gives no signal when it doesn't hold. Treat both as unusable for merge status in this repo, without exception. Determine merge status by content instead: the PR's merge commit SHA via `gh pr list --state merged`, plus tree-level verification that the expected content is present on `main`.
 
+14. **npm packs the bytes on disk; a release is checked from the packed tarball, never from a checkout.** Versions 3.0.0, 3.3.0, 3.4.0 and 3.6.0 through 4.2.0 were published from a Windows checkout in which git had converted every text file to CRLF. The files in git were LF, so CI and the macOS pre-publish check, both run from a checkout, passed; the published `*.sh` files could not run under bash on macOS or Linux, and on agy the fail-closed adapter then denied every tool call (M-0018). Two controls: `.gitattributes` (`* text=auto eol=lf`) makes every checkout LF, and `tools/check-pack-eol.js`, wired as `prepublishOnly`, stops `npm publish` when any file npm would pack contains a CR byte. Neither replaces the check itself: publish from a fresh clone, confirm `git ls-files --eol` shows no `w/crlf`, and inspect the `.tgz` that `npm pack` builds (the archive, not the directory) before `npm publish`. An existing checkout made before `.gitattributes` keeps its CRLF files until it is refreshed. Never remove the `prepublishOnly` gate or pass `--ignore-scripts` to `npm publish`.
+
 ## Verification Pyramid (8 levels)
 
 The framework teaches projects this verification stack:
@@ -171,6 +173,6 @@ L0–L2.5 enforced by hooks. L3–L5 by scripts. L6–L7 require Playwright MCP.
 `package.json` `files` array controls what ships to npm:
 - `bin/`, `framework/commands/`, `framework/skills/`, `framework/scripts/`, `framework/ci/`, `framework/templates/`, `framework/settings.json`, `assets/`, `README.md`, `LICENSE`
 
-Test with `npm pack --dry-run` to verify included files before publishing.
+Test with `npm pack --dry-run` to verify included files before publishing. `npm publish` runs `tools/check-pack-eol.js` first (`prepublishOnly`): it exits 1, naming the files, if any file in the pack set contains a CR byte (hazard 14).
 
 Whitelist completeness is mechanically enforced, not just prose: cli.test.js's reverse packaging assertion ("every scripts/*.js|sh invoked by shipped command/skill bodies ships", M-0004 AC-8) fails the suite when a body-invoked script is missing from `files`.
