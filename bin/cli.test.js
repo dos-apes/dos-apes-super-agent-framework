@@ -1782,6 +1782,137 @@ group("installer — CI workflow templates (M-0019 C)", () => {
   });
 });
 
+// ─── Installer — --yes asks nothing (M-0019 D) ──────────────────────────────
+
+group("installer — --yes asks nothing; a prompt at end of input exits 1 (M-0019 D)", () => {
+  const { spawnSync } = require("child_process");
+  const cli = require("./cli.js");
+  const CLI = path.join(__dirname, "cli.js");
+
+  function project(files = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dos-apes-cli-yes-"));
+    tmpRoots.push(dir);
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    }
+    return dir;
+  }
+
+  // stdin: "none" gives the installer no stdin at all; a string is piped in
+  // and then closed.
+  function runCli(dir, args, stdin = "none") {
+    const res = spawnSync(process.execPath, [CLI, ...args], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 120000,
+      ...(stdin === "none" ? { stdio: ["ignore", "pipe", "pipe"] } : { input: stdin }),
+    });
+    res.plain = (res.stdout || "").replace(/\x1b\[[0-9;]*m/g, "");
+    return res;
+  }
+
+  const installed = (dir) => fs.existsSync(path.join(dir, ".claude", "settings.json"));
+
+  test("the rule: a project manifest or a non-empty src/ or app/ means brownfield", () => {
+    assert.strictEqual(cli.detectProjectType(project()).type, "greenfield");
+    assert.strictEqual(cli.detectProjectType(project({ "README.md": "# x\n", ".gitignore": "x\n" })).type, "greenfield");
+    for (const manifest of cli.PROJECT_MANIFESTS) {
+      const found = cli.detectProjectType(project({ [manifest]: "x\n" }));
+      assert.strictEqual(found.type, "brownfield", manifest);
+      assert.ok(found.reason.includes(manifest), found.reason);
+    }
+    assert.strictEqual(cli.detectProjectType(project({ "src/index.js": "x\n" })).type, "brownfield");
+    assert.strictEqual(cli.detectProjectType(project({ "app/page.tsx": "x\n" })).type, "brownfield");
+  });
+
+  test("the rule: an empty src/, and what an earlier install left behind, do not make a project brownfield", () => {
+    const dir = project();
+    fs.mkdirSync(path.join(dir, "src"));
+    assert.strictEqual(cli.detectProjectType(dir).type, "greenfield");
+    const again = project({ "scripts/verify-run.js": "x\n", "lib/mission-tracker.js": "x\n", "CLAUDE.md": "x\n", ".planning/PROJECT.md": "x\n" });
+    assert.strictEqual(cli.detectProjectType(again).type, "greenfield");
+  });
+
+  test("--yes with no type flag and no stdin: an empty directory installs as greenfield, and says so", () => {
+    const dir = project();
+    const res = runCli(dir, ["--local", "--yes", "--no-ci"]);
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    assert.ok(installed(dir), "nothing was installed");
+    assert.ok(/Project type: greenfield \(chosen by --yes/.test(res.plain), res.plain);
+    assert.ok(!/What type of project\?/.test(res.plain), "the installer still asked");
+    assert.ok(/\*\*Type:\*\* greenfield/.test(fs.readFileSync(path.join(dir, ".planning", "PROJECT.md"), "utf8")));
+  });
+
+  test("--yes with no type flag and no stdin: a directory with package.json installs as brownfield, and says so", () => {
+    const dir = project({ "package.json": '{"name":"x"}\n' });
+    const res = runCli(dir, ["--local", "--yes", "--no-ci"]);
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    assert.ok(installed(dir), "nothing was installed");
+    assert.ok(/Project type: brownfield \(chosen by --yes: package\.json found\)/.test(res.plain), res.plain);
+    assert.ok(!/What type of project\?/.test(res.plain));
+  });
+
+  test("--yes alone (no --local, no type, no stdin) asks nothing and installs", () => {
+    const dir = project();
+    const res = runCli(dir, ["--yes", "--no-ci"]);
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    assert.ok(installed(dir));
+    assert.ok(!/Choose \(/.test(res.plain), "a prompt was printed:\n" + res.plain);
+  });
+
+  test("--greenfield and --brownfield still decide, whatever the directory holds", () => {
+    const dir = project({ "package.json": '{"name":"x"}\n' });
+    const res = runCli(dir, ["--local", "--yes", "--greenfield", "--no-ci"]);
+    assert.strictEqual(res.status, 0);
+    assert.ok(!/chosen by --yes/.test(res.plain));
+    assert.ok(/\*\*Type:\*\* greenfield/.test(fs.readFileSync(path.join(dir, ".planning", "PROJECT.md"), "utf8")));
+  });
+
+  test("--help states the rule", () => {
+    const res = runCli(project(), ["--help"]);
+    assert.strictEqual(res.status, 0);
+    assert.ok(/brownfield when the directory already holds/.test(res.plain), res.plain);
+    for (const word of ["package.json", "src/", "app/", "greenfield"]) assert.ok(res.plain.includes(word), word);
+  });
+
+  test("without --yes and with no stdin: exit 1 with a message, nothing installed", () => {
+    const dir = project();
+    const res = runCli(dir, ["--local"]);
+    assert.strictEqual(res.status, 1, `exit ${res.status}\n${res.stdout}\n${res.stderr}`);
+    assert.ok(/input ended before/i.test(res.stderr), res.stderr);
+    assert.ok(/--yes/.test(res.stderr), "the message does not say how to run unattended: " + res.stderr);
+    assert.ok(!installed(dir));
+  });
+
+  test("input that ends part-way through the prompts: exit 1, naming the prompt that got no answer", () => {
+    const dir = project();
+    // Runtime: 1 (claude). Project type: 1 (greenfield). Then input ends.
+    const res = runCli(dir, ["--local"], "1\n1\n");
+    assert.strictEqual(res.status, 1, `exit ${res.status}\n${res.stdout}\n${res.stderr}`);
+    assert.ok(/input ended before "Project name" was answered/i.test(res.stderr), res.stderr);
+    assert.ok(!installed(dir));
+  });
+
+  test("piped answers are read in order, one per prompt", () => {
+    const dir = project();
+    // location: 1 local; runtime: 2 agy; then input ends at "What type of project?"
+    const res = runCli(dir, [], "1\n2\n");
+    assert.strictEqual(res.status, 1);
+    assert.ok(/input ended before "What type of project\?" was answered/i.test(res.stderr), res.stderr);
+  });
+
+  test("a full set of piped answers installs", () => {
+    const dir = project();
+    // runtime 1, type 2 (brownfield), name, description, product, deploy 1, testing 1
+    const res = runCli(dir, ["--local", "--no-ci"], "1\n2\nMy App\nA thing\nA web app\n1\n1\n");
+    assert.strictEqual(res.status, 0, `exit ${res.status}\n${res.stdout}\n${res.stderr}`);
+    assert.ok(installed(dir));
+    assert.ok(/^# My App/m.test(fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8")));
+  });
+});
+
 // ─── Summary ─────────────────────────────────────────────────────────────────
 
 cleanupFixtures();

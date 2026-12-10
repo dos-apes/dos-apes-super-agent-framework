@@ -67,22 +67,81 @@ ${c.cyan}╔══════════════════════�
 
 // ─── Prompt Helper ──────────────────────────────────────────────────────────
 
-function createPrompt() {
-  return readline.createInterface({
+// One readline interface for the whole run, with the lines it has read
+// queued. A new interface per question (how this worked before 4.3.0) loses
+// piped input: the first interface reads ahead and the next one never sees
+// those lines.
+const promptState = { rl: null, lines: [], waiter: null, ended: false };
+
+function openPrompt() {
+  if (promptState.rl) return;
+  const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
+    terminal: process.stdin.isTTY === true,
+  });
+  rl.on("line", (line) => {
+    if (promptState.waiter) {
+      const deliver = promptState.waiter;
+      promptState.waiter = null;
+      deliver(line);
+    } else {
+      promptState.lines.push(line);
+    }
+  });
+  rl.on("close", () => {
+    promptState.ended = true;
+    if (promptState.waiter) {
+      const deliver = promptState.waiter;
+      promptState.waiter = null;
+      deliver(null);
+    }
+  });
+  promptState.rl = rl;
+}
+
+// Called once the last question has been answered, so stdin no longer keeps
+// the process alive.
+function closePrompt() {
+  if (promptState.rl) {
+    promptState.rl.close();
+    promptState.rl = null;
+  }
+}
+
+// A prompt that reaches end of input stops the installer with exit 1
+// (M-0019 D). Every prompt comes before the first file is written, so
+// nothing has been installed at that point. Before 4.3.0 the process simply
+// ran out of work here and exited 0 having installed nothing.
+function endOfInput(label) {
+  process.stdout.write("\n");
+  console.error(
+    `${c.red}  Input ended before "${label}" was answered. Nothing was installed.${c.reset}\n` +
+    "  To install without prompts, pass --yes. Add --greenfield or --brownfield to choose the\n" +
+    "  project type yourself, and --local or --global to choose where it goes."
+  );
+  process.exit(1);
+}
+
+// Prints `text` and resolves with the next line of input.
+function readAnswer(label, text) {
+  openPrompt();
+  process.stdout.write(text);
+  return new Promise((resolve) => {
+    const deliver = (line) => {
+      if (line === null) endOfInput(label);
+      else resolve(line);
+    };
+    if (promptState.lines.length > 0) deliver(promptState.lines.shift());
+    else if (promptState.ended) deliver(null);
+    else promptState.waiter = deliver;
   });
 }
 
 async function ask(question, defaultValue = "") {
-  const rl = createPrompt();
   const suffix = defaultValue ? ` ${c.dim}(${defaultValue})${c.reset}` : "";
-  return new Promise((resolve) => {
-    rl.question(`${c.white}  ${question}${suffix}: ${c.reset}`, (answer) => {
-      rl.close();
-      resolve(answer.trim() || defaultValue);
-    });
-  });
+  const answer = await readAnswer(question, `${c.white}  ${question}${suffix}: ${c.reset}`);
+  return answer.trim() || defaultValue;
 }
 
 async function askChoice(question, options) {
@@ -92,18 +151,9 @@ async function askChoice(question, options) {
   });
   console.log();
 
-  const rl = createPrompt();
-  return new Promise((resolve) => {
-    rl.question(`${c.white}  Choose (1-${options.length}): ${c.reset}`, (answer) => {
-      rl.close();
-      const idx = parseInt(answer, 10) - 1;
-      if (idx >= 0 && idx < options.length) {
-        resolve(options[idx].value);
-      } else {
-        resolve(options[0].value); // default to first
-      }
-    });
-  });
+  const answer = await readAnswer(question, `${c.white}  Choose (1-${options.length}): ${c.reset}`);
+  const idx = parseInt(answer, 10) - 1;
+  return idx >= 0 && idx < options.length ? options[idx].value : options[0].value; // default to first
 }
 
 async function askMultiChoice(question, options) {
@@ -113,17 +163,47 @@ async function askMultiChoice(question, options) {
   });
   console.log();
 
-  const rl = createPrompt();
-  return new Promise((resolve) => {
-    rl.question(`${c.white}  Choose (comma-separated, e.g. 1,3): ${c.reset}`, (answer) => {
-      rl.close();
-      const indices = answer.split(",").map(s => parseInt(s.trim(), 10) - 1);
-      const selected = indices
-        .filter(i => i >= 0 && i < options.length)
-        .map(i => options[i].value);
-      resolve(selected.length > 0 ? selected : [options[0].value]);
-    });
-  });
+  const answer = await readAnswer(question, `${c.white}  Choose (comma-separated, e.g. 1,3): ${c.reset}`);
+  const indices = answer.split(",").map(s => parseInt(s.trim(), 10) - 1);
+  const selected = indices
+    .filter(i => i >= 0 && i < options.length)
+    .map(i => options[i].value);
+  return selected.length > 0 ? selected : [options[0].value];
+}
+
+// ─── Project type under --yes (M-0019 D) ────────────────────────────────────
+
+// A file that says "there is a project here already".
+const PROJECT_MANIFESTS = Object.freeze([
+  "package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml",
+  "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "composer.json",
+]);
+// Source directories that count when they hold at least one entry. lib/ and
+// scripts/ are not in the list: the framework installs both itself.
+const PROJECT_SOURCE_DIRS = Object.freeze(["src", "app"]);
+
+/**
+ * The project type --yes chooses when neither --greenfield nor --brownfield
+ * is given: brownfield when the directory already holds a project manifest
+ * (PROJECT_MANIFESTS) or a non-empty src/ or app/ directory, otherwise
+ * greenfield. Returns { type, reason }.
+ */
+function detectProjectType(dir) {
+  for (const name of PROJECT_MANIFESTS) {
+    try {
+      if (fs.statSync(path.join(dir, name)).isFile()) return { type: "brownfield", reason: `${name} found` };
+    } catch (_) {
+      /* not there */
+    }
+  }
+  for (const name of PROJECT_SOURCE_DIRS) {
+    try {
+      if (fs.readdirSync(path.join(dir, name)).length > 0) return { type: "brownfield", reason: `${name}/ is not empty` };
+    } catch (_) {
+      /* not a directory */
+    }
+  }
+  return { type: "greenfield", reason: "no project manifest and no src/ or app/ files found" };
 }
 
 // ─── File Operations ────────────────────────────────────────────────────────
@@ -1073,7 +1153,15 @@ ${c.bold}Usage:${c.reset}
 ${c.bold}Flags:${c.reset}
   --greenfield      New project (skip prompt)
   --brownfield      Existing project (skip prompt)
-  --yes, -y         Accept all defaults
+  --yes, -y         Accept all defaults and ask nothing. Without --local or
+                    --global: this project. Without --greenfield or
+                    --brownfield: brownfield when the directory already holds
+                    a project manifest (package.json, pyproject.toml,
+                    requirements.txt, go.mod, Cargo.toml, pom.xml,
+                    build.gradle, build.gradle.kts, Gemfile, composer.json)
+                    or a non-empty src/ or app/ directory; otherwise
+                    greenfield. The choice is printed.
+                    A prompt that reaches the end of its input exits 1.
   --runtime <list>  Agent runtime(s) to install for: claude (default), agy,
                     or both. A comma list works too: --runtime claude,agy
   --no-hooks        Skip hook scripts installation
@@ -1135,6 +1223,13 @@ ${c.bold}Optional:${c.reset}
     installBase = process.cwd();
     scope = "local";
     announce("locally");
+  } else if (flags.yes) {
+    // --yes asks nothing: the default location is this project.
+    claudeDir = path.join(process.cwd(), ".claude");
+    installBase = process.cwd();
+    scope = "local";
+    announce("locally");
+    print(`  Install location: this project (chosen by --yes; pass --global for ~/)`, c.dim);
   } else {
     const location = await askChoice("Where should the framework be installed?", [
       { value: "local", label: "This project", desc: "./.claude/ — recommended" },
@@ -1178,6 +1273,11 @@ ${c.bold}Optional:${c.reset}
     projectType = "greenfield";
   } else if (flags.brownfield) {
     projectType = "brownfield";
+  } else if (flags.yes) {
+    // --yes asks nothing (M-0019 D): the directory decides.
+    const detected = detectProjectType(process.cwd());
+    projectType = detected.type;
+    print(`  Project type: ${projectType} (chosen by --yes: ${detected.reason})`, c.dim);
   } else {
     projectType = await askChoice("What type of project?", [
       { value: "greenfield", label: "Greenfield", desc: "New project from PRD" },
@@ -1302,6 +1402,9 @@ ${c.bold}Optional:${c.reset}
     config.deployTarget = "docker";
     config.testingStrategy = ["localhost"];
   }
+
+  // Every question has been asked. Nothing is written before this point.
+  closePrompt();
 
   // ═══════════════════════════════════════════════════════════════════════════
   // INSTALL
@@ -1980,6 +2083,9 @@ module.exports = {
   copyDir,
   // M-0018 B
   nextStepsLines,
+  // M-0019 D
+  PROJECT_MANIFESTS,
+  detectProjectType,
   // M-0019 C
   NODE_SETUP_PLACEHOLDER,
   CLAUDE_ONLY_WORKFLOWS,
