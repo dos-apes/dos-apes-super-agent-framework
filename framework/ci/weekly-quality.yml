@@ -1,3 +1,22 @@
+# Weekly Code Quality Sweep (Dos Apes)
+#
+# What it does: once a week, and when started by hand, it runs Claude Code
+# headless on this repository with an instruction to run the build, the type
+# check, the linter and the tests, and to fix what fails. If files changed it
+# opens a pull request with the changes.
+#
+# Cost: every run bills API usage to the account that owns the
+# ANTHROPIC_API_KEY secret. This workflow sets no spending cap. Set a limit
+# on the key or on the account if you need one.
+#
+# It is opt-in twice. Both are needed before a run costs anything:
+#   1. Repository variable DOS_APES_WEEKLY_SWEEP set to "true"
+#      (Settings -> Secrets and variables -> Actions -> Variables).
+#      With any other value, or none, the job is skipped, not failed.
+#   2. Repository secret ANTHROPIC_API_KEY. With the variable on and the
+#      secret empty, the job fails at its first step and says so.
+#
+# Installed only when the Dos Apes runtime set includes claude.
 name: Weekly Code Quality Sweep
 on:
   schedule:
@@ -6,11 +25,20 @@ on:
 
 jobs:
   quality-sweep:
+    if: ${{ vars.DOS_APES_WEEKLY_SWEEP == 'true' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require ANTHROPIC_API_KEY
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::DOS_APES_WEEKLY_SWEEP is \"true\" but the ANTHROPIC_API_KEY secret is empty. Add the secret, or set the DOS_APES_WEEKLY_SWEEP variable to anything but \"true\" to turn the sweep off."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: '20' }
+        with: { node-version: '__DOS_APES_NODE_VERSION__' }
       - run: npm ci
       - name: Run quality sweep
         env:

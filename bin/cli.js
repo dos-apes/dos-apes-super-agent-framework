@@ -185,6 +185,94 @@ function copyDir(src, dest, label) {
   return count;
 }
 
+// ─── CI workflow templates (M-0019 C) ───────────────────────────────────────
+
+// The line every template in framework/ci/ carries where setup-node's input
+// goes. No template names a Node version; the installer fills this in.
+const NODE_SETUP_PLACEHOLDER = "with: { node-version: '__DOS_APES_NODE_VERSION__' }";
+
+// Workflows that need Claude Code in CI. Installed only when the runtime set
+// includes claude. weekly-quality.yml runs `claude-code -p` and reads
+// CLAUDE.md; an agy-only project has neither. There is no agy equivalent:
+// headless agy in GitHub Actions has not been measured.
+const CLAUDE_ONLY_WORKFLOWS = Object.freeze(["weekly-quality.yml"]);
+
+/**
+ * Where an installed workflow gets its Node version (C1), in this order:
+ *   1. .nvmrc or .node-version in the project  → node-version-file: <file>
+ *   2. package.json that declares engines.node → node-version-file: package.json
+ *   3. the major version of the Node running the installer → node-version: 'N'
+ * Returns { kind: "file", file } or { kind: "version", version }.
+ */
+function resolveNodeVersionSource(projectDir, nodeVersion = process.versions.node) {
+  for (const file of [".nvmrc", ".node-version"]) {
+    try {
+      if (fs.statSync(path.join(projectDir, file)).isFile()) return { kind: "file", file };
+    } catch (_) {
+      /* not there */
+    }
+  }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectDir, "package.json"), "utf8"));
+    const engine = pkg && pkg.engines && pkg.engines.node;
+    if (typeof engine === "string" && engine.trim() !== "") return { kind: "file", file: "package.json" };
+  } catch (_) {
+    /* no package.json, or not JSON */
+  }
+  return { kind: "version", version: String(nodeVersion).split(".")[0] };
+}
+
+function nodeSetupLine(source) {
+  return source.kind === "file"
+    ? `with: { node-version-file: '${source.file}' }`
+    : `with: { node-version: '${source.version}' }`;
+}
+
+function describeNodeSource(source) {
+  if (source.kind === "version") {
+    return `Node version: ${source.version} (the Node running this installer; the project has no .nvmrc, .node-version or engines.node)`;
+  }
+  return `Node version: read from ${source.file}${source.file === "package.json" ? " (engines.node)" : ""}`;
+}
+
+/**
+ * Install the workflow templates in `srcDir` into `destDir` (C1–C3).
+ *   - The Node placeholder is filled from resolveNodeVersionSource.
+ *   - A workflow in CLAUDE_ONLY_WORKFLOWS is left out unless `runtimeIds`
+ *     includes "claude".
+ *   - A file that already exists in `destDir` is never overwritten.
+ * Returns { written, skipped, excluded, node } (file names, sorted).
+ */
+function installWorkflows({ srcDir, destDir, projectDir, runtimeIds, nodeVersion } = {}) {
+  const node = resolveNodeVersionSource(projectDir, nodeVersion);
+  const out = { written: [], skipped: [], excluded: [], node };
+  if (!fs.existsSync(srcDir)) return out;
+  const forClaude = Array.isArray(runtimeIds) && runtimeIds.includes("claude");
+  const names = fs.readdirSync(srcDir, { withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => e.name)
+    .sort();
+  for (const name of names) {
+    if (CLAUDE_ONLY_WORKFLOWS.includes(name) && !forClaude) {
+      out.excluded.push(name);
+      continue;
+    }
+    const dest = path.join(destDir, name);
+    if (fs.existsSync(dest)) {
+      out.skipped.push(name);
+      continue;
+    }
+    fs.mkdirSync(destDir, { recursive: true });
+    const text = stripCarriageReturns(fs.readFileSync(path.join(srcDir, name)))
+      .toString("utf8")
+      .split(NODE_SETUP_PLACEHOLDER)
+      .join(nodeSetupLine(node));
+    fs.writeFileSync(dest, text);
+    out.written.push(name);
+  }
+  return out;
+}
+
 // ─── Verification checks (M-0019 A1) ────────────────────────────────────────
 
 // The package manager a lockfile in `dir` names, or null.
@@ -1726,10 +1814,23 @@ _Add requirements here or run /apes-build with a PRD._
     const ciSrc = path.join(FRAMEWORK_DIR, "ci");
     if (fs.existsSync(ciSrc)) {
       const ciDest = path.join(installBase, ".github", "workflows");
-      const ciCount = copyDir(ciSrc, ciDest, "ci");
-      if (ciCount > 0) {
-        printStep("CI", `${ciCount} workflow templates → .github/workflows/`);
-        totalFiles += ciCount;
+      const ci = installWorkflows({
+        srcDir: ciSrc,
+        destDir: ciDest,
+        projectDir: installBase,
+        runtimeIds: chosenRuntimes,
+      });
+      if (ci.written.length > 0) {
+        printStep("CI", `${ci.written.length} workflow template${ci.written.length === 1 ? "" : "s"} → .github/workflows/ (${ci.written.join(", ")})`);
+        print(`    ${c.dim}↳ ${describeNodeSource(ci.node)}${c.reset}`);
+        totalFiles += ci.written.length;
+      }
+      // An existing workflow file is never overwritten.
+      for (const name of ci.skipped) {
+        printSkip("CI", `.github/workflows/${name} already exists — kept as it is, not overwritten`);
+      }
+      for (const name of ci.excluded) {
+        printSkip("CI", `${name} not installed — it runs Claude Code, and this install is for agy only`);
       }
     }
   } else {
@@ -1879,6 +1980,11 @@ module.exports = {
   copyDir,
   // M-0018 B
   nextStepsLines,
+  // M-0019 C
+  NODE_SETUP_PLACEHOLDER,
+  CLAUDE_ONLY_WORKFLOWS,
+  resolveNodeVersionSource,
+  installWorkflows,
   // M-0019 A1
   defaultVerificationConfig,
   detectPackageManager,

@@ -1598,6 +1598,190 @@ group("installer — .dos-apes/verification.json (M-0019 A1)", () => {
   });
 });
 
+// ─── Installer — CI workflow templates (M-0019 C) ───────────────────────────
+
+group("installer — CI workflow templates (M-0019 C)", () => {
+  const { spawnSync } = require("child_process");
+  const cli = require("./cli.js");
+  const CLI = path.join(__dirname, "cli.js");
+  const CI_DIR = path.join(REAL_FRAMEWORK_DIR, "ci");
+  const WORKFLOWS = ["dependency-audit.yml", "post-merge-verify.yml", "weekly-quality.yml"];
+  const MAJOR = process.versions.node.split(".")[0];
+
+  function project(files = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dos-apes-cli-ci-"));
+    tmpRoots.push(dir);
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    }
+    return dir;
+  }
+
+  function runInstaller(dir, extra = []) {
+    const res = spawnSync(process.execPath, [CLI, "--local", "--yes", "--greenfield", ...extra],
+      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    assert.strictEqual(res.status, 0, `installer failed: ${res.stderr || res.stdout}`);
+    return res;
+  }
+
+  const wf = (dir, name) => path.join(dir, ".github", "workflows", name);
+  const readWf = (dir, name) => fs.readFileSync(wf(dir, name), "utf8");
+  const plainOut = (res) => res.stdout.replace(/\x1b\[[0-9;]*m/g, "");
+
+  // ── C1 ──
+
+  test("C1: no shipped workflow hard-codes a Node version", () => {
+    for (const name of WORKFLOWS) {
+      const text = fs.readFileSync(path.join(CI_DIR, name), "utf8");
+      assert.ok(!/node-version:\s*['"]?\d/.test(text), `${name} pins a Node version`);
+      assert.ok(text.includes(cli.NODE_SETUP_PLACEHOLDER), `${name} has no Node placeholder for the installer`);
+    }
+  });
+
+  test("C1: the source is chosen in order: .nvmrc, .node-version, package.json engines.node, the installer's Node", () => {
+    const pick = (files) => cli.resolveNodeVersionSource(project(files), "24.19.0");
+    assert.deepStrictEqual(pick({ ".nvmrc": "22\n", ".node-version": "20\n", "package.json": '{"engines":{"node":">=18"}}' }),
+      { kind: "file", file: ".nvmrc" });
+    assert.deepStrictEqual(pick({ ".node-version": "20\n", "package.json": '{"engines":{"node":">=18"}}' }),
+      { kind: "file", file: ".node-version" });
+    assert.deepStrictEqual(pick({ "package.json": '{"engines":{"node":">=18"}}' }),
+      { kind: "file", file: "package.json" });
+    assert.deepStrictEqual(pick({ "package.json": '{"name":"x"}' }), { kind: "version", version: "24" });
+    assert.deepStrictEqual(pick({ "package.json": "{ not json" }), { kind: "version", version: "24" });
+    assert.deepStrictEqual(pick({}), { kind: "version", version: "24" });
+  });
+
+  test("C1: a project with .nvmrc gets node-version-file: .nvmrc in every workflow, and is told", () => {
+    const dir = project({ ".nvmrc": "22\n", "package.json": '{"engines":{"node":">=18"}}' });
+    const res = runInstaller(dir);
+    for (const name of WORKFLOWS) {
+      const text = readWf(dir, name);
+      assert.ok(text.includes("with: { node-version-file: '.nvmrc' }"), `${name}:\n${text}`);
+      assert.ok(!/node-version:\s/.test(text) && !text.includes(cli.NODE_SETUP_PLACEHOLDER), name);
+    }
+    assert.ok(/Node version: read from \.nvmrc/.test(plainOut(res)), plainOut(res));
+  });
+
+  test("C1: a project with .node-version gets node-version-file: .node-version", () => {
+    const dir = project({ ".node-version": "22.11.0\n" });
+    const res = runInstaller(dir);
+    for (const name of WORKFLOWS) {
+      assert.ok(readWf(dir, name).includes("with: { node-version-file: '.node-version' }"), name);
+    }
+    assert.ok(/Node version: read from \.node-version/.test(plainOut(res)));
+  });
+
+  test("C1: a project whose package.json declares engines.node gets node-version-file: package.json", () => {
+    const dir = project({ "package.json": '{"name":"x","engines":{"node":">=22"}}\n' });
+    const res = runInstaller(dir);
+    for (const name of WORKFLOWS) {
+      assert.ok(readWf(dir, name).includes("with: { node-version-file: 'package.json' }"), name);
+    }
+    assert.ok(/Node version: read from package\.json \(engines\.node\)/.test(plainOut(res)), plainOut(res));
+  });
+
+  test("C1: with none of the three, the major version of the Node running the installer", () => {
+    const dir = project({ "package.json": '{"name":"x"}\n' });
+    const res = runInstaller(dir);
+    for (const name of WORKFLOWS) {
+      assert.ok(readWf(dir, name).includes(`with: { node-version: '${MAJOR}' }`), name);
+    }
+    assert.ok(new RegExp(`Node version: ${MAJOR} \\(the Node running this installer`).test(plainOut(res)), plainOut(res));
+  });
+
+  // ── C2 ──
+
+  test("C2: an agy-only install does not get weekly-quality.yml, and is told why", () => {
+    const dir = project();
+    const res = runInstaller(dir, ["--runtime", "agy"]);
+    assert.ok(!fs.existsSync(wf(dir, "weekly-quality.yml")), "weekly-quality.yml was installed for agy alone");
+    assert.ok(fs.existsSync(wf(dir, "dependency-audit.yml")) && fs.existsSync(wf(dir, "post-merge-verify.yml")));
+    assert.ok(/weekly-quality\.yml not installed/.test(plainOut(res)), plainOut(res));
+  });
+
+  test("C2: installs that include claude get weekly-quality.yml", () => {
+    for (const extra of [[], ["--runtime", "claude"], ["--runtime", "both"], ["--runtime", "claude,agy"]]) {
+      const dir = project();
+      runInstaller(dir, extra);
+      assert.ok(fs.existsSync(wf(dir, "weekly-quality.yml")), `missing for ${extra.join(" ") || "(default)"}`);
+    }
+  });
+
+  test("C2: the job runs only when the repository variable DOS_APES_WEEKLY_SWEEP is \"true\"", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "weekly-quality.yml"), "utf8");
+    const job = text.slice(text.indexOf("  quality-sweep:"));
+    const beforeSteps = job.slice(0, job.indexOf("    steps:"));
+    assert.ok(/^    if: \$\{\{ vars\.DOS_APES_WEEKLY_SWEEP == 'true' \}\}$/m.test(beforeSteps),
+      "no job-level condition on the variable:\n" + beforeSteps);
+  });
+
+  test("C2: the first step fails with a clear message when ANTHROPIC_API_KEY is empty", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "weekly-quality.yml"), "utf8");
+    const steps = text.slice(text.indexOf("    steps:")).split(/\n      - /).slice(1);
+    const first = steps[0];
+    assert.ok(/ANTHROPIC_API_KEY: \$\{\{ secrets\.ANTHROPIC_API_KEY \}\}/.test(first), first);
+    assert.ok(/\[ -z "\$ANTHROPIC_API_KEY" \]/.test(first) && /exit 1/.test(first), first);
+    assert.ok(/::error::.*ANTHROPIC_API_KEY/.test(first), "no clear message: " + first);
+    assert.ok(!/uses: actions\/checkout/.test(first), "the key check is not the first step");
+  });
+
+  test("C2: the header says what it does, that every run bills the key's account, and that there is no spending cap", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "weekly-quality.yml"), "utf8");
+    const header = text.slice(0, text.indexOf("\nname:"));
+    assert.ok(header.split("\n").every((l) => l.startsWith("#")), "the header is not a comment block");
+    assert.ok(/Claude Code/.test(header) && /pull request/i.test(header), header);
+    assert.ok(/every run bills API usage to the account/i.test(header), header);
+    assert.ok(/no spending cap/i.test(header), header);
+    assert.ok(/DOS_APES_WEEKLY_SWEEP/.test(header) && /ANTHROPIC_API_KEY/.test(header), header);
+  });
+
+  test("C2: the installed weekly-quality.yml is the template with only the Node line filled in", () => {
+    const dir = project();
+    runInstaller(dir);
+    const template = fs.readFileSync(path.join(CI_DIR, "weekly-quality.yml"), "utf8");
+    assert.strictEqual(readWf(dir, "weekly-quality.yml"),
+      template.replace(cli.NODE_SETUP_PLACEHOLDER, `with: { node-version: '${MAJOR}' }`));
+  });
+
+  // ── C3 ──
+
+  test("C3: an existing workflow file is kept byte for byte, and the skip is reported", () => {
+    const mine = "name: mine\non: push\njobs: {}\n";
+    const dir = project({ ".github/workflows/post-merge-verify.yml": mine });
+    const res = runInstaller(dir);
+    assert.strictEqual(readWf(dir, "post-merge-verify.yml"), mine);
+    const out = plainOut(res);
+    assert.ok(/post-merge-verify\.yml/.test(out.split("\n").filter((l) => /already exists|kept|skipped/i.test(l)).join("\n")),
+      "the skipped file is not named:\n" + out);
+    assert.ok(fs.existsSync(wf(dir, "dependency-audit.yml")) && fs.existsSync(wf(dir, "weekly-quality.yml")),
+      "the other workflows were not installed");
+  });
+
+  test("C3: a second install changes no workflow file and reports all of them as kept", () => {
+    const dir = project();
+    runInstaller(dir);
+    for (const name of WORKFLOWS) fs.appendFileSync(wf(dir, name), "# edited by the project\n");
+    const before = WORKFLOWS.map((n) => readWf(dir, n));
+    const res = runInstaller(dir);
+    assert.deepStrictEqual(WORKFLOWS.map((n) => readWf(dir, n)), before);
+    for (const name of WORKFLOWS) assert.ok(plainOut(res).includes(name), `${name} not reported`);
+  });
+
+  test("C3: a workflow of the project's own, with another name, is left alone", () => {
+    const dir = project({ ".github/workflows/ci.yml": "name: ci\n" });
+    runInstaller(dir);
+    assert.strictEqual(readWf(dir, "ci.yml"), "name: ci\n");
+  });
+
+  test("--no-ci installs no workflow", () => {
+    const dir = project();
+    runInstaller(dir, ["--no-ci"]);
+    assert.ok(!fs.existsSync(path.join(dir, ".github")));
+  });
+});
+
 // ─── Summary ─────────────────────────────────────────────────────────────────
 
 cleanupFixtures();
