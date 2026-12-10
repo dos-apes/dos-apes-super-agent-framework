@@ -641,10 +641,36 @@ group("installer — runtimes (M-0017 D)", () => {
   const POINTER_FIRST_LINE = "> **This skill continues in other files.**";
 
   // The only paths a claude install may add to what 4.1.1 wrote.
-  const ADDED_FOR_CLAUDE = ["scripts/runtime-hook-adapter.js", "scripts/runtimes.js"];
+  // M-0017: the adapter and the registry. M-0019 A: the verification runner,
+  // the evidence-files guard and the default checks file.
+  const ADDED_FOR_CLAUDE = [
+    "scripts/runtime-hook-adapter.js",
+    "scripts/runtimes.js",
+    "scripts/verify-run.js",
+    "scripts/guard-evidence-files.sh",
+    ".dos-apes/verification.json",
+  ];
   // Files under .claude/ whose content differs from 4.1.1, and why:
   // M-0017 C2 documents the new `adjudicate` verb in both.
-  const CLAUDE_CONTENT_CHANGED = [".claude/commands/apes-mission.md", ".claude/skills/missions.md"];
+  // M-0019 A5: apes-build, apes-evidence, apes-verify and the testing and
+  // evidence-packets skills run checks through verify-run.js and describe the
+  // strict packet check; settings.json wires the evidence-files guard, allows
+  // the runner and denies writes to the log and the output files.
+  // M-0019 B: apes-codex-review and the cross-model-review skill name the
+  // per-mission review paths.
+  const CLAUDE_CONTENT_CHANGED = [
+    ".claude/commands/apes-build.md",
+    ".claude/commands/apes-codex-review.md",
+    ".claude/commands/apes-evidence.md",
+    ".claude/commands/apes-mission.md",
+    ".claude/commands/apes-verify.md",
+    ".claude/settings.README.md", // M-0019 P: the "Evidence files" section
+    ".claude/settings.json",
+    ".claude/skills/cross-model-review.md",
+    ".claude/skills/evidence-packets.md",
+    ".claude/skills/missions.md",
+    ".claude/skills/testing.md",
+  ];
 
   const sourceNames = (sub) => fs.readdirSync(path.join(REAL_FRAMEWORK_DIR, sub))
     .filter((f) => f.endsWith(".md") && f.toLowerCase() !== "readme.md")
@@ -814,7 +840,7 @@ group("installer — runtimes (M-0017 D)", () => {
   const claudeDefault = installOk(["--local"]);
   const claudeExplicit = installOk(["--local", "--runtime", "claude"]);
 
-  test("default install: the file set is 4.1.1's plus exactly the two new scripts", () => {
+  test("default install: the file set is 4.1.1's plus exactly the files added since", () => {
     const expected = [...Object.keys(MANIFEST.files), ...ADDED_FOR_CLAUDE].sort();
     assert.deepStrictEqual(tree(claudeDefault), expected);
   });
@@ -834,7 +860,7 @@ group("installer — runtimes (M-0017 D)", () => {
     }
   });
 
-  test(".claude/ content is 4.1.1's, except the two files that document `adjudicate` and the version stamp", () => {
+  test(".claude/ content is 4.1.1's, except the listed files and the version stamp", () => {
     const changed = [];
     for (const rel of Object.keys(MANIFEST.files).filter((p) => p.startsWith(".claude/"))) {
       let text = read(claudeDefault, rel);
@@ -845,7 +871,7 @@ group("installer — runtimes (M-0017 D)", () => {
       }
       if (sha(text) !== MANIFEST.files[rel]) changed.push(rel);
     }
-    assert.deepStrictEqual(changed, CLAUDE_CONTENT_CHANGED);
+    assert.deepStrictEqual(changed.sort(), CLAUDE_CONTENT_CHANGED);
   });
 
   test("CLAUDE.md is byte-identical to 4.1.1's, version stamp and project name aside", () => {
@@ -1461,6 +1487,463 @@ group("installer — runtimes (M-0017 D)", () => {
     assert.strictEqual(runtimes.RUNTIMES.claude.brainFile, "CLAUDE.md");
     assert.strictEqual(runtimes.RUNTIMES.agy.brainFile, "GEMINI.md");
     assert.throws(() => cli.nextStepsLines("greenfield", []), /at least one runtime/);
+  });
+});
+
+// ─── Installer — verification.json (M-0019 A1) ──────────────────────────────
+
+group("installer — .dos-apes/verification.json (M-0019 A1)", () => {
+  const { spawnSync } = require("child_process");
+  const cli = require("./cli.js");
+  const CLI = path.join(__dirname, "cli.js");
+  const { LEVEL_NAMES } = require("../framework/lib/review-target.js");
+
+  function project() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dos-apes-cli-vj-"));
+    tmpRoots.push(dir);
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    return dir;
+  }
+
+  function runInstaller(dir, extra = []) {
+    const res = spawnSync(process.execPath, [CLI, "--local", "--yes", "--greenfield", "--no-ci", ...extra],
+      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    assert.strictEqual(res.status, 0, `installer failed: ${res.stderr || res.stdout}`);
+    return res;
+  }
+
+  const read = (dir) => JSON.parse(fs.readFileSync(path.join(dir, ".dos-apes", "verification.json"), "utf8"));
+
+  test("the default set: names, levels and npm commands", () => {
+    const cfg = cli.defaultVerificationConfig({ packageManager: "npm", scripts: true });
+    assert.deepStrictEqual(cfg.checks, {
+      build: { level: "L0", command: "npm run build" },
+      typecheck: { level: "L1", command: "npm run typecheck" },
+      lint: { level: "L1", command: "npm run lint" },
+      "doc-drift": { level: "L1.5", command: "bash scripts/check-doc-drift.sh" },
+      test: { level: "L2", command: "npm test" },
+      coverage: { level: "L2.5", command: "bash scripts/check-coverage.sh" },
+      integration: { level: "L3", command: "npm run test:integration" },
+      audit: { level: "L5", command: "npm audit --audit-level=high" },
+      secrets: { level: "L5", command: "bash scripts/check-secrets.sh" },
+      e2e: { level: "L6", command: "npx playwright test" },
+      visual: { level: "L7", command: "npx playwright test --project=visual-regression" },
+    });
+  });
+
+  test("every default level is a level the log knows", () => {
+    for (const pm of ["npm", "pnpm", "yarn", "bun"]) {
+      const cfg = cli.defaultVerificationConfig({ packageManager: pm, scripts: true });
+      for (const [name, def] of Object.entries(cfg.checks)) {
+        assert.ok(Object.prototype.hasOwnProperty.call(LEVEL_NAMES, def.level), `${pm} ${name}: ${def.level}`);
+        assert.ok(typeof def.command === "string" && def.command.length > 0);
+      }
+    }
+  });
+
+  test("the commands follow the package manager", () => {
+    const pnpm = cli.defaultVerificationConfig({ packageManager: "pnpm", scripts: true }).checks;
+    assert.strictEqual(pnpm.build.command, "pnpm run build");
+    assert.strictEqual(pnpm.test.command, "pnpm test");
+    assert.strictEqual(pnpm.audit.command, "pnpm audit --audit-level=high");
+    const yarn = cli.defaultVerificationConfig({ packageManager: "yarn", scripts: true }).checks;
+    assert.strictEqual(yarn.lint.command, "yarn run lint");
+    const bun = cli.defaultVerificationConfig({ packageManager: "bun", scripts: true }).checks;
+    assert.strictEqual(bun.typecheck.command, "bun run typecheck");
+  });
+
+  test("without the hook scripts the script checks are left out", () => {
+    const cfg = cli.defaultVerificationConfig({ packageManager: "npm", scripts: false });
+    for (const name of ["doc-drift", "coverage", "secrets"]) assert.ok(!(name in cfg.checks), name);
+    assert.ok("build" in cfg.checks && "audit" in cfg.checks);
+  });
+
+  test("a fresh install writes it, and the installed runner accepts it", () => {
+    const dir = project();
+    const res = runInstaller(dir);
+    assert.ok(/verification\.json/.test(res.stdout), "the installer does not say it wrote the file");
+    assert.deepStrictEqual(read(dir), cli.defaultVerificationConfig({ packageManager: "npm", scripts: true }));
+    const list = spawnSync(process.execPath, [path.join(dir, "scripts", "verify-run.js"), "--list"],
+      { cwd: dir, encoding: "utf8" });
+    assert.strictEqual(list.status, 0, list.stderr);
+    assert.ok(/^build\tL0\tnpm run build$/m.test(list.stdout), list.stdout);
+  });
+
+  test("a lockfile in the project decides the package manager", () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    runInstaller(dir);
+    assert.strictEqual(read(dir).checks.build.command, "pnpm run build");
+  });
+
+  test("an existing verification.json is never overwritten", () => {
+    const dir = project();
+    fs.mkdirSync(path.join(dir, ".dos-apes"));
+    const mine = Buffer.from('{ "checks": { "build": { "level": "L0", "command": "make" } } }\n');
+    fs.writeFileSync(path.join(dir, ".dos-apes", "verification.json"), mine);
+    runInstaller(dir);
+    assert.ok(fs.readFileSync(path.join(dir, ".dos-apes", "verification.json")).equals(mine));
+  });
+
+  test("an agy-only install gets the file too", () => {
+    const dir = project();
+    runInstaller(dir, ["--runtime", "agy"]);
+    assert.ok("build" in read(dir).checks);
+  });
+
+  test("the runner and the evidence guard are in the package files whitelist", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    for (const f of ["framework/scripts/verify-run.js", "framework/scripts/guard-evidence-files.sh"]) {
+      assert.ok(pkg.files.includes(f), `missing from files: ${f}`);
+    }
+  });
+});
+
+// ─── Installer — CI workflow templates (M-0019 C) ───────────────────────────
+
+group("installer — CI workflow templates (M-0019 C)", () => {
+  const { spawnSync } = require("child_process");
+  const cli = require("./cli.js");
+  const CLI = path.join(__dirname, "cli.js");
+  const CI_DIR = path.join(REAL_FRAMEWORK_DIR, "ci");
+  const WORKFLOWS = ["dependency-audit.yml", "post-merge-verify.yml", "weekly-quality.yml"];
+  const MAJOR = process.versions.node.split(".")[0];
+
+  function project(files = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dos-apes-cli-ci-"));
+    tmpRoots.push(dir);
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    }
+    return dir;
+  }
+
+  function runInstaller(dir, extra = []) {
+    const res = spawnSync(process.execPath, [CLI, "--local", "--yes", "--greenfield", ...extra],
+      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    assert.strictEqual(res.status, 0, `installer failed: ${res.stderr || res.stdout}`);
+    return res;
+  }
+
+  const wf = (dir, name) => path.join(dir, ".github", "workflows", name);
+  const readWf = (dir, name) => fs.readFileSync(wf(dir, name), "utf8");
+  const plainOut = (res) => res.stdout.replace(/\x1b\[[0-9;]*m/g, "");
+
+  // ── C1 ──
+
+  test("C1: no shipped workflow hard-codes a Node version", () => {
+    for (const name of WORKFLOWS) {
+      const text = fs.readFileSync(path.join(CI_DIR, name), "utf8");
+      assert.ok(!/node-version:\s*['"]?\d/.test(text), `${name} pins a Node version`);
+      assert.ok(text.includes(cli.NODE_SETUP_PLACEHOLDER), `${name} has no Node placeholder for the installer`);
+    }
+  });
+
+  test("C1: the source is chosen in order: .nvmrc, .node-version, package.json engines.node, the installer's Node", () => {
+    const pick = (files) => cli.resolveNodeVersionSource(project(files), "24.19.0");
+    assert.deepStrictEqual(pick({ ".nvmrc": "22\n", ".node-version": "20\n", "package.json": '{"engines":{"node":">=18"}}' }),
+      { kind: "file", file: ".nvmrc" });
+    assert.deepStrictEqual(pick({ ".node-version": "20\n", "package.json": '{"engines":{"node":">=18"}}' }),
+      { kind: "file", file: ".node-version" });
+    assert.deepStrictEqual(pick({ "package.json": '{"engines":{"node":">=18"}}' }),
+      { kind: "file", file: "package.json" });
+    assert.deepStrictEqual(pick({ "package.json": '{"name":"x"}' }), { kind: "version", version: "24" });
+    assert.deepStrictEqual(pick({ "package.json": "{ not json" }), { kind: "version", version: "24" });
+    assert.deepStrictEqual(pick({}), { kind: "version", version: "24" });
+  });
+
+  test("C1: a project with .nvmrc gets node-version-file: .nvmrc in every workflow, and is told", () => {
+    const dir = project({ ".nvmrc": "22\n", "package.json": '{"engines":{"node":">=18"}}' });
+    const res = runInstaller(dir);
+    for (const name of WORKFLOWS) {
+      const text = readWf(dir, name);
+      assert.ok(text.includes("with: { node-version-file: '.nvmrc' }"), `${name}:\n${text}`);
+      assert.ok(!/node-version:\s/.test(text) && !text.includes(cli.NODE_SETUP_PLACEHOLDER), name);
+    }
+    assert.ok(/Node version: read from \.nvmrc/.test(plainOut(res)), plainOut(res));
+  });
+
+  test("C1: a project with .node-version gets node-version-file: .node-version", () => {
+    const dir = project({ ".node-version": "22.11.0\n" });
+    const res = runInstaller(dir);
+    for (const name of WORKFLOWS) {
+      assert.ok(readWf(dir, name).includes("with: { node-version-file: '.node-version' }"), name);
+    }
+    assert.ok(/Node version: read from \.node-version/.test(plainOut(res)));
+  });
+
+  test("C1: a project whose package.json declares engines.node gets node-version-file: package.json", () => {
+    const dir = project({ "package.json": '{"name":"x","engines":{"node":">=22"}}\n' });
+    const res = runInstaller(dir);
+    for (const name of WORKFLOWS) {
+      assert.ok(readWf(dir, name).includes("with: { node-version-file: 'package.json' }"), name);
+    }
+    assert.ok(/Node version: read from package\.json \(engines\.node\)/.test(plainOut(res)), plainOut(res));
+  });
+
+  test("C1: with none of the three, the major version of the Node running the installer", () => {
+    const dir = project({ "package.json": '{"name":"x"}\n' });
+    const res = runInstaller(dir);
+    for (const name of WORKFLOWS) {
+      assert.ok(readWf(dir, name).includes(`with: { node-version: '${MAJOR}' }`), name);
+    }
+    assert.ok(new RegExp(`Node version: ${MAJOR} \\(the Node running this installer`).test(plainOut(res)), plainOut(res));
+  });
+
+  // ── C2 ──
+
+  test("C2: an agy-only install does not get weekly-quality.yml, and is told why", () => {
+    const dir = project();
+    const res = runInstaller(dir, ["--runtime", "agy"]);
+    assert.ok(!fs.existsSync(wf(dir, "weekly-quality.yml")), "weekly-quality.yml was installed for agy alone");
+    assert.ok(fs.existsSync(wf(dir, "dependency-audit.yml")) && fs.existsSync(wf(dir, "post-merge-verify.yml")));
+    assert.ok(/weekly-quality\.yml not installed/.test(plainOut(res)), plainOut(res));
+  });
+
+  test("C2: installs that include claude get weekly-quality.yml", () => {
+    for (const extra of [[], ["--runtime", "claude"], ["--runtime", "both"], ["--runtime", "claude,agy"]]) {
+      const dir = project();
+      runInstaller(dir, extra);
+      assert.ok(fs.existsSync(wf(dir, "weekly-quality.yml")), `missing for ${extra.join(" ") || "(default)"}`);
+    }
+  });
+
+  test("C2: the job runs only when the repository variable DOS_APES_WEEKLY_SWEEP is \"true\"", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "weekly-quality.yml"), "utf8");
+    const job = text.slice(text.indexOf("  quality-sweep:"));
+    const beforeSteps = job.slice(0, job.indexOf("    steps:"));
+    assert.ok(/^    if: \$\{\{ vars\.DOS_APES_WEEKLY_SWEEP == 'true' \}\}$/m.test(beforeSteps),
+      "no job-level condition on the variable:\n" + beforeSteps);
+  });
+
+  test("C2: the first step fails with a clear message when ANTHROPIC_API_KEY is empty", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "weekly-quality.yml"), "utf8");
+    const steps = text.slice(text.indexOf("    steps:")).split(/\n      - /).slice(1);
+    const first = steps[0];
+    assert.ok(/ANTHROPIC_API_KEY: \$\{\{ secrets\.ANTHROPIC_API_KEY \}\}/.test(first), first);
+    assert.ok(/\[ -z "\$ANTHROPIC_API_KEY" \]/.test(first) && /exit 1/.test(first), first);
+    assert.ok(/::error::.*ANTHROPIC_API_KEY/.test(first), "no clear message: " + first);
+    assert.ok(!/uses: actions\/checkout/.test(first), "the key check is not the first step");
+  });
+
+  test("C2: the header says what it does, that every run bills the key's account, and that there is no spending cap", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "weekly-quality.yml"), "utf8");
+    const header = text.slice(0, text.indexOf("\nname:"));
+    assert.ok(header.split("\n").every((l) => l.startsWith("#")), "the header is not a comment block");
+    assert.ok(/Claude Code/.test(header) && /pull request/i.test(header), header);
+    assert.ok(/every run bills API usage to the account/i.test(header), header);
+    assert.ok(/no spending cap/i.test(header), header);
+    assert.ok(/DOS_APES_WEEKLY_SWEEP/.test(header) && /ANTHROPIC_API_KEY/.test(header), header);
+  });
+
+  test("C2: the installed weekly-quality.yml is the template with only the Node line filled in", () => {
+    const dir = project();
+    runInstaller(dir);
+    const template = fs.readFileSync(path.join(CI_DIR, "weekly-quality.yml"), "utf8");
+    assert.strictEqual(readWf(dir, "weekly-quality.yml"),
+      template.replace(cli.NODE_SETUP_PLACEHOLDER, `with: { node-version: '${MAJOR}' }`));
+  });
+
+  // ── F2 (CPO ruling 2026-12-10): dependency-audit.yml is off by default ──
+
+  test("F2: dependency-audit.yml runs only when the repository variable DOS_APES_DEPENDENCY_AUDIT is \"true\"", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "dependency-audit.yml"), "utf8");
+    const job = text.slice(text.indexOf("\njobs:"));
+    const beforeSteps = job.slice(0, job.indexOf("    steps:"));
+    assert.ok(/^    if: \$\{\{ vars\.DOS_APES_DEPENDENCY_AUDIT == 'true' \}\}$/m.test(beforeSteps),
+      "no job-level condition on the variable:\n" + beforeSteps);
+  });
+
+  test("F2: its header says it is known not to succeed as written, and why", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "dependency-audit.yml"), "utf8");
+    const header = text.slice(0, text.indexOf("\nname:"));
+    assert.ok(header.length > 0 && header.split("\n").every((l) => l.startsWith("#")), "the header is not a comment block");
+    assert.ok(/known not to succeed as written/i.test(header), header);
+    assert.ok(/DOS_APES_DEPENDENCY_AUDIT/.test(header), header);
+    for (const gap of [/permissions/, /git identity/, /GH_TOKEN/, /audit-report\.json/]) assert.ok(gap.test(header), String(gap));
+  });
+
+  test("F2: the installed dependency-audit.yml carries the condition and the header", () => {
+    const dir = project();
+    runInstaller(dir);
+    const text = readWf(dir, "dependency-audit.yml");
+    assert.ok(text.includes("if: ${{ vars.DOS_APES_DEPENDENCY_AUDIT == 'true' }}") && /known not to succeed/i.test(text));
+  });
+
+  test("F2: the README says both scheduled workflows are off by default and dependency-audit does not work yet", () => {
+    const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+    const ci = readme.slice(readme.indexOf("## CI Workflows (Optional)"), readme.indexOf("## Configuration"));
+    assert.ok(/both scheduled workflows are off by default/i.test(ci), "README CI section");
+    assert.ok(/DOS_APES_DEPENDENCY_AUDIT/.test(ci) && /not yet working/i.test(ci));
+  });
+
+  // ── C3 ──
+
+  test("C3: an existing workflow file is kept byte for byte, and the skip is reported", () => {
+    const mine = "name: mine\non: push\njobs: {}\n";
+    const dir = project({ ".github/workflows/post-merge-verify.yml": mine });
+    const res = runInstaller(dir);
+    assert.strictEqual(readWf(dir, "post-merge-verify.yml"), mine);
+    const out = plainOut(res);
+    assert.ok(/post-merge-verify\.yml/.test(out.split("\n").filter((l) => /already exists|kept|skipped/i.test(l)).join("\n")),
+      "the skipped file is not named:\n" + out);
+    assert.ok(fs.existsSync(wf(dir, "dependency-audit.yml")) && fs.existsSync(wf(dir, "weekly-quality.yml")),
+      "the other workflows were not installed");
+  });
+
+  test("C3: a second install changes no workflow file and reports all of them as kept", () => {
+    const dir = project();
+    runInstaller(dir);
+    for (const name of WORKFLOWS) fs.appendFileSync(wf(dir, name), "# edited by the project\n");
+    const before = WORKFLOWS.map((n) => readWf(dir, n));
+    const res = runInstaller(dir);
+    assert.deepStrictEqual(WORKFLOWS.map((n) => readWf(dir, n)), before);
+    for (const name of WORKFLOWS) assert.ok(plainOut(res).includes(name), `${name} not reported`);
+  });
+
+  test("C3: a workflow of the project's own, with another name, is left alone", () => {
+    const dir = project({ ".github/workflows/ci.yml": "name: ci\n" });
+    runInstaller(dir);
+    assert.strictEqual(readWf(dir, "ci.yml"), "name: ci\n");
+  });
+
+  test("--no-ci installs no workflow", () => {
+    const dir = project();
+    runInstaller(dir, ["--no-ci"]);
+    assert.ok(!fs.existsSync(path.join(dir, ".github")));
+  });
+});
+
+// ─── Installer — --yes asks nothing (M-0019 D) ──────────────────────────────
+
+group("installer — --yes asks nothing; a prompt at end of input exits 1 (M-0019 D)", () => {
+  const { spawnSync } = require("child_process");
+  const cli = require("./cli.js");
+  const CLI = path.join(__dirname, "cli.js");
+
+  function project(files = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dos-apes-cli-yes-"));
+    tmpRoots.push(dir);
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    }
+    return dir;
+  }
+
+  // stdin: "none" gives the installer no stdin at all; a string is piped in
+  // and then closed.
+  function runCli(dir, args, stdin = "none") {
+    const res = spawnSync(process.execPath, [CLI, ...args], {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 120000,
+      ...(stdin === "none" ? { stdio: ["ignore", "pipe", "pipe"] } : { input: stdin }),
+    });
+    res.plain = (res.stdout || "").replace(/\x1b\[[0-9;]*m/g, "");
+    return res;
+  }
+
+  const installed = (dir) => fs.existsSync(path.join(dir, ".claude", "settings.json"));
+
+  test("the rule: a project manifest or a non-empty src/ or app/ means brownfield", () => {
+    assert.strictEqual(cli.detectProjectType(project()).type, "greenfield");
+    assert.strictEqual(cli.detectProjectType(project({ "README.md": "# x\n", ".gitignore": "x\n" })).type, "greenfield");
+    for (const manifest of cli.PROJECT_MANIFESTS) {
+      const found = cli.detectProjectType(project({ [manifest]: "x\n" }));
+      assert.strictEqual(found.type, "brownfield", manifest);
+      assert.ok(found.reason.includes(manifest), found.reason);
+    }
+    assert.strictEqual(cli.detectProjectType(project({ "src/index.js": "x\n" })).type, "brownfield");
+    assert.strictEqual(cli.detectProjectType(project({ "app/page.tsx": "x\n" })).type, "brownfield");
+  });
+
+  test("the rule: an empty src/, and what an earlier install left behind, do not make a project brownfield", () => {
+    const dir = project();
+    fs.mkdirSync(path.join(dir, "src"));
+    assert.strictEqual(cli.detectProjectType(dir).type, "greenfield");
+    const again = project({ "scripts/verify-run.js": "x\n", "lib/mission-tracker.js": "x\n", "CLAUDE.md": "x\n", ".planning/PROJECT.md": "x\n" });
+    assert.strictEqual(cli.detectProjectType(again).type, "greenfield");
+  });
+
+  test("--yes with no type flag and no stdin: an empty directory installs as greenfield, and says so", () => {
+    const dir = project();
+    const res = runCli(dir, ["--local", "--yes", "--no-ci"]);
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    assert.ok(installed(dir), "nothing was installed");
+    assert.ok(/Project type: greenfield \(chosen by --yes/.test(res.plain), res.plain);
+    assert.ok(!/What type of project\?/.test(res.plain), "the installer still asked");
+    assert.ok(/\*\*Type:\*\* greenfield/.test(fs.readFileSync(path.join(dir, ".planning", "PROJECT.md"), "utf8")));
+  });
+
+  test("--yes with no type flag and no stdin: a directory with package.json installs as brownfield, and says so", () => {
+    const dir = project({ "package.json": '{"name":"x"}\n' });
+    const res = runCli(dir, ["--local", "--yes", "--no-ci"]);
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    assert.ok(installed(dir), "nothing was installed");
+    assert.ok(/Project type: brownfield \(chosen by --yes: package\.json found\)/.test(res.plain), res.plain);
+    assert.ok(!/What type of project\?/.test(res.plain));
+  });
+
+  test("--yes alone (no --local, no type, no stdin) asks nothing and installs", () => {
+    const dir = project();
+    const res = runCli(dir, ["--yes", "--no-ci"]);
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    assert.ok(installed(dir));
+    assert.ok(!/Choose \(/.test(res.plain), "a prompt was printed:\n" + res.plain);
+  });
+
+  test("--greenfield and --brownfield still decide, whatever the directory holds", () => {
+    const dir = project({ "package.json": '{"name":"x"}\n' });
+    const res = runCli(dir, ["--local", "--yes", "--greenfield", "--no-ci"]);
+    assert.strictEqual(res.status, 0);
+    assert.ok(!/chosen by --yes/.test(res.plain));
+    assert.ok(/\*\*Type:\*\* greenfield/.test(fs.readFileSync(path.join(dir, ".planning", "PROJECT.md"), "utf8")));
+  });
+
+  test("--help states the rule", () => {
+    const res = runCli(project(), ["--help"]);
+    assert.strictEqual(res.status, 0);
+    assert.ok(/brownfield when the directory already holds/.test(res.plain), res.plain);
+    for (const word of ["package.json", "src/", "app/", "greenfield"]) assert.ok(res.plain.includes(word), word);
+  });
+
+  test("without --yes and with no stdin: exit 1 with a message, nothing installed", () => {
+    const dir = project();
+    const res = runCli(dir, ["--local"]);
+    assert.strictEqual(res.status, 1, `exit ${res.status}\n${res.stdout}\n${res.stderr}`);
+    assert.ok(/input ended before/i.test(res.stderr), res.stderr);
+    assert.ok(/--yes/.test(res.stderr), "the message does not say how to run unattended: " + res.stderr);
+    assert.ok(!installed(dir));
+  });
+
+  test("input that ends part-way through the prompts: exit 1, naming the prompt that got no answer", () => {
+    const dir = project();
+    // Runtime: 1 (claude). Project type: 1 (greenfield). Then input ends.
+    const res = runCli(dir, ["--local"], "1\n1\n");
+    assert.strictEqual(res.status, 1, `exit ${res.status}\n${res.stdout}\n${res.stderr}`);
+    assert.ok(/input ended before "Project name" was answered/i.test(res.stderr), res.stderr);
+    assert.ok(!installed(dir));
+  });
+
+  test("piped answers are read in order, one per prompt", () => {
+    const dir = project();
+    // location: 1 local; runtime: 2 agy; then input ends at "What type of project?"
+    const res = runCli(dir, [], "1\n2\n");
+    assert.strictEqual(res.status, 1);
+    assert.ok(/input ended before "What type of project\?" was answered/i.test(res.stderr), res.stderr);
+  });
+
+  test("a full set of piped answers installs", () => {
+    const dir = project();
+    // runtime 1, type 2 (brownfield), name, description, product, deploy 1, testing 1
+    const res = runCli(dir, ["--local", "--no-ci"], "1\n2\nMy App\nA thing\nA web app\n1\n1\n");
+    assert.strictEqual(res.status, 0, `exit ${res.status}\n${res.stdout}\n${res.stderr}`);
+    assert.ok(installed(dir));
+    assert.ok(/^# My App/m.test(fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8")));
   });
 });
 

@@ -32,10 +32,13 @@
 //   preferInvoking(relPath, invokingRoot, projectRoot)  → absolute path
 //   trackerFor(mission)                  → MissionTracker on the copy's tree
 //   verificationLogPath(mission)         → absolute path
-//   buildVerificationRecord({ level, outcome, summary, details, durationMs })
+//   buildVerificationRecord({ level, outcome, summary, details, durationMs,
+//                             source, extra })
+//   VERIFICATION_SOURCES, entrySource(entry)  → runner | script | manual | legacy
 //   appendVerificationRecord(mission, record)           → path written
 //   resolveActiveMission({ invokingRoot, projectRoot, warn })
 //        → { id, active_source, mission, mission_source }
+//   reviewScope(missionId)               → "M-NNNN" | "adhoc"
 //   LEVEL_NAMES, PLANNING_DIR
 //
 // B1  Mission lookup: the invoking root's planning directory first, then the
@@ -504,8 +507,27 @@ function verificationLogPath(mission) {
   return path.join(mission.missions_root, mission.state, mission.id, "verification.jsonl");
 }
 
-function buildVerificationRecord({ level, outcome, summary, details, durationMs } = {}) {
-  return {
+// Who wrote a verification entry (M-0019 A3):
+//   runner  verify-run.js ran the check and derived the outcome from its
+//           exit code
+//   script  codex-review.js recording the L8 review it ran. The label is not
+//           evidence: evidence-packet.js checks the entry against the review
+//           file
+//   manual  log-verification.js: the caller's claim. That includes a check
+//           script (check-*.sh) run outside the runner
+// An entry with no source field predates the field and is read as "legacy".
+const VERIFICATION_SOURCES = Object.freeze(["runner", "script", "manual"]);
+
+// The source of an entry as read back from a log.
+function entrySource(entry) {
+  const s = entry && entry.source;
+  return VERIFICATION_SOURCES.includes(s) ? s : "legacy";
+}
+
+// `extra` holds the runner's own fields (check, command, exit_code, ...).
+// It cannot replace a base field.
+function buildVerificationRecord({ level, outcome, summary, details, durationMs, source, extra } = {}) {
+  const record = {
     timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
     level,
     level_name: LEVEL_NAMES[level],
@@ -514,6 +536,13 @@ function buildVerificationRecord({ level, outcome, summary, details, durationMs 
     details: details || {},
     summary,
   };
+  if (VERIFICATION_SOURCES.includes(source)) record.source = source;
+  if (extra && typeof extra === "object") {
+    for (const key of Object.keys(extra)) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) record[key] = extra[key];
+    }
+  }
+  return record;
 }
 
 // Appends one JSONL record to the mission's own companion directory. Throws
@@ -523,6 +552,14 @@ function appendVerificationRecord(mission, record) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, JSON.stringify(record) + "\n");
   return file;
+}
+
+// The directory a mission's L8 reviews are kept under, inside
+// .dos-apes/codex-reviews/: the mission id, or "adhoc" for a review that
+// names no mission (M-0019 B). Anything that is not exactly M-NNNN is adhoc,
+// so the value is always one safe path segment.
+function reviewScope(missionId) {
+  return typeof missionId === "string" && /^M-\d{4}$/.test(missionId) ? missionId : "adhoc";
 }
 
 function readActiveMissionId(root) {
@@ -574,7 +611,10 @@ module.exports = {
   preferInvoking,
   trackerFor,
   verificationLogPath,
+  VERIFICATION_SOURCES,
+  entrySource,
   buildVerificationRecord,
   appendVerificationRecord,
   resolveActiveMission,
+  reviewScope,
 };

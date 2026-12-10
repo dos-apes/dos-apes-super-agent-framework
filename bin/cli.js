@@ -67,22 +67,81 @@ ${c.cyan}╔══════════════════════�
 
 // ─── Prompt Helper ──────────────────────────────────────────────────────────
 
-function createPrompt() {
-  return readline.createInterface({
+// One readline interface for the whole run, with the lines it has read
+// queued. A new interface per question (how this worked before 4.3.0) loses
+// piped input: the first interface reads ahead and the next one never sees
+// those lines.
+const promptState = { rl: null, lines: [], waiter: null, ended: false };
+
+function openPrompt() {
+  if (promptState.rl) return;
+  const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
+    terminal: process.stdin.isTTY === true,
+  });
+  rl.on("line", (line) => {
+    if (promptState.waiter) {
+      const deliver = promptState.waiter;
+      promptState.waiter = null;
+      deliver(line);
+    } else {
+      promptState.lines.push(line);
+    }
+  });
+  rl.on("close", () => {
+    promptState.ended = true;
+    if (promptState.waiter) {
+      const deliver = promptState.waiter;
+      promptState.waiter = null;
+      deliver(null);
+    }
+  });
+  promptState.rl = rl;
+}
+
+// Called once the last question has been answered, so stdin no longer keeps
+// the process alive.
+function closePrompt() {
+  if (promptState.rl) {
+    promptState.rl.close();
+    promptState.rl = null;
+  }
+}
+
+// A prompt that reaches end of input stops the installer with exit 1
+// (M-0019 D). Every prompt comes before the first file is written, so
+// nothing has been installed at that point. Before 4.3.0 the process simply
+// ran out of work here and exited 0 having installed nothing.
+function endOfInput(label) {
+  process.stdout.write("\n");
+  console.error(
+    `${c.red}  Input ended before "${label}" was answered. Nothing was installed.${c.reset}\n` +
+    "  To install without prompts, pass --yes. Add --greenfield or --brownfield to choose the\n" +
+    "  project type yourself, and --local or --global to choose where it goes."
+  );
+  process.exit(1);
+}
+
+// Prints `text` and resolves with the next line of input.
+function readAnswer(label, text) {
+  openPrompt();
+  process.stdout.write(text);
+  return new Promise((resolve) => {
+    const deliver = (line) => {
+      if (line === null) endOfInput(label);
+      else resolve(line);
+    };
+    if (promptState.lines.length > 0) deliver(promptState.lines.shift());
+    else if (promptState.ended) deliver(null);
+    else promptState.waiter = deliver;
   });
 }
 
 async function ask(question, defaultValue = "") {
-  const rl = createPrompt();
   const suffix = defaultValue ? ` ${c.dim}(${defaultValue})${c.reset}` : "";
-  return new Promise((resolve) => {
-    rl.question(`${c.white}  ${question}${suffix}: ${c.reset}`, (answer) => {
-      rl.close();
-      resolve(answer.trim() || defaultValue);
-    });
-  });
+  const answer = await readAnswer(question, `${c.white}  ${question}${suffix}: ${c.reset}`);
+  return answer.trim() || defaultValue;
 }
 
 async function askChoice(question, options) {
@@ -92,18 +151,9 @@ async function askChoice(question, options) {
   });
   console.log();
 
-  const rl = createPrompt();
-  return new Promise((resolve) => {
-    rl.question(`${c.white}  Choose (1-${options.length}): ${c.reset}`, (answer) => {
-      rl.close();
-      const idx = parseInt(answer, 10) - 1;
-      if (idx >= 0 && idx < options.length) {
-        resolve(options[idx].value);
-      } else {
-        resolve(options[0].value); // default to first
-      }
-    });
-  });
+  const answer = await readAnswer(question, `${c.white}  Choose (1-${options.length}): ${c.reset}`);
+  const idx = parseInt(answer, 10) - 1;
+  return idx >= 0 && idx < options.length ? options[idx].value : options[0].value; // default to first
 }
 
 async function askMultiChoice(question, options) {
@@ -113,17 +163,47 @@ async function askMultiChoice(question, options) {
   });
   console.log();
 
-  const rl = createPrompt();
-  return new Promise((resolve) => {
-    rl.question(`${c.white}  Choose (comma-separated, e.g. 1,3): ${c.reset}`, (answer) => {
-      rl.close();
-      const indices = answer.split(",").map(s => parseInt(s.trim(), 10) - 1);
-      const selected = indices
-        .filter(i => i >= 0 && i < options.length)
-        .map(i => options[i].value);
-      resolve(selected.length > 0 ? selected : [options[0].value]);
-    });
-  });
+  const answer = await readAnswer(question, `${c.white}  Choose (comma-separated, e.g. 1,3): ${c.reset}`);
+  const indices = answer.split(",").map(s => parseInt(s.trim(), 10) - 1);
+  const selected = indices
+    .filter(i => i >= 0 && i < options.length)
+    .map(i => options[i].value);
+  return selected.length > 0 ? selected : [options[0].value];
+}
+
+// ─── Project type under --yes (M-0019 D) ────────────────────────────────────
+
+// A file that says "there is a project here already".
+const PROJECT_MANIFESTS = Object.freeze([
+  "package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml",
+  "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "composer.json",
+]);
+// Source directories that count when they hold at least one entry. lib/ and
+// scripts/ are not in the list: the framework installs both itself.
+const PROJECT_SOURCE_DIRS = Object.freeze(["src", "app"]);
+
+/**
+ * The project type --yes chooses when neither --greenfield nor --brownfield
+ * is given: brownfield when the directory already holds a project manifest
+ * (PROJECT_MANIFESTS) or a non-empty src/ or app/ directory, otherwise
+ * greenfield. Returns { type, reason }.
+ */
+function detectProjectType(dir) {
+  for (const name of PROJECT_MANIFESTS) {
+    try {
+      if (fs.statSync(path.join(dir, name)).isFile()) return { type: "brownfield", reason: `${name} found` };
+    } catch (_) {
+      /* not there */
+    }
+  }
+  for (const name of PROJECT_SOURCE_DIRS) {
+    try {
+      if (fs.readdirSync(path.join(dir, name)).length > 0) return { type: "brownfield", reason: `${name}/ is not empty` };
+    } catch (_) {
+      /* not a directory */
+    }
+  }
+  return { type: "greenfield", reason: "no project manifest and no src/ or app/ files found" };
 }
 
 // ─── File Operations ────────────────────────────────────────────────────────
@@ -183,6 +263,143 @@ function copyDir(src, dest, label) {
   }
 
   return count;
+}
+
+// ─── CI workflow templates (M-0019 C) ───────────────────────────────────────
+
+// The line every template in framework/ci/ carries where setup-node's input
+// goes. No template names a Node version; the installer fills this in.
+const NODE_SETUP_PLACEHOLDER = "with: { node-version: '__DOS_APES_NODE_VERSION__' }";
+
+// Workflows that need Claude Code in CI. Installed only when the runtime set
+// includes claude. weekly-quality.yml runs `claude-code -p` and reads
+// CLAUDE.md; an agy-only project has neither. There is no agy equivalent:
+// headless agy in GitHub Actions has not been measured.
+const CLAUDE_ONLY_WORKFLOWS = Object.freeze(["weekly-quality.yml"]);
+
+/**
+ * Where an installed workflow gets its Node version (C1), in this order:
+ *   1. .nvmrc or .node-version in the project  → node-version-file: <file>
+ *   2. package.json that declares engines.node → node-version-file: package.json
+ *   3. the major version of the Node running the installer → node-version: 'N'
+ * Returns { kind: "file", file } or { kind: "version", version }.
+ */
+function resolveNodeVersionSource(projectDir, nodeVersion = process.versions.node) {
+  for (const file of [".nvmrc", ".node-version"]) {
+    try {
+      if (fs.statSync(path.join(projectDir, file)).isFile()) return { kind: "file", file };
+    } catch (_) {
+      /* not there */
+    }
+  }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectDir, "package.json"), "utf8"));
+    const engine = pkg && pkg.engines && pkg.engines.node;
+    if (typeof engine === "string" && engine.trim() !== "") return { kind: "file", file: "package.json" };
+  } catch (_) {
+    /* no package.json, or not JSON */
+  }
+  return { kind: "version", version: String(nodeVersion).split(".")[0] };
+}
+
+function nodeSetupLine(source) {
+  return source.kind === "file"
+    ? `with: { node-version-file: '${source.file}' }`
+    : `with: { node-version: '${source.version}' }`;
+}
+
+function describeNodeSource(source) {
+  if (source.kind === "version") {
+    return `Node version: ${source.version} (the Node running this installer; the project has no .nvmrc, .node-version or engines.node)`;
+  }
+  return `Node version: read from ${source.file}${source.file === "package.json" ? " (engines.node)" : ""}`;
+}
+
+/**
+ * Install the workflow templates in `srcDir` into `destDir` (C1–C3).
+ *   - The Node placeholder is filled from resolveNodeVersionSource.
+ *   - A workflow in CLAUDE_ONLY_WORKFLOWS is left out unless `runtimeIds`
+ *     includes "claude".
+ *   - A file that already exists in `destDir` is never overwritten.
+ * Returns { written, skipped, excluded, node } (file names, sorted).
+ */
+function installWorkflows({ srcDir, destDir, projectDir, runtimeIds, nodeVersion } = {}) {
+  const node = resolveNodeVersionSource(projectDir, nodeVersion);
+  const out = { written: [], skipped: [], excluded: [], node };
+  if (!fs.existsSync(srcDir)) return out;
+  const forClaude = Array.isArray(runtimeIds) && runtimeIds.includes("claude");
+  const names = fs.readdirSync(srcDir, { withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => e.name)
+    .sort();
+  for (const name of names) {
+    if (CLAUDE_ONLY_WORKFLOWS.includes(name) && !forClaude) {
+      out.excluded.push(name);
+      continue;
+    }
+    const dest = path.join(destDir, name);
+    if (fs.existsSync(dest)) {
+      out.skipped.push(name);
+      continue;
+    }
+    fs.mkdirSync(destDir, { recursive: true });
+    const text = stripCarriageReturns(fs.readFileSync(path.join(srcDir, name)))
+      .toString("utf8")
+      .split(NODE_SETUP_PLACEHOLDER)
+      .join(nodeSetupLine(node));
+    fs.writeFileSync(dest, text);
+    out.written.push(name);
+  }
+  return out;
+}
+
+// ─── Verification checks (M-0019 A1) ────────────────────────────────────────
+
+// The package manager a lockfile in `dir` names, or null.
+function detectPackageManager(dir) {
+  if (fs.existsSync(path.join(dir, "bun.lockb")) || fs.existsSync(path.join(dir, "bun.lock"))) return "bun";
+  if (fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) return "pnpm";
+  if (fs.existsSync(path.join(dir, "yarn.lock"))) return "yarn";
+  if (fs.existsSync(path.join(dir, "package-lock.json"))) return "npm";
+  return null;
+}
+
+/**
+ * The content of a new .dos-apes/verification.json: the named checks
+ * scripts/verify-run.js will run, each with its pyramid level and command.
+ *
+ * The set and the levels are the ones the framework already documents:
+ * apes-verify.md STEP 1 and STEP 2 (build, typecheck, lint, test, coverage,
+ * integration, audit, secrets, e2e, visual) and the testing skill's pyramid
+ * (doc-drift, L1.5). L0.5 and L8 are written by their own scripts and L4 has
+ * no command, so none of the three is a check here.
+ *
+ *   opts.packageManager  npm | pnpm | yarn | bun (default npm)
+ *   opts.scripts         false when scripts/ was not installed (--no-hooks):
+ *                        the three check-*.sh checks are then left out
+ */
+function defaultVerificationConfig({ packageManager = "npm", scripts = true } = {}) {
+  const pm = ["npm", "pnpm", "yarn", "bun"].includes(packageManager) ? packageManager : "npm";
+  const run = `${pm} run`;
+  const audit = {
+    npm: "npm audit --audit-level=high",
+    pnpm: "pnpm audit --audit-level=high",
+    yarn: "yarn audit --level high",
+    bun: "bun audit --audit-level=high",
+  }[pm];
+  const checks = {};
+  checks.build = { level: "L0", command: `${run} build` };
+  checks.typecheck = { level: "L1", command: `${run} typecheck` };
+  checks.lint = { level: "L1", command: `${run} lint` };
+  if (scripts) checks["doc-drift"] = { level: "L1.5", command: "bash scripts/check-doc-drift.sh" };
+  checks.test = { level: "L2", command: pm === "bun" ? "bun run test" : `${pm} test` };
+  if (scripts) checks.coverage = { level: "L2.5", command: "bash scripts/check-coverage.sh" };
+  checks.integration = { level: "L3", command: `${run} test:integration` };
+  checks.audit = { level: "L5", command: audit };
+  if (scripts) checks.secrets = { level: "L5", command: "bash scripts/check-secrets.sh" };
+  checks.e2e = { level: "L6", command: "npx playwright test" };
+  checks.visual = { level: "L7", command: "npx playwright test --project=visual-regression" };
+  return { checks };
 }
 
 function ensureDir(dirPath) {
@@ -936,7 +1153,15 @@ ${c.bold}Usage:${c.reset}
 ${c.bold}Flags:${c.reset}
   --greenfield      New project (skip prompt)
   --brownfield      Existing project (skip prompt)
-  --yes, -y         Accept all defaults
+  --yes, -y         Accept all defaults and ask nothing. Without --local or
+                    --global: this project. Without --greenfield or
+                    --brownfield: brownfield when the directory already holds
+                    a project manifest (package.json, pyproject.toml,
+                    requirements.txt, go.mod, Cargo.toml, pom.xml,
+                    build.gradle, build.gradle.kts, Gemfile, composer.json)
+                    or a non-empty src/ or app/ directory; otherwise
+                    greenfield. The choice is printed.
+                    A prompt that reaches the end of its input exits 1.
   --runtime <list>  Agent runtime(s) to install for: claude (default), agy,
                     or both. A comma list works too: --runtime claude,agy
   --no-hooks        Skip hook scripts installation
@@ -998,6 +1223,13 @@ ${c.bold}Optional:${c.reset}
     installBase = process.cwd();
     scope = "local";
     announce("locally");
+  } else if (flags.yes) {
+    // --yes asks nothing: the default location is this project.
+    claudeDir = path.join(process.cwd(), ".claude");
+    installBase = process.cwd();
+    scope = "local";
+    announce("locally");
+    print(`  Install location: this project (chosen by --yes; pass --global for ~/)`, c.dim);
   } else {
     const location = await askChoice("Where should the framework be installed?", [
       { value: "local", label: "This project", desc: "./.claude/ — recommended" },
@@ -1041,6 +1273,11 @@ ${c.bold}Optional:${c.reset}
     projectType = "greenfield";
   } else if (flags.brownfield) {
     projectType = "brownfield";
+  } else if (flags.yes) {
+    // --yes asks nothing (M-0019 D): the directory decides.
+    const detected = detectProjectType(process.cwd());
+    projectType = detected.type;
+    print(`  Project type: ${projectType} (chosen by --yes: ${detected.reason})`, c.dim);
   } else {
     projectType = await askChoice("What type of project?", [
       { value: "greenfield", label: "Greenfield", desc: "New project from PRD" },
@@ -1165,6 +1402,9 @@ ${c.bold}Optional:${c.reset}
     config.deployTarget = "docker";
     config.testingStrategy = ["localhost"];
   }
+
+  // Every question has been asked. Nothing is written before this point.
+  closePrompt();
 
   // ═══════════════════════════════════════════════════════════════════════════
   // INSTALL
@@ -1628,6 +1868,25 @@ _Add requirements here or run /apes-build with a PRD._
     }
   }
 
+  // ── 8b-3. Verification checks (.dos-apes/verification.json) ──
+  // The named checks scripts/verify-run.js runs. Written only when absent:
+  // a project's own checks are never overwritten.
+  {
+    const dest = path.join(dosApesDir, "verification.json");
+    if (!fs.existsSync(dest)) {
+      const pm = detectPackageManager(installBase) || config.packageManager || "npm";
+      const verification = defaultVerificationConfig({ packageManager: pm, scripts: !flags.noHooks });
+      fs.writeFileSync(dest, JSON.stringify(verification, null, 2) + "\n");
+      printStep(
+        "Verification",
+        `verification.json → .dos-apes/ (${Object.keys(verification.checks).length} checks for scripts/verify-run.js, ${pm})`
+      );
+      totalFiles += 1;
+    } else {
+      printSkip("Verification", ".dos-apes/verification.json already exists — preserved");
+    }
+  }
+
   if (codexCount > 0) {
     printStep("Codex L8", `${codexCount} files → .dos-apes/ (disabled by default)`);
     totalFiles += codexCount;
@@ -1658,10 +1917,23 @@ _Add requirements here or run /apes-build with a PRD._
     const ciSrc = path.join(FRAMEWORK_DIR, "ci");
     if (fs.existsSync(ciSrc)) {
       const ciDest = path.join(installBase, ".github", "workflows");
-      const ciCount = copyDir(ciSrc, ciDest, "ci");
-      if (ciCount > 0) {
-        printStep("CI", `${ciCount} workflow templates → .github/workflows/`);
-        totalFiles += ciCount;
+      const ci = installWorkflows({
+        srcDir: ciSrc,
+        destDir: ciDest,
+        projectDir: installBase,
+        runtimeIds: chosenRuntimes,
+      });
+      if (ci.written.length > 0) {
+        printStep("CI", `${ci.written.length} workflow template${ci.written.length === 1 ? "" : "s"} → .github/workflows/ (${ci.written.join(", ")})`);
+        print(`    ${c.dim}↳ ${describeNodeSource(ci.node)}${c.reset}`);
+        totalFiles += ci.written.length;
+      }
+      // An existing workflow file is never overwritten.
+      for (const name of ci.skipped) {
+        printSkip("CI", `.github/workflows/${name} already exists — kept as it is, not overwritten`);
+      }
+      for (const name of ci.excluded) {
+        printSkip("CI", `${name} not installed — it runs Claude Code, and this install is for agy only`);
       }
     }
   } else {
@@ -1811,4 +2083,15 @@ module.exports = {
   copyDir,
   // M-0018 B
   nextStepsLines,
+  // M-0019 D
+  PROJECT_MANIFESTS,
+  detectProjectType,
+  // M-0019 C
+  NODE_SETUP_PLACEHOLDER,
+  CLAUDE_ONLY_WORKFLOWS,
+  resolveNodeVersionSource,
+  installWorkflows,
+  // M-0019 A1
+  defaultVerificationConfig,
+  detectPackageManager,
 };

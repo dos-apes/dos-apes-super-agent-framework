@@ -63,6 +63,16 @@ for example `git commit -m "docs: explain why npm publish is denied"`.
 (e.g. `"docs: explain why publishing to npm is denied"`) and retry. This
 trade-off is intentional: a backstop must never undermatch.
 
+## Evidence files
+
+`Edit` and `Write` are denied on `**/verification.jsonl` and on a mission's
+`verification/` directory, and `scripts/guard-evidence-files.sh` (PreToolUse,
+through `run-hook.js --blocking`) blocks the same paths after resolving them,
+so `..`, a trailing dot or a symlinked parent does not get around it. Those
+files are written by `scripts/verify-run.js`. This stops a hand-edit through
+the file tools; it does not stop a shell command, which is why the L8 review
+and a clean-clone re-run exist.
+
 ## Windows: Git Bash and hooks
 
 Claude Code executes hook commands through Git Bash natively on Windows (per

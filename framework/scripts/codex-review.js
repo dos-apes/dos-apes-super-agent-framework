@@ -68,7 +68,7 @@
 //   7. Classify any failure (see FAILURE KINDS), let the adapter read the
 //      review, run the shared validator, filter findings against skip_paths.
 //   8. Write the review record to --out (or
-//      .dos-apes/codex-reviews/<stamp>.json), append an L8 entry to the
+//      .dos-apes/codex-reviews/<mission-id | adhoc>/<stamp>.json), append an L8 entry to the
 //      reviewed mission's own verification log and update its codex block
 //      — on the mission copy step 2 found, never on another checkout's or
 //      on whichever mission is active — and print the record to stdout.
@@ -892,9 +892,14 @@ function invokeReviewer({ adapter, settings, prompt, schema, schemaPath = SCHEMA
 
 // ─── Output paths ───────────────────────────────────────────────────────────
 
-function defaultOutPath() {
+// .dos-apes/codex-reviews/<mission-id | adhoc>/<stamp>.json (M-0019 B): one
+// directory per mission, so one mission's review never lands on another's.
+function defaultOutPath(missionId) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return path.join(REVIEWS_DIR, `${stamp}.json`);
+  const dir = path.join(REVIEWS_DIR, reviewTarget.reviewScope(missionId));
+  let file = path.join(dir, `${stamp}.json`);
+  for (let n = 2; fs.existsSync(file); n++) file = path.join(dir, `${stamp}-${n}.json`);
+  return file;
 }
 
 // ─── Mission verification log ───────────────────────────────────────────────
@@ -932,7 +937,7 @@ function logMissionVerification(mission, review, outputPath) {
 
   reviewTarget.appendVerificationRecord(
     mission,
-    reviewTarget.buildVerificationRecord({ level: "L8", outcome, summary, details })
+    reviewTarget.buildVerificationRecord({ level: "L8", outcome, summary, details, source: "script" })
   );
 }
 
@@ -1311,7 +1316,7 @@ function main() {
     prompt_chars: prompt.length,
   });
 
-  const outPath = args.out ? path.resolve(PROJECT_ROOT, args.out) : defaultOutPath();
+  const outPath = args.out ? path.resolve(PROJECT_ROOT, args.out) : defaultOutPath(args.mission);
   try {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, JSON.stringify(review.data, null, 2));

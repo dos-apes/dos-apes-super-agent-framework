@@ -137,7 +137,7 @@ Findings (2):
   · low · src/api/users.ts:47-49 · "id" parameter shadows outer scope; consider userId
   · low · src/api/users.ts:104    · function returns undefined implicitly; add explicit return type
 
-Result saved to .dos-apes/codex-reviews/2026-05-01T16-30-12-345Z.json
+Result saved to .dos-apes/codex-reviews/M-0042/2026-05-01T16-30-12-345Z.json
 ```
 
 ### Example output (single-shot, findings)
@@ -167,7 +167,7 @@ Invoke `scripts/codex-review-loop.js`. The loop will:
 1. Run `codex-review.js` (iteration 1).
 2. If verdict is `accept` or there are no findings → terminate `accepted`.
 3. If only low/medium findings → terminate `partial-success`.
-4. Otherwise write a feedback packet to `.dos-apes/codex-reviews/iteration-N/feedback.json` and spawn Claude Code with the `cross-model-review` skill loaded to address high/critical findings.
+4. Otherwise write a feedback packet to `.dos-apes/codex-reviews/<mission-id>/<run stamp>/iteration-N/feedback.json` (`adhoc` in place of the mission id when no mission is named; `review.json` for the same iteration sits beside it) and spawn Claude Code with the `cross-model-review` skill loaded to address high/critical findings.
 5. Re-review. Repeat up to `max_iterations` (default 3).
 
 ```bash

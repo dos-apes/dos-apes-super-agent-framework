@@ -36,10 +36,16 @@ echo "Generating evidence packet for $MISSION_ID..."
 node scripts/evidence-packet.js generate "$MISSION_ID"
 ```
 
-The generator prints two `evidence-packet:` lines on success — the output
-path and a one-line summary (entry count, screenshot count, auto-review
-present/absent). Non-zero exit means a required verification level didn't
-pass; the message lists which one(s).
+The generator prints three `evidence-packet:` lines on success: the output
+path, a one-line summary (entry count, screenshot count, auto-review
+present/absent) and how many log entries are verified and unverified.
+Non-zero exit means a required verification level didn't pass; the message
+lists which one(s).
+
+The cover sheet marks every log entry verified or unverified and says whether
+a strict check would pass. `/apes-build` runs the generator with `--strict`,
+which also exits non-zero when a `pass` entry is unverified; see
+`.claude/skills/evidence-packets.md`.
 
 ## Show the cover sheet
 

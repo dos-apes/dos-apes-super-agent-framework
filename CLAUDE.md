@@ -106,6 +106,7 @@ Work on this repo is gated by the maintainer at every step. When executing missi
 
 - **Present diffs and stop.** After completing a task (or a gate within a mission), show the resulting diff and stop. Do not roll forward into the next task on your own.
 - **Commit only on explicit approval.** A diff being shown is not approval to commit. Wait for the maintainer to explicitly approve before running `git commit`.
+- **A mission brief can lift the first two rules for its mission.** A brief that says to run end to end overrides "present diffs and stop" and "commit only on explicit approval" for that mission: the builder commits on the mission branch as the brief directs, pushes the branch and opens the pull request. Merging, tagging and publishing stay with the maintainer in every case.
 - **Handoff steps one at a time.** When walking the maintainer through manual steps (e.g. PR creation, merges, publishing), give one step, wait for confirmation it's done, then give the next — not a full list up front.
 - **`main` is PR-only.** Never commit directly to `main`. All changes land via a branch and pull request.
 - **Merged mission branches stay on origin; pruning is a maintainer decision.** A squash-merge collapses the mission's commit trail into one commit on `main`, so the branch is the only place its cited SHAs (workpad entries, incident write-ups) resolve as browsable history. `delete_branch_on_merge` is kept `false` on the repo to enforce this; if a merge deletes a branch anyway, re-push it from the local ref.
