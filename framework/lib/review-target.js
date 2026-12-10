@@ -38,6 +38,7 @@
 //   appendVerificationRecord(mission, record)           → path written
 //   resolveActiveMission({ invokingRoot, projectRoot, warn })
 //        → { id, active_source, mission, mission_source }
+//   reviewScope(missionId)               → "M-NNNN" | "adhoc"
 //   LEVEL_NAMES, PLANNING_DIR
 //
 // B1  Mission lookup: the invoking root's planning directory first, then the
@@ -551,6 +552,14 @@ function appendVerificationRecord(mission, record) {
   return file;
 }
 
+// The directory a mission's L8 reviews are kept under, inside
+// .dos-apes/codex-reviews/: the mission id, or "adhoc" for a review that
+// names no mission (M-0019 B). Anything that is not exactly M-NNNN is adhoc,
+// so the value is always one safe path segment.
+function reviewScope(missionId) {
+  return typeof missionId === "string" && /^M-\d{4}$/.test(missionId) ? missionId : "adhoc";
+}
+
 function readActiveMissionId(root) {
   let text;
   try {
@@ -605,4 +614,5 @@ module.exports = {
   buildVerificationRecord,
   appendVerificationRecord,
   resolveActiveMission,
+  reviewScope,
 };

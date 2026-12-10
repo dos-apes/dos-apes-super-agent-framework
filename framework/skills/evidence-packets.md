@@ -33,6 +33,7 @@ The output location is anchored to `review/` regardless of the mission's *curren
 ├── diff-stats.txt        ← `git diff --stat` against main
 ├── diff.patch            ← Full diff
 ├── auto-review.md        ← Most recent L0.5 auto-review (if any)
+├── codex-review.json     ← The L8 review at codex.last_review_path (if recorded)
 ├── screenshots/          ← L7 visual artifacts (if any)
 ├── verification/         ← Output files of the checks the runner ran (if any)
 └── verification-status.json  ← Every log entry marked verified or unverified
@@ -73,6 +74,10 @@ An entry is superseded, and no longer counts, only when something later covers t
 ### `diff-stats.txt` and `diff.patch`
 
 Computed against the merge-base of the mission branch and the integration branch: `integration_branch` in `.dos-apes/project-config.json` (default `main`), the local branch when it exists, otherwise `origin/<branch>`. The diff is what would land on the integration branch if the mission branch were merged today — not the commit-by-commit history. Reviewers focus on the net change; commit history lives in git for spelunking.
+
+### `codex-review.json`
+
+A copy of the review file the mission's `codex.last_review_path` names: the reviewer's verdict, findings and provenance for the latest L8 run. The file is copied only when it is plainly a review: a relative path inside the project, a regular file (not a symlink), and a JSON object. When the mission records a path and the file is not there, or is not one of those, the packet holds no `codex-review.json` and the cover sheet says why under "Adversarial review (L8)". A mission with no `codex.last_review_path` has no L8 review to include.
 
 ### `auto-review.md`
 

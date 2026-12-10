@@ -205,12 +205,46 @@ function terminal(payload) {
 
 // ─── codex-review.js invocation ─────────────────────────────────────────────
 
+// ─── Where a run's files go (M-0019 B) ──────────────────────────────────────
+//
+//   .dos-apes/codex-reviews/<mission-id | adhoc>/<run stamp>/iteration-N/
+//
+// One directory per mission and, under it, one per run of this loop. Before
+// 4.3.0 every run wrote to codex-reviews/iteration-N/, so a later mission's
+// review replaced the file an earlier mission's codex.last_review_path named.
+
+function runStamp(date = new Date()) {
+  return date.toISOString().replace(/[:.]/g, "-");
+}
+
+function reviewRunDir({ reviewsDir = REVIEWS_DIR, mission, stamp } = {}) {
+  return path.join(reviewsDir, reviewTarget.reviewScope(mission), stamp);
+}
+
+function iterationDir(runDir, iteration) {
+  return path.join(runDir, `iteration-${iteration}`);
+}
+
+// This process's run directory: chosen once, on first use, and never one
+// that already exists.
+let RUN_DIR = null;
+function currentRunDir(mission) {
+  if (RUN_DIR) return RUN_DIR;
+  const stamp = runStamp();
+  let dir = reviewRunDir({ mission, stamp });
+  for (let n = 2; fs.existsSync(dir); n++) {
+    dir = reviewRunDir({ mission, stamp: `${stamp}-${n}` });
+  }
+  RUN_DIR = dir;
+  return RUN_DIR;
+}
+
 function invokeReview({ base, mission, iteration }) {
   if (!fs.existsSync(REVIEW_SCRIPT)) {
     return { error: `scripts/codex-review.js not found at ${REVIEW_SCRIPT}` };
   }
 
-  const iterDir = path.join(REVIEWS_DIR, `iteration-${iteration}`);
+  const iterDir = iterationDir(currentRunDir(mission), iteration);
   fs.mkdirSync(iterDir, { recursive: true });
   const reviewPath = path.join(iterDir, "review.json");
 
@@ -254,7 +288,7 @@ function filterBySeverity(findings, severities) {
 // ─── Feedback packet ────────────────────────────────────────────────────────
 
 function writeFeedbackPacket({ iteration, review, filtered, base, mission }) {
-  const iterDir = path.join(REVIEWS_DIR, `iteration-${iteration}`);
+  const iterDir = iterationDir(currentRunDir(mission), iteration);
   fs.mkdirSync(iterDir, { recursive: true });
   const packetPath = path.join(iterDir, "feedback.json");
 
@@ -1101,6 +1135,10 @@ module.exports = {
   workpadEntryForTerminal,
   finalReviewPath,
   relativizeReviewPath,
+  // Per-mission review paths (M-0019 B).
+  runStamp,
+  reviewRunDir,
+  iterationDir,
   // Side-effect orchestration — accept opts.tracker / opts.projectRoot.
   recordTerminalSideEffects,
   recordCodexState,

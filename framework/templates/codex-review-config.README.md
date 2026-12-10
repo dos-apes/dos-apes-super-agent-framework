@@ -211,8 +211,22 @@ worktree scratch space. Add language-specific generated directories (e.g.
 
 ## Review records
 
-Each completed review is written to `.dos-apes/codex-reviews/` (or `--out`)
-and printed to stdout. Beside the reviewer's own fields (`verdict`,
+Each completed review is written under `.dos-apes/codex-reviews/` (or to
+`--out`) and printed to stdout. Reviews are kept per mission, so one
+mission's review never replaces another's:
+
+| Written by | Path |
+|---|---|
+| `codex-review.js` (no `--out`) | `.dos-apes/codex-reviews/<mission-id>/<stamp>.json` |
+| `codex-review-loop.js` | `.dos-apes/codex-reviews/<mission-id>/<run stamp>/iteration-N/review.json` (and `feedback.json`) |
+
+`adhoc` stands in for the mission id when no mission is named. The mission's
+`codex.last_review_path` holds the relative path of its latest review, and the
+evidence packet copies that file as `codex-review.json`. Reviews written
+before 4.3.0 (`codex-reviews/<stamp>.json`, `codex-reviews/iteration-N/`) are
+left where they are.
+
+ Beside the reviewer's own fields (`verdict`,
 `confidence`, `summary`, `findings`) every record carries:
 
 | Field             | Meaning                                                            |

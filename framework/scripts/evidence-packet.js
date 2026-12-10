@@ -24,6 +24,9 @@
 //                        .dos-apes/project-config.json (default "main"), local
 //                        branch first, then origin/<branch> (M-0014 A2)
 //   auto-review.md       (copy of most recent L0.5 auto-review, if any)
+//   codex-review.json    (copy of the L8 review at codex.last_review_path, if
+//                        the mission records one; a missing file is reported
+//                        in summary.md and on stderr, M-0019 B)
 //   screenshots/         (copy of L7 artifacts, if present)
 //   verification/        (copy of the runner's output files, if any)
 //   verification-status.json   every log entry marked verified or unverified
@@ -415,6 +418,84 @@ function findAutoReview(root, id) {
   return matches.length > 0 ? matches[0].full : null;
 }
 
+// ─── L8 review lookup (M-0019 B) ────────────────────────────────────────────
+
+const CODEX_REVIEW_MAX_BYTES = 16 * 1024 * 1024;
+
+// Is `file` a regular file, not a symlink, whose real path is inside the
+// real path of `base`? Throws when either path cannot be resolved.
+function isOwnFileOf(base, file) {
+  if (!fs.lstatSync(file).isFile()) return false;
+  const realBase = fs.realpathSync.native(base);
+  const realFile = fs.realpathSync.native(file);
+  const rel = path.relative(realBase, realFile);
+  return rel !== "" && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== "..";
+}
+
+// The review file the mission's codex.last_review_path names.
+//   { recorded: false }                         no path in the codex block
+//   { recorded: true, rel, file, text }         found: `text` is what to copy
+//   { recorded: true, rel, file: null, why }    not found, or not usable
+// last_review_path is relative to a checkout root. The loop writes reviews
+// under the main checkout's .dos-apes/, so both the invoking checkout and
+// the project root are tried.
+//
+// The path comes from mission frontmatter and the packet is committed, so
+// the file is copied only when it is plainly a review: the path is relative
+// with no ".." segment; the file is a regular file, not a symlink, whose
+// real path is inside the checkout; and its content is a JSON object. A
+// path that names some other file of the project (.env, a key) is reported
+// and not copied.
+function findCodexReview(root, frontmatter) {
+  const codex = frontmatter && frontmatter.codex;
+  const rel = codex && typeof codex === "object" ? codex.last_review_path : undefined;
+  if (typeof rel !== "string" || rel === "") return { recorded: false };
+  if (path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split(/[\\/]/).includes("..")) {
+    return { recorded: true, rel, file: null, why: "the path is not inside the project" };
+  }
+  const roots = [root];
+  try {
+    const projectRoot = findProjectRoot(root);
+    if (projectRoot && path.resolve(projectRoot) !== path.resolve(root)) roots.push(projectRoot);
+  } catch (_) {
+    /* the invoking checkout is the only root */
+  }
+  let why = "the review file is missing";
+  for (const base of roots) {
+    const file = path.join(base, rel);
+    let stat;
+    try {
+      stat = fs.lstatSync(file);
+    } catch (_) {
+      continue; // not in this checkout: try the next root
+    }
+    try {
+      if (!isOwnFileOf(base, file)) {
+        why = "the path is a symlink, is not a regular file, or resolves outside the project";
+        continue;
+      }
+    } catch (_) {
+      why = "the path could not be resolved";
+      continue;
+    }
+    if (stat.size > CODEX_REVIEW_MAX_BYTES) {
+      why = "the file is too large to be a review";
+      continue;
+    }
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+      const parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+    } catch (_) {
+      why = "the file is not a review (its content is not a JSON object)";
+      continue;
+    }
+    return { recorded: true, rel, file, text };
+  }
+  return { recorded: true, rel, file: null, why };
+}
+
 // ─── Tree copy (no shell, no deps) ──────────────────────────────────────────
 
 function copyTree(src, dst) {
@@ -436,7 +517,7 @@ function copyTree(src, dst) {
 
 // ─── Summary builder ────────────────────────────────────────────────────────
 
-function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, screenshotCount, rows, strict, violations }) {
+function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations }) {
   const lines = [];
   lines.push(`# Evidence Packet: ${meta.id} — ${meta.title || "(no title)"}`);
   lines.push("");
@@ -504,6 +585,23 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, screensh
     lines.push("Local copy: [`auto-review.md`](./auto-review.md)");
   } else {
     lines.push("_No auto-review file found in `.dos-apes/auto-reviews/` or `.claude/auto-reviews/`._");
+  }
+  lines.push("");
+
+  // L8 review
+  lines.push("## Adversarial review (L8)");
+  lines.push("");
+  if (!codexReview.recorded) {
+    lines.push("_No L8 review is recorded for this mission (no `codex.last_review_path`)._");
+  } else if (codexReview.file) {
+    lines.push(`Source: \`${codexReview.rel}\` (\`codex.last_review_path\`)`);
+    lines.push("");
+    lines.push("Local copy: [`codex-review.json`](./codex-review.json)");
+  } else {
+    lines.push(
+      `**The review is not in this packet.** \`codex.last_review_path\` names \`${codexReview.rel}\`, ` +
+        `but ${codexReview.why}. This packet holds no \`codex-review.json\`.`
+    );
   }
   lines.push("");
 
@@ -632,6 +730,9 @@ function cmdGenerate(id, { strict = false } = {}) {
   // Find auto-review.
   const autoReviewPath = findAutoReview(root, id);
 
+  // Find the L8 review the mission records.
+  const codexReview = findCodexReview(root, fm);
+
   // Locate per-mission directory (may live under any state).
   const perMissionDir = path.join(root, ".planning", "missions", mission.state, id);
   const screenshotsSrc = path.join(perMissionDir, "screenshots");
@@ -656,6 +757,7 @@ function cmdGenerate(id, { strict = false } = {}) {
       accStatus,
       diff,
       autoReviewPath,
+      codexReview,
       screenshotCount: fs.existsSync(screenshotsSrc)
         ? fs.readdirSync(screenshotsSrc).length
         : 0,
@@ -686,6 +788,12 @@ function cmdGenerate(id, { strict = false } = {}) {
     fs.copyFileSync(autoReviewPath, path.join(outDir, "auto-review.md"));
   }
 
+  // 5b. codex-review.json
+  if (codexReview.file) {
+    // Written from the bytes that were checked, not re-read from the path.
+    fs.writeFileSync(path.join(outDir, "codex-review.json"), codexReview.text);
+  }
+
   // 6. screenshots/
   let shots = 0;
   if (fs.existsSync(screenshotsSrc)) {
@@ -712,6 +820,10 @@ function cmdGenerate(id, { strict = false } = {}) {
 
   info(`packet for ${id} written to ${path.relative(root, outDir).replace(/\\/g, "/")}`);
   info(`  ${log.entries.length} verification entries, ${shots} screenshot${shots === 1 ? "" : "s"}, auto-review ${autoReviewPath ? "included" : "absent"}`);
+  if (codexReview.recorded) {
+    if (codexReview.file) info(`  L8 review ${codexReview.rel} included as codex-review.json`);
+    else process.stderr.write(`${PREFIX} L8 review not included: codex.last_review_path names ${codexReview.rel}, but ${codexReview.why}\n`);
+  }
   const unverified = rows.filter((r) => r.status !== "verified").length;
   info(`  ${rows.length - unverified} verified, ${unverified} unverified, ${outputs} output file${outputs === 1 ? "" : "s"}`);
 

@@ -41,7 +41,7 @@ The same holds for what the reviewer is asked. The prompt template and the revie
 
 Load this skill in any of three situations:
 
-1. **Inside the feedback loop.** After `scripts/codex-review.js` writes a findings file (default: `.dos-apes/codex-reviews/<stamp>.json`), the loop driver hands the file to an agent and loads this skill so the agent knows how to triage and fix.
+1. **Inside the feedback loop.** After `scripts/codex-review.js` writes a findings file (under `.dos-apes/codex-reviews/<mission-id>/`), the loop driver hands the file to an agent and loads this skill so the agent knows how to triage and fix.
 2. **When `/apes-codex-review` is invoked manually.** The user can run a one-shot review against the current branch; this skill explains how to act on the result.
 3. **When iterating on prior findings.** Picking up a stale `codex-reviews/*.json` and continuing the loop on a later session — same protocol applies.
 

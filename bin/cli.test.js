@@ -656,12 +656,16 @@ group("installer — runtimes (M-0017 D)", () => {
   // evidence-packets skills run checks through verify-run.js and describe the
   // strict packet check; settings.json wires the evidence-files guard, allows
   // the runner and denies writes to the log and the output files.
+  // M-0019 B: apes-codex-review and the cross-model-review skill name the
+  // per-mission review paths.
   const CLAUDE_CONTENT_CHANGED = [
     ".claude/commands/apes-build.md",
+    ".claude/commands/apes-codex-review.md",
     ".claude/commands/apes-evidence.md",
     ".claude/commands/apes-mission.md",
     ".claude/commands/apes-verify.md",
     ".claude/settings.json",
+    ".claude/skills/cross-model-review.md",
     ".claude/skills/evidence-packets.md",
     ".claude/skills/missions.md",
     ".claude/skills/testing.md",
