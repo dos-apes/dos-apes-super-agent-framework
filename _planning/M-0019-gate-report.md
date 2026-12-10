@@ -308,6 +308,9 @@ installed in that case.
    (`js/incomplete-sanitization`): the new entries table in `summary.md`
    escaped `|` but not `\`. An eighth commit ("Escape table cells in the
    packet summary") escapes backslash, pipe and line breaks in every cell.
+   A ninth commit ("Neutralize every line terminator in packet cells")
+   extends the same helper to bare CR, U+2028 and the like, and applies it
+   to the level column and the violations list.
 4. **A pinned test changed.** `review-target.test.js` pinned the exact key
    list of a `log-verification.js` record. A3 requires a new `source` key,
    so the pin was extended. This changes a test, by necessity, not to make

@@ -504,12 +504,12 @@ group("--strict (M-0019 A4)", () => {
 
   test("a pipe, a backslash or a line break in an entry does not change the entries table", () => {
     const proj = makeProject();
-    appendEntry(proj, { ...plainEntry("L0", "skip", "n/a", "manual"), check: "a|b\\|c\nd" });
+    appendEntry(proj, { ...plainEntry("L0", "skip", "n/a", "manual"), check: "a|b\\|c\nd\re\u2028f" });
     generateRaw(proj, []);
     const summaryMd = fs.readFileSync(path.join(proj.evidenceDir, "summary.md"), "utf8");
     const row = summaryMd.split("\n").find((l) => l.startsWith("| 1 |"));
     assert.ok(row, summaryMd);
-    assert.ok(row.includes("a\\|b\\\\\\|c d"), row);
+    assert.ok(row.includes("a\\|b\\\\\\|c d e f"), row);
     assert.strictEqual(row.split(/(?<!\\)(?:\\\\)*\|/).length, 9, row);
   });
 

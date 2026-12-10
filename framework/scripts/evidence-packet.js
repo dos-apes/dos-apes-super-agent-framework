@@ -528,7 +528,8 @@ function cell(value) {
   return String(value === null || value === undefined ? "" : value)
     .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|")
-    .replace(/\r?\n/g, " ");
+    .replace(/\r\n|[\r\n\u0085\u2028\u2029]/g, " ")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
 }
 
 function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations }) {
@@ -572,7 +573,7 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
     const required = meta.requiredLevels.includes(lvl) ? "yes" : (meta.optionalLevels.includes(lvl) ? "optional" : "no");
     const outcome = entry ? entry.outcome : "(no run)";
     const summary = entry ? (entry.summary || "") : "";
-    lines.push(`| ${lvl} | ${required} | ${outcome} | ${cell(summary)} |`);
+    lines.push(`| ${cell(lvl)} | ${required} | ${outcome} | ${cell(summary)} |`);
   }
   lines.push("");
 
@@ -662,7 +663,7 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
   if (violations.length > 0) {
     lines.push(strict ? "**Strict check: FAILED.**" : "**A strict check (`--strict`) would fail:**");
     lines.push("");
-    for (const v of violations) lines.push(`- ${v}`);
+    for (const v of violations) lines.push(`- ${cell(v)}`);
   } else {
     lines.push(strict ? "**Strict check: passed.**" : "_A strict check (`--strict`) would pass._");
   }
