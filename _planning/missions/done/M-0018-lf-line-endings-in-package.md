@@ -2,12 +2,18 @@
 id: M-0018
 schema_version: 2
 title: LF line endings in package
-state: review
+state: done
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-10
 workspace:
   branch: fix/m-0018-lf-line-endings-in-package
   worktree: .worktrees/M-0018
+merge:
+  merged: true
+  commit: 04e234081c68cba50fcd476cfa93eeeeec5d9527
+  branch_tip: 3e35a37a45d9bba0c30e03866f811af64e94a6ec
+  integration_branch: main
+  merged_at: 2026-12-10T19:02:28.038Z
 ---
 
 ## Context
@@ -83,3 +89,8 @@ publishing, npm deprecate.
 
 ### 2026-12-08 22:53
 Builder report (Claude Code, one unattended session, Windows 11, Node 24.19.0). Step 1 4452e7b: mission filed. K 9ea4869: recordMerge(M-0017, b20318f) succeeded at the first attempt; reviewer confirmation appended verbatim; M-0017 is in done/. A f0729eb: .gitattributes (* text=auto eol=lf, no exemptions needed), pack EOL test in bin/cli.test.js (red: 98 of 98 packed files had a CR byte in this worktree), worktree refreshed to LF (git ls-files --eol: 198 w/crlf before, 0 after), tools/check-pack-eol.js as prepublishOnly, installer writes *.sh with LF. B a370674: Next steps follows the runtime set; claude output byte-identical to 4.2.0. P: CHANGELOG [4.2.1], README Troubleshooting, CLAUDE.md hazard 14, ARCHITECTURE version row, 4.2.1. npm test: exit 0; the 25 suite summary lines add up to 1036 passed, 0 failed. npm pack: 98 files, 0 CR bytes in the decompressed archive; .tgz deleted. Registry check: 3.0.0, 3.3.0, 3.4.0 and 3.6.0 through 4.2.0 ship CRLF shell scripts, a wider range than the brief named. Gate report _planning/M-0018-gate-report.md (flagged items in its section 9). CI result is on the PR, not in this entry. Not merged, not tagged, not published, no npm deprecate.
+
+### 2026-12-10 19:02
+2026-12-09 Reviewer confirmation (CPO review, Claude Desktop; approved by Allen).
+Merged as 04e2340, PR #36. Published as 4.2.1; registry tarball checked: 98 files, no CR
+bytes.
