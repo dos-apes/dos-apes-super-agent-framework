@@ -335,8 +335,9 @@ node scripts/evidence-packet.js generate "$TARGET" --strict
 ```
 
 The generator refuses if any required level is missing or failing — that
-is the moat. With `--strict` it also exits non-zero, naming each one, when a
-`pass` entry is unverified: written by hand, written before the runner
+is the moat. A level passes only on a verified entry. With `--strict` it
+also exits non-zero, naming each one, when a level's latest verified result
+is `fail` or a `pass` entry is unverified: written by hand, written before the runner
 existed, or a runner entry whose output file is missing or changed. A `skip`
 with a reason is allowed.
 

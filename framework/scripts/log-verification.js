@@ -21,12 +21,10 @@
 //   <summary>   one-line human-readable result (for a skip: the reason)
 //   [details]   optional JSON string with level-specific freeform fields
 //
-// Entry sources:
-//   manual   the default: this script called directly.
-//   script   the check scripts (check-coverage.sh, check-secrets.sh,
-//            check-doc-drift.sh) report their own result through this file
-//            and set DOS_APES_VERIFICATION_SOURCE=script. Any other value of
-//            that variable is read as manual.
+// Entry source: always "manual". Nothing the caller sets changes that: a
+//   label a caller can choose is not evidence. The check scripts
+//   (check-coverage.sh, check-secrets.sh, check-doc-drift.sh) report through
+//   this file too, so a check script run directly writes a manual entry.
 //   When verify-run.js is running the calling script it sets
 //   DOS_APES_VERIFY_HANDOFF to a file path. The record is then written to
 //   that file and NOT to the mission log: the runner writes the one entry,
@@ -116,8 +114,7 @@ function main() {
   const durationEnv = process.env.VERIFICATION_DURATION_MS;
   const durationMs = durationEnv && /^\d+$/.test(durationEnv) ? Number(durationEnv) : null;
 
-  const source = process.env.DOS_APES_VERIFICATION_SOURCE === "script" ? "script" : "manual";
-  const record = reviewTarget.buildVerificationRecord({ level, outcome, summary, details, durationMs, source });
+  const record = reviewTarget.buildVerificationRecord({ level, outcome, summary, details, durationMs, source: "manual" });
 
   // From here on, every failure is a graceful no-op.
 
@@ -158,7 +155,7 @@ function main() {
     return;
   }
 
-  if (source === "manual" && outcome === "pass") {
+  if (outcome === "pass") {
     warn(
       `${level} recorded as a manual "pass": the evidence packet marks it unverified and --strict refuses it. ` +
         "Run the check with: node scripts/verify-run.js <check>"

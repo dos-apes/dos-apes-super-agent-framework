@@ -510,9 +510,11 @@ function verificationLogPath(mission) {
 // Who wrote a verification entry (M-0019 A3):
 //   runner  verify-run.js ran the check and derived the outcome from its
 //           exit code
-//   script  a check script (check-*.sh, codex-review.js) reporting its own
-//           result
-//   manual  log-verification.js called directly: the caller's claim
+//   script  codex-review.js recording the L8 review it ran. The label is not
+//           evidence: evidence-packet.js checks the entry against the review
+//           file
+//   manual  log-verification.js: the caller's claim. That includes a check
+//           script (check-*.sh) run outside the runner
 // An entry with no source field predates the field and is read as "legacy".
 const VERIFICATION_SOURCES = Object.freeze(["runner", "script", "manual"]);
 

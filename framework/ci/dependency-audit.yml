@@ -1,3 +1,22 @@
+# Biweekly Dependency Audit (Dos Apes)
+#
+# What it is meant to do: twice a month, run npm audit, update dependencies
+# to their latest minor versions, run the tests, and open a pull request.
+#
+# Status: known not to succeed as written. It is off by default for that
+# reason. The gaps:
+#   - no permissions block, so with a read-only GITHUB_TOKEN the push and
+#     the pull request are refused;
+#   - no git identity is configured, so the commit fails;
+#   - no GH_TOKEN for gh, so "gh pr create" is not authenticated;
+#   - the repository must also allow Actions to create pull requests;
+#   - audit-report.json is written into the tree on every run, so the
+#     "are there changes" test is always true.
+# Repair these in your copy before turning it on.
+#
+# To turn it on: repository variable DOS_APES_DEPENDENCY_AUDIT set to "true"
+# (Settings -> Secrets and variables -> Actions -> Variables). With any other
+# value, or none, the job is skipped, not failed.
 name: Biweekly Dependency Audit
 on:
   schedule:
@@ -6,6 +25,7 @@ on:
 
 jobs:
   audit:
+    if: ${{ vars.DOS_APES_DEPENDENCY_AUDIT == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

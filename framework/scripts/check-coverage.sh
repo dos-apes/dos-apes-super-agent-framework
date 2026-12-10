@@ -18,7 +18,7 @@ log_verification() {
   fi
   local DETAILS="${3-}"
   if [ -z "$DETAILS" ]; then DETAILS='{}'; fi
-  DOS_APES_VERIFICATION_SOURCE=script node scripts/log-verification.js L2.5 "$1" "$2" "$DETAILS" 2>/dev/null || true
+  node scripts/log-verification.js L2.5 "$1" "$2" "$DETAILS" 2>/dev/null || true
 }
 
 # Detect test runner and run coverage

@@ -41,8 +41,12 @@
 //            the outcome agrees with the recorded exit code, and a check
 //            script that reported its own result did not report "fail"
 //            while exiting 0
-//   script   verified by source (a check script reporting its own result)
-//   manual   unverified (log-verification.js called directly)
+//   script   the L8 entry codex-review.js writes: verified only when the
+//            review file at the mission's codex.last_review_path is present,
+//            is a review, and agrees with the entry (see verifyL8Entry). A
+//            script label on any other entry verifies nothing
+//   manual   unverified (log-verification.js, which includes a check script
+//            run outside the runner)
 //   legacy   unverified (no source field: written before 4.3.0)
 // An entry is superseded, and no longer counts, only when something later
 // covers the same ground (see markEntries): for an entry that names a check,
@@ -132,21 +136,29 @@ function readVerificationLog(tracker, id) {
   return { file, entries };
 }
 
-// One representative entry per level. A level can hold several named checks
-// (L1: lint and typecheck), so "the last entry wins" is not enough: the
-// latest entry of EACH check counts, and one failing check fails the level.
-// An entry that names no check replaces everything before it at its level,
-// which is the old last-wins rule for logs written without check names.
-function latestByLevel(entries) {
+// Does this row set its level's outcome? Only a verified pass or fail, or a
+// skip with a reason. An unverified entry is listed and never counts.
+function rowCounts(row) {
+  if (row.status === "verified" && (row.outcome === "pass" || row.outcome === "fail")) return true;
+  return row.outcome === "skip" && row.skipReason !== "";
+}
+
+// One representative entry per level, from the entries that count
+// (rowCounts). A level can hold several named checks (L1: lint and
+// typecheck), so the latest counting entry of EACH check is taken, and one
+// failing check fails the level. A counting entry that names no check (a
+// skip, the L8 entry) replaces everything before it at its level. A level
+// whose entries are all unverified is not in the map.
+function latestByLevel(entries, rows) {
   const perLevel = new Map(); // level → Map<check | "", entry>
-  for (const e of entries) {
-    if (!e || !e.level) continue;
+  entries.forEach((e, i) => {
+    if (!e || !e.level || !rowCounts(rows[i])) return;
     const check = typeof e.check === "string" ? e.check : "";
     if (check === "" || !perLevel.has(e.level)) perLevel.set(e.level, new Map());
     const checks = perLevel.get(e.level);
     if (check !== "") checks.delete("");
     checks.set(check, e);
-  }
+  });
   const map = new Map();
   for (const [level, checks] of perLevel) {
     const list = [...checks.values()];
@@ -172,10 +184,58 @@ function sha256File(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
+const L8_VERDICT_OUTCOME = { accept: "pass", revise: "fail", reject: "fail" };
+
+// The L8 entry codex-review.js writes is verified only against the review
+// file the mission records at codex.last_review_path. "Agrees" means all of:
+//   - the entry's details.mission_id is this mission;
+//   - details.verdict equals the review's verdict;
+//   - the entry's outcome is the one that verdict maps to (accept → pass,
+//     revise and reject → fail);
+//   - details.findings_count equals the length of the review's findings;
+//   - when both carry a head_sha, they are equal.
+// Only the entry for the latest review can agree: an entry for an earlier
+// review is checked against a file that has since moved on, and is
+// unverified.
+function verifyL8Entry(entry, ctx) {
+  const found = ctx && ctx.codexReview;
+  if (!found || !found.recorded) {
+    return { status: "unverified", reason: "the mission records no review (no codex.last_review_path)" };
+  }
+  if (!found.file) {
+    return { status: "unverified", reason: `the review at ${found.rel} cannot be used: ${found.why}` };
+  }
+  let review;
+  try {
+    review = JSON.parse(found.text.replace(/^\uFEFF/, ""));
+  } catch (_) {
+    return { status: "unverified", reason: `the review at ${found.rel} is not JSON` };
+  }
+  const d = entry.details && typeof entry.details === "object" ? entry.details : {};
+  const differs = [];
+  if (d.mission_id !== ctx.missionId) differs.push("mission_id");
+  if (d.verdict !== review.verdict) differs.push("verdict");
+  if (entry.outcome !== (L8_VERDICT_OUTCOME[review.verdict] || "fail")) differs.push("outcome");
+  if (d.findings_count !== review.findings.length) differs.push("findings_count");
+  if (typeof d.head_sha === "string" && typeof review.head_sha === "string" && d.head_sha !== review.head_sha) {
+    differs.push("head_sha");
+  }
+  if (differs.length > 0) {
+    return { status: "unverified", reason: `the entry does not agree with the review at ${found.rel}: ${differs.join(", ")}` };
+  }
+  return { status: "verified", reason: `agrees with the review at ${found.rel}` };
+}
+
 // → { status: "verified" | "unverified", reason }
-function verifyEntry(entry, missionDir) {
+// Only two kinds of entry are ever verified: a runner entry whose output
+// file is present with a matching sha256, and the L8 entry that agrees with
+// its review file. A source label alone verifies nothing.
+function verifyEntry(entry, missionDir, ctx) {
   const source = entrySource(entry);
-  if (source === "script") return { status: "verified", reason: "written by a check script" };
+  if (source === "script") {
+    if (entry.level === "L8") return verifyL8Entry(entry, ctx);
+    return { status: "unverified", reason: "a script label verifies nothing; only the L8 review entry is checked against a file" };
+  }
   if (source === "manual") return { status: "unverified", reason: "written by hand (log-verification.js)" };
   if (source === "legacy") return { status: "unverified", reason: "no source field (written before 4.3.0)" };
 
@@ -247,20 +307,20 @@ function configuredChecks(root) {
 // One row per log entry, in log order.
 //
 // Superseded: an earlier entry stops counting only when something later
-// covers the same ground.
-//   - An entry that names a check: a later VERIFIED entry for the same level
-//     and the same check, with outcome pass or fail.
-//   - An entry that names no check (hand-written, pre-4.3.0, or a check
-//     script run directly) speaks for its whole level. It is superseded by
-//       a) a later check-less entry at that level that is verified (pass or
-//          fail) or is a skip with a reason, or
-//       b) later verified pass/fail entries for EVERY check
-//          .dos-apes/verification.json defines at that level. One check
-//          re-run does not cover a level that has two.
-//     With no check defined at the level, only (a) applies.
-function markEntries(entries, missionDir, checksByLevel = new Map()) {
+// that itself counts (rowCounts: a verified pass or fail, or a skip with a
+// reason) covers the same ground. An unverified entry supersedes nothing.
+//   - A later skip with a reason, or a later verified entry that names no
+//     check (the L8 entry), at the same level supersedes every earlier entry
+//     at that level.
+//   - An entry that names a check is also superseded by a later verified run
+//     of the same check.
+//   - An entry that names no check speaks for its whole level. It is also
+//     superseded by later verified runs of EVERY check
+//     .dos-apes/verification.json defines at that level. One check re-run
+//     does not cover a level that has two.
+function markEntries(entries, missionDir, checksByLevel = new Map(), ctx = null) {
   const rows = entries.map((entry, i) => {
-    const v = verifyEntry(entry, missionDir);
+    const v = verifyEntry(entry, missionDir, ctx);
     return {
       index: i + 1,
       level: entry.level || null,
@@ -270,6 +330,7 @@ function markEntries(entries, missionDir, checksByLevel = new Map()) {
       status: v.status,
       reason: v.reason,
       superseded: false,
+      skipReason: entry.outcome === "skip" ? skipReason(entry) : "",
       summary: typeof entry.summary === "string" ? entry.summary : "",
       output_path: typeof entry.output_path === "string" ? entry.output_path : null,
     };
@@ -278,15 +339,11 @@ function markEntries(entries, missionDir, checksByLevel = new Map()) {
   for (let i = 0; i < rows.length; i++) {
     const a = rows[i];
     const later = rows.slice(i + 1).filter((b) => b.level === a.level);
+    const restated = later.some((b) => b.check === null && rowCounts(b));
     if (a.check !== null) {
-      a.superseded = later.some((b) => b.check === a.check && ran(b));
+      a.superseded = restated || later.some((b) => b.check === a.check && ran(b));
       continue;
     }
-    const restated = later.some((b, k) => {
-      if (b.check !== null) return false;
-      if (ran(b)) return true;
-      return b.outcome === "skip" && skipReason(entries[rows.indexOf(b)]) !== "";
-    });
     const defined = checksByLevel.get(a.level) || [];
     const covered = defined.length > 0 &&
       defined.every((name) => later.some((b) => b.check === name && ran(b)));
@@ -302,18 +359,27 @@ function skipReason(entry) {
   return "";
 }
 
-// What --strict refuses: one line per entry.
-function strictViolations(entries, rows) {
+// What --strict refuses: one line per entry, then one per failing level.
+//   - a pass that is unverified and not superseded;
+//   - a skip with no reason;
+//   - a level whose outcome (latestByLevel) is fail: its latest verified
+//     entry failed and no later verified pass or skip with a reason exists.
+function strictViolations(entries, rows, levels) {
   const out = [];
-  rows.forEach((row, i) => {
+  rows.forEach((row) => {
     if (row.superseded) return;
     const name = `entry ${row.index}: ${row.level || "(no level)"}${row.check ? ` ${row.check}` : ""}`;
     if (row.outcome === "pass" && row.status !== "verified") {
       out.push(`${name} — unverified pass (${row.source}): ${row.reason}${row.summary ? ` — "${row.summary}"` : ""}`);
-    } else if (row.outcome === "skip" && skipReason(entries[i]) === "") {
+    } else if (row.outcome === "skip" && row.skipReason === "") {
       out.push(`${name} — skip with no reason (${row.source})`);
     }
   });
+  for (const [level, e] of levels) {
+    if (e.outcome === "fail") {
+      out.push(`level ${level} — the latest verified result is fail${e.summary ? ` ("${e.summary}")` : ""}, with no later verified pass or skip with a reason`);
+    }
+  }
   return out;
 }
 
@@ -566,13 +632,15 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
     ...meta.requiredLevels,
     ...meta.optionalLevels,
     ...levels.keys(),
+    ...rows.map((r) => r.level).filter((l) => typeof l === "string" && /^L\d+(\.\d+)?$/.test(l)),
   ]);
   const sorted = [...allLevelIds].sort((a, b) => parseFloat(a.slice(1)) - parseFloat(b.slice(1)));
   for (const lvl of sorted) {
     const entry = levels.get(lvl);
     const required = meta.requiredLevels.includes(lvl) ? "yes" : (meta.optionalLevels.includes(lvl) ? "optional" : "no");
-    const outcome = entry ? entry.outcome : "(no run)";
-    const summary = entry ? (entry.summary || "") : "";
+    const listed = rows.some((r) => r.level === lvl);
+    const outcome = entry ? entry.outcome : (listed ? "(no verified run)" : "(no run)");
+    const summary = entry ? (entry.summary || "") : (listed ? "only unverified entries; see the table below" : "");
     lines.push(`| ${cell(lvl)} | ${required} | ${outcome} | ${cell(summary)} |`);
   }
   lines.push("");
@@ -641,7 +709,8 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
   lines.push("");
   lines.push(
     "A runner entry is verified when its output file is present and its sha256 matches the entry. " +
-      "A script entry is verified by source. Manual and legacy entries are unverified. " +
+      "The L8 entry is verified when it agrees with the review file the mission records. " +
+      "Every other entry is unverified and never sets a level's outcome. " +
       "This is not tamper-proof: L8 and a clean-clone re-run are the independent controls."
   );
   lines.push("");
@@ -713,22 +782,6 @@ function cmdGenerate(id, { strict = false } = {}) {
     body: mission.body,
   };
 
-  const log = readVerificationLog(tracker, id);
-  const levels = latestByLevel(log.entries);
-
-  // Gate: every required level must have a passing entry.
-  const missing = [];
-  for (const lvl of meta.requiredLevels) {
-    const e = levels.get(lvl);
-    if (!e || e.outcome !== "pass") {
-      missing.push({ level: lvl, status: e ? e.outcome : "(no run)" });
-    }
-  }
-  if (missing.length > 0) {
-    const list = missing.map((m) => `${m.level} (${m.status})`).join(", ");
-    fail(`missing required passing verification level${missing.length > 1 ? "s" : ""}: ${list}`);
-  }
-
   // Output destination — always under review/, regardless of current state.
   // Derived from the planning dir the tracker resolved, so the diff exclusion
   // below is anchored where this run actually writes.
@@ -756,8 +809,24 @@ function cmdGenerate(id, { strict = false } = {}) {
   // Mark every entry before the packet directory is touched: when the
   // mission is already in review/ the packet is written inside the same
   // companion directory the output files are read from.
-  const rows = markEntries(log.entries, perMissionDir, configuredChecks(root));
-  const violations = strictViolations(log.entries, rows);
+  const log = readVerificationLog(tracker, id);
+  const rows = markEntries(log.entries, perMissionDir, configuredChecks(root), { codexReview, missionId: id });
+  // A level's outcome comes from verified entries and skips only.
+  const levels = latestByLevel(log.entries, rows);
+  const violations = strictViolations(log.entries, rows, levels);
+
+  // Gate: every required level must have a passing, verified entry.
+  const missing = [];
+  for (const lvl of meta.requiredLevels) {
+    const e = levels.get(lvl);
+    if (!e || e.outcome !== "pass") {
+      missing.push({ level: lvl, status: e ? e.outcome : "(no verified run)" });
+    }
+  }
+  if (missing.length > 0) {
+    const list = missing.map((m) => `${m.level} (${m.status})`).join(", ");
+    fail(`missing required passing verification level${missing.length > 1 ? "s" : ""}: ${list}`);
+  }
 
   // Idempotent: wipe and recreate.
   fs.rmSync(outDir, { recursive: true, force: true });

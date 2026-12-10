@@ -102,7 +102,8 @@ no default for L4 (it has no command), L0.5 or L8 (see "Flagged", item 8).
    one entry, with `source: "runner"` and the outcome set from the exit code.
 
 Run directly, without the runner, the same script writes one entry with
-`source: "script"`. The test "a check script through the runner yields
+`source: "manual"`, which is unverified (ruling F1; before the ruling it was
+labelled `script` and counted as verified). The test "a check script through the runner yields
 exactly one entry" covers this with the real scripts.
 
 ### Decisions I made inside Part A
@@ -120,6 +121,8 @@ These are readings of the brief, not rulings. Each can be changed.
   level); an automated security review caught it and it was tightened.
 - A runner `pass` whose script reported `fail` is marked unverified (see
   "Flagged", item 5).
+- The supersession rule and the level outcome were changed again by ruling
+  F1; see "CPO rulings 2026-12-10" for the rule as it stands.
 - A strict failure still writes the packet, then exits 1, so the reader can
   see which entries failed.
 - A `skip` with no reason is refused by `--strict`.
@@ -225,6 +228,134 @@ installed in that case.
 - The CI result (4 matrix jobs and CodeQL) is in the PR, because this file
   is committed before the push.
 
+## CPO rulings 2026-12-10
+
+Flags 1 to 13 below are accepted as reported, except as changed here.
+
+### F1 (blocking): only the runner verifies
+
+**The reproduction**, by the CPO on Linux from a 4.3.0 tarball: after a
+runner `fail` for `build`,
+
+```
+DOS_APES_VERIFICATION_SOURCE=script node scripts/log-verification.js L0 pass "build ok"
+```
+
+was marked "verified - written by a check script", the summary showed L0
+pass, and `evidence-packet.js generate --strict` exited 0. A3 and A4 of the
+brief caused it: a source label that a caller can set was treated as
+evidence.
+
+**What changed.**
+
+- `DOS_APES_VERIFICATION_SOURCE` is gone from `log-verification.js`, the
+  three check scripts, the tests, comments and docs. A test walks
+  `framework/` and fails if the name comes back. An entry written through
+  `log-verification.js` outside the runner is always `manual`.
+- Only two kinds of entry are verified:
+  1. a runner entry whose output file exists in the mission's
+     `verification/` directory with a matching sha256 (and, as before,
+     whose outcome follows from its exit code and whose script did not
+     report `fail`);
+  2. the L8 entry `codex-review.js` writes (`source: "script"`,
+     `level: "L8"`), and only when the review file at the mission's
+     `codex.last_review_path` exists, is review-shaped, and agrees with the
+     entry.
+  A `script` label on any other entry verifies nothing.
+- **What "agrees" checks**, all of:
+  - the entry's `details.mission_id` is the mission the packet is for;
+  - `details.verdict` equals the review file's `verdict`;
+  - the entry's `outcome` is the one that verdict maps to (`accept` is
+    `pass`; `revise` and `reject` are `fail`);
+  - `details.findings_count` equals the length of the review's `findings`;
+  - when the entry and the review both carry a `head_sha`, they are equal.
+
+  The review file must first pass the same test the packet uses before
+  copying it: a relative path inside the project, a regular file, not a
+  symlink, a JSON object with a string `verdict` and an array `findings`.
+  It does not compare file paths, because the entry records an absolute
+  path that differs between machines. Only the entry for the latest review
+  can agree; entries for earlier reviews are unverified and are superseded
+  by the latest verified one.
+- **Supersession.** Only a verified entry or a skip with a reason
+  supersedes an earlier entry.
+- **Level outcome.** Set by the latest verified entry or skip with a
+  reason, per check where a level has several. An unverified entry is
+  listed and never sets or overrides it. A level with only unverified
+  entries shows `(no verified run)`.
+- **`--strict`** also refuses a level whose latest verified result is
+  `fail`, with no later verified pass or skip with a reason.
+
+**Red first** (in `evidence-packet.test.js`, group "F1", and
+`verify-run.test.js`): 12 packet tests and 2 runner tests failed before the
+change, including (1) the reproduction is refused and the summary shows L0
+fail, (2) a check script run directly is unverified and the same script
+through the runner is verified, (3) the L8 entry is verified only with its
+review file present and agreeing. After: `evidence-packet.test.js` 47
+passed, `verify-run.test.js` 20 passed. Four older tests that asserted the
+overruled behaviour ("script entries are verified by source" and three
+like it) were rewritten to assert the ruling.
+
+**Two readings of mine inside F1.** Both follow from the ruling's wording
+but go slightly past its letter:
+
+- The existing required-levels gate ("the generator refuses a packet when a
+  required level has no passing entry") uses the level outcome, so it now
+  needs a *verified* pass, with or without `--strict`. A mission whose
+  required levels have only pre-4.3.0 entries can no longer generate a
+  packet until its checks are re-run. The alternative, a gate that passes a
+  level the summary shows as failing, seemed incoherent.
+- A skip with a reason supersedes every earlier entry at its level,
+  including a runner entry for a named check, because the ruling lets a
+  skip with a reason clear a verified fail. A required level still needs a
+  pass, so a skip cannot satisfy one.
+
+**Replayed end to end** on Windows against a fresh install from this
+branch: runner `build` exits 1; then the CPO's command with
+`DOS_APES_VERIFICATION_SOURCE=script` writes a `manual` entry;
+`generate --strict` exits 1 naming the unverified pass and "level L0 - the
+latest verified result is fail"; the summary row reads `| L0 | no | fail |`.
+
+### F2: `dependency-audit.yml` off by default
+
+Job-level condition `vars.DOS_APES_DEPENDENCY_AUDIT == 'true'`. The header
+says the workflow is known not to succeed as written and lists the C4 gaps.
+The README CI section says both scheduled workflows are off by default and
+that dependency-audit is not yet working. Not repaired. Four tests, red
+first (4 failed, then passed).
+
+### F3: CLAUDE.md
+
+The maintainer-gated section now says that a mission brief which says to
+run end to end overrides "present diffs and stop" and "commit only on
+explicit approval" for that mission, and that merging, tagging and
+publishing stay with the maintainer in every case. This closes flag 1.
+
+### Checks on the final head after the rulings
+
+- `npm test`: exit 0, 28 suites, 1204 tests passed, none failed (Windows 11,
+  Node 24, in the worktree). This replaces the 1184 figure under "Part P".
+- `npm pack`, `.tgz` read directly: 100 files; `verify-run.js` and
+  `guard-evidence-files.sh` present; no `*.test.js`, no `_planning/`, no
+  `tools/`; no CR byte in any file; the string
+  `DOS_APES_VERIFICATION_SOURCE` appears nowhere in it; the packed
+  `dependency-audit.yml` carries the variable condition. Deleted.
+- CI on the pushed head is reported in the PR.
+
+### Parked follow-ups
+
+1. Exit codes of `check-secrets.sh` (grep fallback) and
+   `check-doc-drift.sh`: both can exit 0 on failure.
+2. Repair of both scheduled workflows (`dependency-audit.yml`,
+   `weekly-quality.yml`): permissions, git identity, `GH_TOKEN`, the
+   pull-request setting, the report file, headless permissions.
+3. Required levels that cannot be skipped: a required level needs a
+   verified pass, and a level with no runner check (L4, L0.5) cannot get
+   one. A mission that requires such a level cannot pass today.
+4. `cross-model-review.md` is 2 bytes under the agy split limit.
+5. A way for existing installs to receive new guards: the installer never
+   overwrites `settings.json` or `hooks.json`.
+
 ## Upgrade notes for a project on 4.2.1
 
 ### Steps
@@ -246,9 +377,11 @@ installed in that case.
      (timeout 5) to the `Edit|Write` PreToolUse hooks.
    - agy: move `.agents/hooks.json` aside, run the installer again so it is
      rebuilt from the current template, and re-apply local edits.
-4. For each mission in `doing/`: run every check defined for the levels it
-   has already passed, through `node scripts/verify-run.js <check>`, before
-   it goes to review.
+4. For each mission in `doing/` or `review/`: run every check defined for
+   the levels it has already passed, through
+   `node scripts/verify-run.js <check>`. Until then its old entries set no
+   level outcome and `evidence-packet.js generate` refuses the mission if it
+   has required levels.
 5. Update workflow files by hand if wanted (see below).
 6. Commit `scripts/`, `lib/`, `.dos-apes/verification.json`, the settings
    change and, for agy, `.agents/`.
@@ -279,6 +412,9 @@ installed in that case.
   `weekly-quality.yml` still runs on schedule whenever `ANTHROPIC_API_KEY`
   is set. To get the new one, delete the old file and run the installer
   again. An agy-only project should delete it and will not get a new one.
+  An existing `dependency-audit.yml` also keeps running on its schedule
+  (and failing); the new template is off until `DOS_APES_DEPENDENCY_AUDIT`
+  is `true`.
 - Existing review files under `.dos-apes/codex-reviews/` and every
   mission's `codex.last_review_path`.
 - Existing `verification.jsonl` entries. They become `legacy`.
@@ -326,7 +462,8 @@ installed in that case.
    gets. An existing install keeps its `settings.json` and `hooks.json`, so
    the guard and the deny rules arrive only by hand (upgrade step 3).
 7. **`codex-review.js` is not run through the runner.** It writes its own
-   L8 entry, now with `source: "script"`, to the mission under review.
+   L8 entry, with `source: "script"`, to the mission under review. Under
+   ruling F1 that entry is verified only against the review file.
 8. **No default check for L4, L0.5 or L8.** L4 has no command in the
    framework today. A project that needs L4 as a required level records a
    skip with a reason or defines its own check.

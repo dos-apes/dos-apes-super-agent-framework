@@ -189,8 +189,8 @@ One JSON object per line. An entry written by the runner:
 | Source | Written by | In the evidence packet |
 |---|---|---|
 | `runner` | `scripts/verify-run.js` | verified when the output file exists and its sha256 matches |
-| `script` | a check script reporting its own result (`check-coverage.sh`, `check-secrets.sh`, `check-doc-drift.sh` run directly; `codex-review.js` for L8) | verified by source |
-| `manual` | `scripts/log-verification.js` called directly | unverified |
+| `script` | `codex-review.js`, for the L8 review it ran | verified only when the review file at the mission's `codex.last_review_path` is present and agrees with the entry (mission, verdict, outcome, findings count, head). A `script` label on any other entry verifies nothing |
+| `manual` | `scripts/log-verification.js`, which includes a check script (`check-coverage.sh`, `check-secrets.sh`, `check-doc-drift.sh`) run outside the runner | unverified |
 | `legacy` | anything written before 4.3.0 (no `source` field) | unverified |
 
 A check script run through the runner produces one entry, not two. The runner
@@ -205,19 +205,22 @@ packet marks unverified.
 
 `node scripts/evidence-packet.js generate <M-NNNN>` marks every entry
 verified or unverified, in `summary.md` and in `verification-status.json`.
-With `--strict` it exits non-zero, naming each one, if a `pass` entry is
-unverified. A `skip` with a reason is allowed. `/apes-build` generates the
+Only the runner verifies: a level's outcome is set by its latest verified
+entry or skip with a reason, and an unverified entry is listed but never
+sets or overrides it. With `--strict` it exits non-zero, naming each one, if
+a `pass` entry is unverified, or if a level's latest verified result is
+`fail`. A `skip` with a reason is allowed. `/apes-build` generates the
 packet with `--strict` before a mission moves to review; a strict failure
 leaves the mission in `doing/`.
 
-An earlier entry is superseded, and no longer counts, only when something
-later covers the same ground:
+An earlier entry is superseded, and no longer counts, only when a later
+verified entry or skip with a reason covers the same ground:
 
+- any entry: a later skip with a reason at its level;
 - an entry that names a check: a later verified run of the same check;
 - an entry that names no check (hand-written or pre-4.3.0) speaks for its
   whole level: later verified runs of **every** check `verification.json`
-  defines at that level, or a later check script entry or skip-with-reason at
-  that level.
+  defines at that level.
 
 So a mission whose log holds hand-written or pre-4.3.0 `pass` entries is
 brought up to date by running all of that level's checks again through the

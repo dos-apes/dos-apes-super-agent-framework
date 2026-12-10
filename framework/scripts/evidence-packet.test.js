@@ -353,7 +353,7 @@ group("every entry is marked verified or unverified (M-0019 A4)", () => {
     assert.ok(/reported fail/.test(e.reason), e.reason);
   });
 
-  test("script entries are verified by source; manual and legacy entries are unverified", () => {
+  test("script, manual and legacy entries are unverified: a source label is not evidence", () => {
     const proj = makeProject();
     appendEntry(proj, plainEntry("L2.5", "pass", "Coverage 91%", "script"));
     appendEntry(proj, plainEntry("L1", "pass", "lint clean", "manual"));
@@ -361,8 +361,190 @@ group("every entry is marked verified or unverified (M-0019 A4)", () => {
     assert.strictEqual(generateRaw(proj).status, 0, "without --strict an unverified entry does not stop the packet");
     assert.deepStrictEqual(
       status(proj).entries.map((e) => [e.source, e.status]),
-      [["script", "verified"], ["manual", "unverified"], ["legacy", "unverified"]]
+      [["script", "unverified"], ["manual", "unverified"], ["legacy", "unverified"]]
     );
+  });
+});
+
+// ─── CPO ruling F1 (2026-12-10): only the runner verifies ───────────────────
+
+const { MissionTracker: TrackerForF1 } = require("../lib/mission-tracker.js");
+
+function levelRow(proj, level) {
+  const text = fs.readFileSync(path.join(proj.evidenceDir, "summary.md"), "utf8");
+  const table = text.slice(text.indexOf("## Verification levels"), text.indexOf("## Verification entries"));
+  return table.split("\n").find((l) => l.startsWith(`| ${level} |`)) || "";
+}
+
+// Records an L8 review the way codex-review.js leaves it: the review file,
+// codex.last_review_path on the mission, and the "script" log entry.
+function l8Review(proj, { verdict = "accept", findings = [], entryVerdict, writeFile = true, entryOverrides = {} } = {}) {
+  const rel = `.dos-apes/codex-reviews/${proj.id}/20261210T190228000Z.json`;
+  const review = { verdict, confidence: 0.9, summary: "s", findings, head_sha: "abc123", provider: "codex" };
+  if (writeFile) {
+    fs.mkdirSync(path.dirname(path.join(proj.root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(proj.root, rel), JSON.stringify(review));
+  }
+  new TrackerForF1({ root: path.join(proj.root, ".planning", "missions") })
+    .setCodexState(proj.id, { last_verdict: verdict === "accept" ? "accepted" : "findings-reported", last_run_at: "2026-12-10T19:02:28.000Z", last_review_path: rel });
+  const v = entryVerdict || verdict;
+  appendEntry(proj, {
+    ...plainEntry("L8", v === "accept" ? "pass" : "fail", `Codex L8: ${v}`, "script"),
+    details: { mission_id: proj.id, verdict: v, confidence: 0.9, findings_count: findings.length, head_sha: "abc123" },
+    ...entryOverrides,
+  });
+  return rel;
+}
+
+group("F1 — only the runner verifies (CPO ruling 2026-12-10)", () => {
+  test("the reproduction: a runner fail, then a pass labelled script, is refused and the summary shows L0 fail", () => {
+    const proj = makeProject();
+    runnerEntry(proj, { outcome: "fail", text: "error TS2304\n" });
+    appendEntry(proj, plainEntry("L0", "pass", "build ok", "script"));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.notStrictEqual(res.status, 0, "--strict accepted it:\n" + res.stdout);
+    const st = status(proj);
+    assert.strictEqual(st.entries[1].status, "unverified");
+    assert.ok(/\| fail \|/.test(levelRow(proj, "L0")), "L0 row: " + levelRow(proj, "L0"));
+    assert.ok(/build ok/.test(res.stderr), res.stderr);
+  });
+
+  test("a label is not evidence: a script entry at any level but L8 is unverified", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L2.5", "pass", "Coverage 91%", "script"));
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    assert.strictEqual(status(proj).entries[0].status, "unverified");
+  });
+
+  test("a check script run directly is unverified; the same script through the runner is verified", () => {
+    const proj = makeProject();
+    // What check-coverage.sh writes when run directly: through log-verification.js.
+    appendEntry(proj, { ...plainEntry("L2.5", "pass", "Coverage 91% (threshold 80%)", "manual"), details: { coverage: 91 } });
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    assert.strictEqual(status(proj).entries[0].status, "unverified");
+    assert.ok(!/\| pass \|/.test(levelRow(proj, "L2.5")), levelRow(proj, "L2.5"));
+    // The same script through the runner.
+    const { entry } = runnerEntry(proj, { level: "L2.5", check: "coverage" });
+    assert.strictEqual(entry.source, "runner");
+    fs.mkdirSync(path.join(proj.root, ".dos-apes"), { recursive: true });
+    fs.writeFileSync(path.join(proj.root, ".dos-apes", "verification.json"),
+      JSON.stringify({ checks: { coverage: { level: "L2.5", command: "bash scripts/check-coverage.sh" } } }));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.strictEqual(status(proj).entries[1].status, "verified");
+    assert.ok(/\| pass \|/.test(levelRow(proj, "L2.5")), levelRow(proj, "L2.5"));
+  });
+
+  test("the L8 entry is verified when the review file the mission records is present and agrees", () => {
+    const proj = makeProject();
+    l8Review(proj);
+    const res = generateRaw(proj, ["--strict"]);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.strictEqual(status(proj).entries[0].status, "verified");
+    assert.ok(/\| pass \|/.test(levelRow(proj, "L8")), levelRow(proj, "L8"));
+  });
+
+  test("the L8 entry is unverified when the review file is missing", () => {
+    const proj = makeProject();
+    l8Review(proj, { writeFile: false });
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    const e = status(proj).entries[0];
+    assert.strictEqual(e.status, "unverified");
+    assert.ok(/missing/.test(e.reason), e.reason);
+  });
+
+  test("the L8 entry is unverified when the mission records no review", () => {
+    const proj = makeProject();
+    appendEntry(proj, { ...plainEntry("L8", "pass", "Codex L8: accept", "script"), details: { mission_id: proj.id, verdict: "accept", findings_count: 0 } });
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    assert.strictEqual(status(proj).entries[0].status, "unverified");
+  });
+
+  test("the L8 entry is unverified when it disagrees with the review: verdict, outcome, findings count, head, mission", () => {
+    const cases = [
+      { verdict: "revise", entryVerdict: "accept" },
+      { entryOverrides: { outcome: "fail" } },
+      { findings: [{ severity: "high", title: "x" }], entryOverrides: { details: { mission_id: "M-0077", verdict: "accept", findings_count: 0, head_sha: "abc123" } } },
+      { entryOverrides: { details: { mission_id: "M-0077", verdict: "accept", findings_count: 0, head_sha: "fff999" } } },
+      { entryOverrides: { details: { mission_id: "M-0001", verdict: "accept", findings_count: 0, head_sha: "abc123" } } },
+    ];
+    for (const c of cases) {
+      const proj = makeProject();
+      l8Review(proj, c);
+      generateRaw(proj, []);
+      const e = status(proj).entries[0];
+      assert.strictEqual(e.status, "unverified", JSON.stringify(c));
+      assert.ok(/does not agree/.test(e.reason), e.reason);
+    }
+  });
+
+  test("an unverified entry never sets a level's outcome: a hand-written pass alone leaves the level without one", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L1", "pass", "lint clean", "manual"));
+    generateRaw(proj, []);
+    const row = levelRow(proj, "L1");
+    assert.ok(row && !/\| pass \|/.test(row) && /no verified run/.test(row), "L1 row: " + row);
+  });
+
+  test("an unverified fail does not override a verified pass", () => {
+    const proj = makeProject();
+    runnerEntry(proj);
+    appendEntry(proj, plainEntry("L0", "fail", "typed by hand", "manual"));
+    assert.strictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    assert.ok(/\| pass \|/.test(levelRow(proj, "L0")), levelRow(proj, "L0"));
+  });
+
+  test("a required level with only a hand-written pass is not a passing level", () => {
+    const proj = makeProject();
+    const file = path.join(proj.root, ".planning", "missions", "review", `${proj.id}-evidence.md`);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("workspace:", "verification:\n  required_levels:\n    - L0\nworkspace:"));
+    appendEntry(proj, plainEntry("L0", "pass", "build ok", "manual"));
+    const res = generateRaw(proj, []);
+    assert.notStrictEqual(res.status, 0);
+    assert.ok(/missing required passing verification level/.test(res.stderr) && /L0/.test(res.stderr), res.stderr);
+    runnerEntry(proj);
+    assert.strictEqual(generateRaw(proj, []).status, 0);
+  });
+
+  test("--strict refuses a level whose latest verified entry is fail", () => {
+    const proj = makeProject();
+    runnerEntry(proj, { outcome: "fail", text: "1 failing\n", level: "L2", check: "test" });
+    const res = generateRaw(proj, ["--strict"]);
+    assert.notStrictEqual(res.status, 0);
+    assert.ok(/L2/.test(res.stderr) && /latest verified .*fail/.test(res.stderr), res.stderr);
+    assert.strictEqual(generateRaw(proj, []).status, 0, "without --strict a failing optional level does not refuse the packet");
+  });
+
+  test("--strict accepts that level after a later verified pass, or a later skip with a reason", () => {
+    let proj = makeProject();
+    runnerEntry(proj, { outcome: "fail", text: "1 failing\n", level: "L2", check: "test" });
+    runnerEntry(proj, { level: "L2", check: "test" });
+    assert.strictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    proj = makeProject();
+    runnerEntry(proj, { outcome: "fail", text: "no browser\n", level: "L6", check: "e2e" });
+    appendEntry(proj, plainEntry("L6", "skip", "No UI in this mission", "manual"));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.ok(/\| skip \|/.test(levelRow(proj, "L6")), levelRow(proj, "L6"));
+  });
+
+  test("a hand-written pass after a verified fail does not clear it", () => {
+    const proj = makeProject();
+    runnerEntry(proj, { outcome: "fail", text: "1 failing\n", level: "L2", check: "test" });
+    appendEntry(proj, plainEntry("L2", "pass", "fixed, trust me", "manual"));
+    appendEntry(proj, plainEntry("L2", "skip", "", "manual"));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.notStrictEqual(res.status, 0);
+    assert.ok(/\| fail \|/.test(levelRow(proj, "L2")), levelRow(proj, "L2"));
+  });
+
+  test("supersession: an unverified entry supersedes nothing", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L2.5", "pass", "typed by hand"));
+    appendEntry(proj, plainEntry("L2.5", "pass", "Coverage 91%", "script"));
+    appendEntry(proj, plainEntry("L2.5", "fail", "typed by hand", "manual"));
+    generateRaw(proj, []);
+    assert.deepStrictEqual(status(proj).entries.map((e) => e.superseded), [false, false, false]);
   });
 });
 
@@ -400,11 +582,11 @@ group("--strict (M-0019 A4)", () => {
     assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
   });
 
-  test("passes on runner and script entries and on a skip with a reason", () => {
+  test("passes on runner entries and on a skip with a reason", () => {
     const proj = makeProject();
     runnerEntry(proj);
     runnerEntry(proj, { level: "L1", check: "lint" });
-    appendEntry(proj, plainEntry("L2.5", "pass", "Coverage 91%", "script"));
+    runnerEntry(proj, { level: "L2.5", check: "coverage" });
     appendEntry(proj, plainEntry("L6", "skip", "No UI in this mission", "manual"));
     const res = generateRaw(proj, ["--strict"]);
     assert.strictEqual(res.status, 0, res.stderr);
@@ -487,19 +669,28 @@ group("--strict (M-0019 A4)", () => {
     assert.deepStrictEqual(status(proj).entries.map((e) => e.superseded), [true, false]);
   });
 
-  test("a hand-written pass is superseded by a later check script entry at the same level", () => {
+  test("a hand-written pass is not superseded by a later entry that only carries a script label", () => {
     const proj = makeProject();
     appendEntry(proj, plainEntry("L2.5", "pass", "coverage fine (typed by hand)"));
     appendEntry(proj, plainEntry("L2.5", "pass", "Coverage 91%", "script"));
-    assert.strictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    assert.deepStrictEqual(status(proj).entries.map((e) => e.superseded), [false, false]);
   });
 
-  test("a verified skip does not supersede a runner entry for a check", () => {
-    const proj = withChecks(makeProject());
-    const { abs } = runnerEntry(proj);
-    fs.writeFileSync(abs, "rewritten\n");
-    appendEntry(proj, plainEntry("L0", "skip", "not needed", "script"));
+  test("a skip with a reason supersedes an earlier runner entry at its level; a skip without one does not", () => {
+    let proj = withChecks(makeProject());
+    const first = runnerEntry(proj);
+    fs.writeFileSync(first.abs, "rewritten\n");
+    appendEntry(proj, plainEntry("L0", "skip", "", "manual"));
     assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    assert.strictEqual(status(proj).entries[0].superseded, false);
+
+    proj = withChecks(makeProject());
+    const second = runnerEntry(proj);
+    fs.writeFileSync(second.abs, "rewritten\n");
+    appendEntry(proj, plainEntry("L0", "skip", "not needed in this mission", "manual"));
+    assert.strictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    assert.strictEqual(status(proj).entries[0].superseded, true);
   });
 
   test("a pipe, a backslash or a line break in an entry does not change the entries table", () => {

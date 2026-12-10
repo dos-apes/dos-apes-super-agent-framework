@@ -337,21 +337,33 @@ group("entry sources (A3)", () => {
     assert.ok(/verify-run\.js/.test(res.stderr), "no pointer to the runner: " + res.stderr);
   });
 
-  test("a check script reporting its own result writes source script", () => {
-    const proj = makeProject();
-    logDirect(proj, ["L2.5", "pass", "Coverage 91%"], { DOS_APES_VERIFICATION_SOURCE: "script" });
-    assert.strictEqual(entries(proj)[0].source, "script");
+  // CPO ruling F1: nothing a caller sets makes log-verification.js write any
+  // source but "manual".
+  test("log-verification.js outside the runner always writes source manual, whatever the environment says", () => {
+    for (const value of ["script", "runner", "legacy"]) {
+      const proj = makeProject();
+      logDirect(proj, ["L2.5", "pass", "Coverage 91%"], { DOS_APES_VERIFICATION_SOURCE: value });
+      assert.strictEqual(entries(proj)[0].source, "manual", value);
+    }
   });
 
-  test("an unknown source value falls back to manual", () => {
-    const proj = makeProject();
-    logDirect(proj, ["L2.5", "pass", "Coverage 91%"], { DOS_APES_VERIFICATION_SOURCE: "runner" });
-    assert.strictEqual(entries(proj)[0].source, "manual");
+  test("no shipped script or doc names DOS_APES_VERIFICATION_SOURCE", () => {
+    const frameworkDir = path.join(__dirname, "..");
+    const hits = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (!/\.test\.js$/.test(e.name) && fs.readFileSync(full, "utf8").includes("DOS_APES_VERIFICATION_SOURCE")) hits.push(full);
+      }
+    };
+    walk(frameworkDir);
+    assert.deepStrictEqual(hits, []);
   });
 
   test("a check script run through the runner yields exactly one entry, the runner's, carrying the script's summary and details", () => {
     const proj = makeProject();
-    const res = run(proj, ["selflog"], { DOS_APES_VERIFICATION_SOURCE: "script" });
+    const res = run(proj, ["selflog"]);
     assert.strictEqual(res.status, 0, res.stderr);
     const list = entries(proj);
     assert.strictEqual(list.length, 1, "expected one entry, got: " + JSON.stringify(list));

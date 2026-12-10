@@ -23,12 +23,19 @@ from the first product built with `--runtime agy`.
   `output_sha256`) and exits with the command's exit code. The outcome is
   the exit code. With no active mission it runs the command, warns and
   writes no entry.
-- **Entry sources.** Every log entry has a source: `runner`, `script`,
-  `manual`, or `legacy` for an entry with none. A check script run through
-  the runner yields one entry.
+- **Entry sources.** Every log entry has a source: `runner`, `script`
+  (the L8 entry `codex-review.js` writes), `manual`, or `legacy` for an
+  entry with none. A check script run through the runner yields one entry;
+  run directly it writes a `manual` entry.
+- **Only the runner verifies.** A runner entry is verified when its output
+  file is present and its sha256 matches. The L8 entry is verified when the
+  review file at `codex.last_review_path` is present and agrees with it.
+  Nothing else is. A level's outcome in the packet comes from its latest
+  verified entry or skip with a reason; an unverified entry is listed and
+  never sets it, and a required level needs a verified `pass`.
 - **Strict packet check.** `evidence-packet.js generate <id> --strict` exits
-  non-zero and names every unverified `pass`. A `skip` with a reason is
-  allowed. The packet lists every entry as verified or unverified, includes
+  non-zero and names every unverified `pass` and every level whose latest
+  verified result is `fail`. A `skip` with a reason is allowed. The packet lists every entry as verified or unverified, includes
   the run outputs and writes `verification-status.json`.
 - **`guard-evidence-files.sh`**, and `deny` rules, keep the file tools off
   `verification.jsonl` and mission `verification/` directories under Claude
@@ -64,6 +71,11 @@ from the first product built with `--runtime agy`.
   every run bills API usage to the key's account and that the workflow sets
   no spending cap. It is installed only when the runtime set includes
   `claude`.
+- **`dependency-audit.yml` is off by default.** The job runs only when the
+  repository variable `DOS_APES_DEPENDENCY_AUDIT` is `true`. The workflow is
+  known not to succeed as written (no `permissions` block, no git identity,
+  no `GH_TOKEN`, a report file always left in the tree); its header says so.
+  It is not repaired in this release.
 - **`--yes` asks nothing.** Without `--greenfield` or `--brownfield` it picks
   brownfield when the directory holds a project manifest or a non-empty
   `src/` or `app/`, otherwise greenfield, and prints the choice. Without
@@ -97,8 +109,10 @@ commit `scripts/`, `lib/` and `.dos-apes/verification.json`.
    - Antigravity: move `.agents/hooks.json` aside and run the installer
      again so it is rebuilt, then re-apply any edits of your own.
 3. **Missions in flight re-run their checks through the runner before
-   review.** Entries written before 4.3.0 are `legacy` and unverified, and
-   `/apes-build` now refuses an unverified `pass`. Run every check defined
+   review.** Entries written before 4.3.0 are `legacy` and unverified. They
+   no longer set a level's outcome, so `evidence-packet.js generate` refuses
+   a mission whose required levels have only such entries, with or without
+   `--strict`, and `/apes-build` refuses an unverified `pass`. Run every check defined
    for each level the mission has passed (`node scripts/verify-run.js
    --list`); the old entries stay in the log and stop counting.
 4. **Review paths changed.** New reviews go under
@@ -111,7 +125,10 @@ commit `scripts/`, `lib/` and `.dos-apes/verification.json`.
    version you want; for `weekly-quality.yml`, copy the new template from
    the package (`framework/ci/weekly-quality.yml`), or delete your copy and
    run the installer again. Until you do, the old weekly sweep runs on its
-   schedule whenever `ANTHROPIC_API_KEY` is set.
+   schedule whenever `ANTHROPIC_API_KEY` is set, and the old
+   `dependency-audit.yml` runs on its schedule and fails. Delete both, or
+   replace them with the new templates, which stay off until you set
+   `DOS_APES_WEEKLY_SWEEP` or `DOS_APES_DEPENDENCY_AUDIT` to `true`.
 
 ## [4.2.1] — 2026-12-08
 

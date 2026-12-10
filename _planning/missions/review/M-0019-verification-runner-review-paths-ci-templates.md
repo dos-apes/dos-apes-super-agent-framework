@@ -124,3 +124,12 @@ Builder report. Parts K, A, B, C, D and P are done, one commit each on feat/m-00
 - Part D rule: brownfield when a project manifest or a non-empty src/ or app/ exists, else greenfield.
 - Flagged items, red-first evidence and the 4.2.1 upgrade notes: _planning/M-0019-gate-report.md.
 - Not done by the builder: merge, tag, publish. PR checks are watched after the push; their result is in the PR.
+
+### 2026-12-10 21:34
+CPO rulings on PR #37 applied (F1 to F4).
+
+- F1: DOS_APES_VERIFICATION_SOURCE removed. Only a runner entry with a matching output file, and the L8 entry that agrees with the review file at codex.last_review_path, are verified. Level outcomes come from verified entries and skips with a reason. --strict also refuses a level whose latest verified result is fail. The CPO reproduction is now refused and the summary shows L0 fail.
+- F2: dependency-audit.yml runs only when DOS_APES_DEPENDENCY_AUDIT is true; header states it is known not to succeed as written. Not repaired.
+- F3: CLAUDE.md says a brief that runs end to end lifts the two stop-and-approve rules for its mission; merge, tag and publish stay with the maintainer.
+- F4: gate report has "CPO rulings 2026-12-10" and the parked follow-ups.
+- npm test: exit 0, 28 suites, 1204 passed. Tarball re-inspected (100 files, no CR) and deleted.

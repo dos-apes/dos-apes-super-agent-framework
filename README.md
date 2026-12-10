@@ -559,13 +559,13 @@ For each run the runner streams the output to the console and to `<mission dir>/
 | Source | Written by | In the evidence packet |
 |---|---|---|
 | `runner` | `verify-run.js` | verified, when the output file is present and its hash matches |
-| `script` | a framework check script run directly, or the L8 reviewer | verified |
-| `manual` | `log-verification.js`, by hand | unverified |
+| `script` | the L8 reviewer (`codex-review.js`) | verified only when the review file the mission records is present and agrees with the entry |
+| `manual` | `log-verification.js`, by hand or from a check script run outside the runner | unverified |
 | `legacy` | an entry written before 4.3.0 (no `source`) | unverified |
 
 A check script (`check-coverage.sh`, `check-secrets.sh`, `check-doc-drift.sh`) run through the runner yields one entry, not two: the script hands its summary to the runner. `log-verification.js` remains for recording a `skip` with a reason.
 
-**The strict packet check.** `evidence-packet.js generate <M-NNNN>` marks every entry verified or unverified. With `--strict` it exits non-zero and names each `pass` that is unverified; a `skip` with a reason is allowed. `/apes-build` runs it with `--strict` before a mission moves to review, and a failure leaves the mission in `doing/`. An unverified `pass` stops counting once the same ground is re-run through the runner (every check defined at that level).
+**The strict packet check.** `evidence-packet.js generate <M-NNNN>` marks every entry verified or unverified. Only the runner verifies: a level's outcome comes from its latest verified entry or skip with a reason, and an unverified entry never sets or overrides it. With `--strict` it exits non-zero and names each `pass` that is unverified and each level whose latest verified result is `fail`; a `skip` with a reason is allowed. `/apes-build` runs it with `--strict` before a mission moves to review, and a failure leaves the mission in `doing/`. An unverified `pass` stops counting once the same ground is re-run through the runner (every check defined at that level).
 
 **The limit.** The file tools are denied on `verification.jsonl` and on a mission's `verification/` directory under both runtimes (`scripts/guard-evidence-files.sh`, plus `deny` rules under Claude Code). This is not tamper-proof: an agent with a shell can still write those files. The independent controls are the L8 review by a second model and re-running the checks from a clean clone.
 
@@ -821,10 +821,19 @@ GitHub Actions templates are installed to `.github/workflows/`:
 | Workflow | Schedule | Purpose |
 |----------|----------|---------|
 | `weekly-quality.yml` | Monday 3am | Claude Code runs build, typecheck, lint and tests, fixes what fails, opens a pull request. Opt-in, see below. Not installed for an agy-only project |
-| `dependency-audit.yml` | Biweekly | npm audit + auto-update with test verification |
+| `dependency-audit.yml` | Biweekly | npm audit + auto-update with test verification. Opt-in, and not yet working, see below |
 | `post-merge-verify.yml` | On merge to main | Full verification pyramid after every merge |
 
 Skip with `npx dos-apes-super-agent --no-ci`.
+
+**Both scheduled workflows are off by default.** Each runs only when its repository variable is set to `true` (Settings → Secrets and variables → Actions → Variables); otherwise its job is skipped, not failed:
+
+| Workflow | Variable |
+|---|---|
+| `weekly-quality.yml` | `DOS_APES_WEEKLY_SWEEP` |
+| `dependency-audit.yml` | `DOS_APES_DEPENDENCY_AUDIT` |
+
+**`dependency-audit.yml` is not yet working.** As written it cannot succeed: it has no `permissions` block, no git identity and no `GH_TOKEN` for `gh`, and it writes `audit-report.json` into the tree on every run. Its header lists the gaps. Repair your copy before you turn it on. `weekly-quality.yml` has the same gaps on its pull-request step.
 
 **Node version.** No template names a Node version. At install the installer picks where each workflow reads it from, in this order, and prints the choice:
 

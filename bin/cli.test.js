@@ -1746,6 +1746,39 @@ group("installer — CI workflow templates (M-0019 C)", () => {
       template.replace(cli.NODE_SETUP_PLACEHOLDER, `with: { node-version: '${MAJOR}' }`));
   });
 
+  // ── F2 (CPO ruling 2026-12-10): dependency-audit.yml is off by default ──
+
+  test("F2: dependency-audit.yml runs only when the repository variable DOS_APES_DEPENDENCY_AUDIT is \"true\"", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "dependency-audit.yml"), "utf8");
+    const job = text.slice(text.indexOf("\njobs:"));
+    const beforeSteps = job.slice(0, job.indexOf("    steps:"));
+    assert.ok(/^    if: \$\{\{ vars\.DOS_APES_DEPENDENCY_AUDIT == 'true' \}\}$/m.test(beforeSteps),
+      "no job-level condition on the variable:\n" + beforeSteps);
+  });
+
+  test("F2: its header says it is known not to succeed as written, and why", () => {
+    const text = fs.readFileSync(path.join(CI_DIR, "dependency-audit.yml"), "utf8");
+    const header = text.slice(0, text.indexOf("\nname:"));
+    assert.ok(header.length > 0 && header.split("\n").every((l) => l.startsWith("#")), "the header is not a comment block");
+    assert.ok(/known not to succeed as written/i.test(header), header);
+    assert.ok(/DOS_APES_DEPENDENCY_AUDIT/.test(header), header);
+    for (const gap of [/permissions/, /git identity/, /GH_TOKEN/, /audit-report\.json/]) assert.ok(gap.test(header), String(gap));
+  });
+
+  test("F2: the installed dependency-audit.yml carries the condition and the header", () => {
+    const dir = project();
+    runInstaller(dir);
+    const text = readWf(dir, "dependency-audit.yml");
+    assert.ok(text.includes("if: ${{ vars.DOS_APES_DEPENDENCY_AUDIT == 'true' }}") && /known not to succeed/i.test(text));
+  });
+
+  test("F2: the README says both scheduled workflows are off by default and dependency-audit does not work yet", () => {
+    const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+    const ci = readme.slice(readme.indexOf("## CI Workflows (Optional)"), readme.indexOf("## Configuration"));
+    assert.ok(/both scheduled workflows are off by default/i.test(ci), "README CI section");
+    assert.ok(/DOS_APES_DEPENDENCY_AUDIT/.test(ci) && /not yet working/i.test(ci));
+  });
+
   // ── C3 ──
 
   test("C3: an existing workflow file is kept byte for byte, and the skip is reported", () => {

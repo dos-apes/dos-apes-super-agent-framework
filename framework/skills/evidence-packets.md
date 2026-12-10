@@ -65,11 +65,15 @@ How an entry is marked:
 | Source | Marked |
 |---|---|
 | `runner` | verified when its output file exists in the mission's `verification/` directory and the file's sha256 matches the entry |
-| `script` | verified by source (a check script reporting its own result) |
-| `manual` | unverified (`log-verification.js` called directly) |
+| `script` | the L8 entry `codex-review.js` writes: verified only when the review file at `codex.last_review_path` is present, is a review, and agrees with the entry (mission id, verdict, outcome, findings count, and head when both record one). A `script` label on any other entry verifies nothing |
+| `manual` | unverified (`log-verification.js`, including a check script run outside the runner) |
 | `legacy` | unverified (no `source` field; written before 4.3.0) |
 
-An entry is superseded, and no longer counts, only when something later covers the same ground. For an entry that names a check: a later verified run of the same check. For an entry that names none (hand-written or pre-4.3.0), which speaks for its whole level: later verified runs of every check `.dos-apes/verification.json` defines at that level, or a later check script entry or skip-with-reason at that level. A superseded entry stays in the log and stays marked.
+A level's outcome on the cover sheet is set by its latest verified entry or skip with a reason. An unverified entry is listed and never sets or overrides it; a level with only unverified entries shows `(no verified run)`, and a required level needs a verified `pass`.
+
+An entry is superseded, and no longer counts, only when a later verified entry or skip with a reason covers the same ground. For any entry: a later skip with a reason at its level. For an entry that names a check: a later verified run of the same check. For an entry that names none (hand-written or pre-4.3.0), which speaks for its whole level: later verified runs of every check `.dos-apes/verification.json` defines at that level. A superseded entry stays in the log and stays marked.
+
+`--strict` refuses an unverified `pass` that is not superseded, a `skip` with no reason, and a level whose latest verified result is `fail`.
 
 ### `diff-stats.txt` and `diff.patch`
 
