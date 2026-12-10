@@ -443,7 +443,8 @@ function isOwnFileOf(base, file) {
 // The path comes from mission frontmatter and the packet is committed, so
 // the file is copied only when it is plainly a review: the path is relative
 // with no ".." segment; the file is a regular file, not a symlink, whose
-// real path is inside the checkout; and its content is a JSON object. A
+// real path is inside the checkout; and its content is a JSON object with a
+// string `verdict` and an array `findings`, as every review record has. A
 // path that names some other file of the project (.env, a key) is reported
 // and not copied.
 function findCodexReview(root, frontmatter) {
@@ -487,8 +488,12 @@ function findCodexReview(root, frontmatter) {
       text = fs.readFileSync(file, "utf8");
       const parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+      // A review has a verdict and a findings list. Some other JSON file of
+      // the project (a credentials file, a config) does not, and is not
+      // copied into a packet that gets committed.
+      if (typeof parsed.verdict !== "string" || !Array.isArray(parsed.findings)) throw new Error("not a review");
     } catch (_) {
-      why = "the file is not a review (its content is not a JSON object)";
+      why = "the file is not a review (it is not a JSON object with a verdict and a findings list)";
       continue;
     }
     return { recorded: true, rel, file, text };

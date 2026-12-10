@@ -382,6 +382,13 @@ group("adjudicate and the evidence packet with the new paths", () => {
     assert.ok(!out.summary.includes("secret-value"));
   });
 
+  test("a last_review_path naming a JSON file that is not a review (credentials) is not copied", () => {
+    fs.writeFileSync(path.join(root, "service-account.json"), JSON.stringify({ type: "service_account", private_key: "secret-value" }));
+    const out = pointAt("service-account.json");
+    assert.ok(!fs.existsSync(out.copied), "a JSON file that is not a review was copied into the packet");
+    assert.ok(/not a review/.test(out.summary), out.summary);
+  });
+
   test("a last_review_path that is a symlink is not copied, even to a real review", () => {
     const real = path.join(root, ".dos-apes", "codex-reviews", "real.json");
     fs.mkdirSync(path.dirname(real), { recursive: true });

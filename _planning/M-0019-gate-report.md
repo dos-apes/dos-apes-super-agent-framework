@@ -299,6 +299,11 @@ installed in that case.
    packet would copy any file `codex.last_review_path` named. Each was fixed
    with tests and folded into its part's commit with `--fixup` and
    autosquash, to keep one commit per part. The branch had not been pushed.
+   A fourth finding arrived after the push: the packet would copy any JSON
+   object the path named (a credentials file, for example). It now copies
+   only a JSON object with a `verdict` and a `findings` list. Because the
+   branch was already pushed, this is a seventh commit ("Copy only a review
+   into the packet") rather than an amendment, so Part B is two commits.
 4. **A pinned test changed.** `review-target.test.js` pinned the exact key
    list of a `log-verification.js` record. A3 requires a new `source` key,
    so the pin was extended. This changes a test, by necessity, not to make

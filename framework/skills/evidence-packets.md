@@ -77,7 +77,7 @@ Computed against the merge-base of the mission branch and the integration branch
 
 ### `codex-review.json`
 
-A copy of the review file the mission's `codex.last_review_path` names: the reviewer's verdict, findings and provenance for the latest L8 run. The file is copied only when it is plainly a review: a relative path inside the project, a regular file (not a symlink), and a JSON object. When the mission records a path and the file is not there, or is not one of those, the packet holds no `codex-review.json` and the cover sheet says why under "Adversarial review (L8)". A mission with no `codex.last_review_path` has no L8 review to include.
+A copy of the review file the mission's `codex.last_review_path` names: the reviewer's verdict, findings and provenance for the latest L8 run. The file is copied only when it is plainly a review: a relative path inside the project, a regular file (not a symlink), and a JSON object with a `verdict` and a `findings` list. When the mission records a path and the file is not there, or is not one of those, the packet holds no `codex-review.json` and the cover sheet says why under "Adversarial review (L8)". A mission with no `codex.last_review_path` has no L8 review to include.
 
 ### `auto-review.md`
 
