@@ -204,9 +204,11 @@ GitHub Actions for scheduled quality enforcement:
 
 | Workflow | Schedule | Pipeline |
 |----------|----------|----------|
-| `weekly-quality.yml` | Monday 3am | Build → typecheck → lint → test |
+| `weekly-quality.yml` | Monday 3am | Build → typecheck → lint → test (opt-in: variable `DOS_APES_WEEKLY_SWEEP`, secret `ANTHROPIC_API_KEY`; claude runtime only) |
 | `dependency-audit.yml` | Biweekly | npm audit → update → test verify |
 | `post-merge-verify.yml` | On merge | Full verification pyramid |
+
+The templates carry a placeholder where `setup-node` takes its version; the installer fills it (`.nvmrc` or `.node-version`, else `package.json` `engines.node`, else the installer's Node major) and never overwrites an existing workflow file.
 
 ---
 
@@ -247,7 +249,9 @@ The generator **refuses** to produce a packet if any level in the mission's `ver
 
 ### Verification log — the source of truth
 
-Each verification script (`check-coverage.sh`, `check-secrets.sh`, etc.) appends a JSONL record to `.planning/missions/<state>/M-NNNN/verification.jsonl` via `scripts/log-verification.js`. The helper resolves the active mission from `.planning/active-mission` (a single-line file, set when a mission moves to `doing`) and degrades gracefully — if no active mission, it warns to stderr and exits zero so the verification pipeline never blocks on logging. The L8 entry is the exception: it is written to the mission that was reviewed (resolved by `lib/review-target.js`), not to whichever mission is active.
+Since 4.3.0 a check is run through `scripts/verify-run.js <check>`: the check's level and command come from `.dos-apes/verification.json`, the output goes to `<mission dir>/verification/<level>-<check>-<stamp>.log`, and the runner appends one record with `source: "runner"`, the exit code, timings, `output_path` and `output_sha256`. The outcome comes from the exit code. Records carry a `source` (`runner`, `script`, `manual`; none means `legacy`); `evidence-packet.js` marks each verified or unverified and `--strict` refuses an unverified `pass`. The file tools are kept off the log and the output directory by `guard-evidence-files.sh`; a shell can still write them, so L8 and a clean-clone re-run are the independent controls.
+
+Each verification script (`check-coverage.sh`, `check-secrets.sh`, etc.) appends a JSONL record to `.planning/missions/<state>/M-NNNN/verification.jsonl` via `scripts/log-verification.js` (handed to the runner instead when the script was started by it, so one run is one record). The helper resolves the active mission from `.planning/active-mission` (a single-line file, set when a mission moves to `doing`) and degrades gracefully — if no active mission, it warns to stderr and exits zero so the verification pipeline never blocks on logging. The L8 entry is the exception: it is written to the mission that was reviewed (resolved by `lib/review-target.js`), not to whichever mission is active.
 
 Schema:
 
@@ -546,6 +550,8 @@ framework/
 │   ├── mission-dashboard.js         # /apes-status dashboard
 │   ├── json-field.js                # Print one field of a JSON document
 │   ├── mission-worktree.js          # Worktree create/sync/remove/list (Node, zero-dep)
+│   ├── verify-run.js                # Runs a named check; output file + one "runner" log entry
+│   ├── guard-evidence-files.sh      # PreToolUse: file tools off verification.jsonl / verification/
 │   ├── log-verification.js          # Recognizes L0–L8; graceful when no active mission
 │   ├── evidence-packet.js           # Generate the proof-of-work bundle
 │   ├── codex-check.js               # L8 — prerequisite check + capability cache
@@ -605,6 +611,7 @@ Plus: `bin/cli.js`, `package.json`, `assets/banner.txt`, `README.md`, `LICENSE`
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 4.3.0 | 2026-12 | Evidence integrity and CI templates (M-0019). `verify-run.js <check>` runs the checks named in `.dos-apes/verification.json`, keeps each run's output and writes one log entry whose outcome is the exit code; entries carry a `source`; `evidence-packet.js --strict` refuses an unverified `pass` and `/apes-build` uses it before review; `guard-evidence-files.sh` keeps the file tools off the log. L8 reviews are stored per mission and copied into the packet. Workflow templates take their Node version at install, `weekly-quality.yml` is opt-in and claude-only, existing workflow files are never overwritten. `--yes` asks nothing; a prompt at end of input exits 1. M-0018 closed out. |
 | 4.2.1 | 2026-12 | Hotfix (M-0018). Published packages 3.0.0, 3.3.0, 3.4.0 and 3.6.0 through 4.2.0 contain CRLF line endings, shell scripts included; bash on macOS and Linux cannot run them. `.gitattributes` (`* text=auto eol=lf`), a test over the exact npm pack file set, a `prepublishOnly` gate (`tools/check-pack-eol.js`, repository only) and an installer that writes `*.sh` with LF. The installer's "Next steps" text follows `--runtime`. M-0017 closed out. |
 | 4.2.0 | 2026-12 | Antigravity (`agy`) as a second runtime (M-0017). `--runtime claude\|agy\|both` in the installer; an agy install writes `.agents/skills/<name>/SKILL.md` (split under `references/` past 24,000 bytes), `.agents/hooks.json` and `GEMINI.md`. `runtimes.js` is the registry; `runtime-hook-adapter.js` runs the hook scripts under Antigravity's contract and fails closed for guards. The L8 loop's fixer is configurable (`fixer`, `fixer_model`) with a live guard check before each agy fix; reviewers are unchanged. `mission-cli.js adjudicate` records a human adjudication. agy evidence is for Windows, agy 1.5.25; macOS, the IDE and the desktop app are unverified. A Claude Code install gains two scripts and is otherwise unchanged. M-0016 closed out. |
 | 4.1.1 | 2026-12 | Documentation only (M-0016). README rewritten as a guide to the current release; stale counts and statements corrected here and in `framework/skills/README.md`. No code change. M-0015 closed out. |

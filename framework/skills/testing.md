@@ -121,6 +121,15 @@ That is what `log-verification.js` is for. Do not call it with `pass` or
 command: such an entry is the caller's claim, the evidence packet marks it
 unverified, and the strict packet check refuses it.
 
+### Mobile: simulator and emulator runs
+
+There is no dedicated mobile level yet. Until there is, record a run on an
+iOS simulator or an Android emulator at **L4**, and name the surface in
+`details.surface` (for example `ios-simulator`, `android-emulator`), so the
+entry says where the app was exercised. Define the run as an L4 check in
+`.dos-apes/verification.json` and run it through the runner where it has a
+command.
+
 ## Verification Logs
 
 Every verification run is appended as one line to a JSON-Lines log under the active mission's directory. This log is the source of truth for "did this mission pass" and is consumed by the evidence-packet generator and the status dashboard.

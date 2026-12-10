@@ -6,6 +6,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.0] — 2026-12-10
+
+**Evidence integrity and CI templates.** One mission ships: M-0019. It comes
+from the first product built with `--runtime agy`.
+
+### Added
+
+- **Verification runner.** `node scripts/verify-run.js <check>` runs a check
+  by name. Names, levels and commands live in `.dos-apes/verification.json`,
+  which the installer writes when absent and never overwrites. The runner
+  takes a name, never a command. It streams the output to the console and to
+  `<mission dir>/verification/<level>-<check>-<UTC stamp>.log`, appends one
+  entry to `verification.jsonl` (`source: "runner"`, `check`, `command`,
+  `exit_code`, `started_at`, `ended_at`, `duration_ms`, `output_path`,
+  `output_sha256`) and exits with the command's exit code. The outcome is
+  the exit code. With no active mission it runs the command, warns and
+  writes no entry.
+- **Entry sources.** Every log entry has a source: `runner`, `script`,
+  `manual`, or `legacy` for an entry with none. A check script run through
+  the runner yields one entry.
+- **Strict packet check.** `evidence-packet.js generate <id> --strict` exits
+  non-zero and names every unverified `pass`. A `skip` with a reason is
+  allowed. The packet lists every entry as verified or unverified, includes
+  the run outputs and writes `verification-status.json`.
+- **`guard-evidence-files.sh`**, and `deny` rules, keep the file tools off
+  `verification.jsonl` and mission `verification/` directories under Claude
+  Code and Antigravity. This is not tamper-proof: a shell can still write
+  them. L8 and a clean-clone re-run are the independent controls.
+- **The L8 review in the packet.** `evidence-packet.js` copies the file at
+  `codex.last_review_path` as `codex-review.json`, and says so when it is
+  missing.
+- **Mobile, docs only.** Until a mobile level exists, simulator and emulator
+  runs are recorded at L4 with `details.surface`.
+
+### Changed
+
+- `/apes-build`, `/apes-verify` and the testing skill run checks through the
+  runner. `/apes-build` generates the packet with `--strict` before review; a
+  failure leaves the mission in `doing/`.
+- `log-verification.js` is for recording a `skip` with a reason. A `pass` or
+  `fail` written with it is marked `manual` and is unverified.
+- **L8 reviews are stored per mission.** The loop writes
+  `.dos-apes/codex-reviews/<mission-id>/<run stamp>/iteration-N/review.json`;
+  `codex-review.js` without `--out` writes
+  `.dos-apes/codex-reviews/<mission-id>/<stamp>.json`; `adhoc` stands in when
+  there is no mission. Before, a second mission's loop overwrote
+  `iteration-1/review.json`, the file the first mission's
+  `codex.last_review_path` named.
+- **CI templates take their Node version at install**: `.nvmrc` or
+  `.node-version`, else `package.json` when it declares `engines.node`, else
+  the major version of the Node running the installer. The installer prints
+  which. The templates no longer say Node 20.
+- **`weekly-quality.yml` is opt-in.** The job runs only when the repository
+  variable `DOS_APES_WEEKLY_SWEEP` is `true` (otherwise skipped), fails at its
+  first step when `ANTHROPIC_API_KEY` is empty, and has a header stating that
+  every run bills API usage to the key's account and that the workflow sets
+  no spending cap. It is installed only when the runtime set includes
+  `claude`.
+- **`--yes` asks nothing.** Without `--greenfield` or `--brownfield` it picks
+  brownfield when the directory holds a project manifest or a non-empty
+  `src/` or `app/`, otherwise greenfield, and prints the choice. Without
+  `--local` or `--global` it installs into the project.
+
+### Fixed
+
+- The installer overwrote existing files in `.github/workflows/` that had a
+  template's name. It now keeps them and prints which it kept.
+- Without `--yes`, an installer whose input ended at a prompt exited 0
+  having installed nothing. It now exits 1 with a message. Piped answers
+  are read in order.
+
+### Upgrading from 4.2.x
+
+Run the installer again in the project with the same `--runtime`, then
+commit `scripts/`, `lib/` and `.dos-apes/verification.json`.
+
+1. **Review `.dos-apes/verification.json`.** It is written with default
+   commands for your package manager. Make each command the one your project
+   uses, and remove checks you do not have.
+2. **Add the evidence guard to your settings.** The installer never
+   overwrites `.claude/settings.json` or `.agents/hooks.json`.
+   - Claude Code: in `.claude/settings.json`, add to `permissions.allow`
+     `"Bash(node scripts/verify-run.js *)"`; to `permissions.deny`
+     `"Edit(**/verification.jsonl)"`, `"Write(**/verification.jsonl)"`,
+     `"Edit(.planning/missions/*/*/verification/**)"` and
+     `"Write(.planning/missions/*/*/verification/**)"`; and under
+     `hooks.PreToolUse`, in the `Edit|Write` entry, the hook
+     `{ "type": "command", "command": "node scripts/run-hook.js --blocking scripts/guard-evidence-files.sh", "timeout": 5 }`.
+   - Antigravity: move `.agents/hooks.json` aside and run the installer
+     again so it is rebuilt, then re-apply any edits of your own.
+3. **Missions in flight re-run their checks through the runner before
+   review.** Entries written before 4.3.0 are `legacy` and unverified, and
+   `/apes-build` now refuses an unverified `pass`. Run every check defined
+   for each level the mission has passed (`node scripts/verify-run.js
+   --list`); the old entries stay in the log and stop counting.
+4. **Review paths changed.** New reviews go under
+   `.dos-apes/codex-reviews/<mission-id>/`. Nothing is migrated: existing
+   review files stay where they are and an existing `codex.last_review_path`
+   keeps pointing at them.
+5. **Workflow files you already have are left as they are**, including ones
+   an earlier version installed. To update one by hand: replace
+   `with: { node-version: '20' }` with a `node-version-file` line or the
+   version you want; for `weekly-quality.yml`, copy the new template from
+   the package (`framework/ci/weekly-quality.yml`), or delete your copy and
+   run the installer again. Until you do, the old weekly sweep runs on its
+   schedule whenever `ANTHROPIC_API_KEY` is set.
+
 ## [4.2.1] — 2026-12-08
 
 **Hotfix: the npm package shipped shell scripts with Windows line endings.**

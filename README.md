@@ -456,7 +456,7 @@ L8 is opt-in cross-model review. A second model reads the diff produced by the f
 - **Read-only.** The reviewer never changes files. `sandbox` must be `read-only`; a config naming anything else refuses the run. Fixes are made by the loop's fixer under the hooks: Claude Code by default, or `agy` when `fixer` says so.
 - **Fails open.** A reviewer that is missing, unauthenticated or not ready is reported as `skipped` and the surrounding command continues. A review that starts and then fails exits 1 with a JSON line naming the kind of failure (`launch_failed`, `timeout`, `terminated`, `input_too_large`, `nonzero_exit`, `invalid_output`).
 - **Severity-gated loop.** `/apes-codex-review --loop` addresses only `high` and `critical` findings (`loop_on_severity`), for at most `max_iterations` passes (default 3). `low` and `medium` findings are reported, never auto-fixed.
-- **Recorded.** Each review is written to `.dos-apes/codex-reviews/`, and the latest verdict and unresolved-finding count go into the mission's `codex` frontmatter block, which `/apes-status` shows.
+- **Recorded.** Each review is written to `.dos-apes/codex-reviews/<mission-id>/` (`adhoc/` with no mission), so one mission's review never replaces another's; the evidence packet copies the latest as `codex-review.json`, and the latest verdict and unresolved-finding count go into the mission's `codex` frontmatter block, which `/apes-status` shows.
 
 #### Choosing the reviewer
 
@@ -528,6 +528,47 @@ The prompt template, schema and config all live in `.dos-apes/` so they can be c
 
 > **⚠️ Windows users:** the JSON files at `.dos-apes/codex-review-config.json`, `.dos-apes/codex-review-schema.json`, and the Markdown at `.dos-apes/codex-review-prompt.md` must be written **without a UTF-8 byte-order mark**. PowerShell's default `Out-File -Encoding utf8` writes a BOM that breaks the Codex CLI's JSON parsing. Edit these files in your IDE (VS Code's default UTF-8 is BOM-free), or if you must script changes use `[System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))`. The framework's installer and the `node` scripts always write BOM-free.
 
+### Running a check: the verification runner
+
+A check that has a command is run through `scripts/verify-run.js`, by name:
+
+```bash
+node scripts/verify-run.js --list     # the checks this project defines
+node scripts/verify-run.js test       # run one
+```
+
+The runner takes a check name and never a command. The commands live in `.dos-apes/verification.json`, which the installer writes when the file is absent and never overwrites:
+
+```json
+{
+  "checks": {
+    "build":     { "level": "L0", "command": "npm run build" },
+    "typecheck": { "level": "L1", "command": "npm run typecheck" },
+    "lint":      { "level": "L1", "command": "npm run lint" },
+    "test":      { "level": "L2", "command": "npm test" }
+  }
+}
+```
+
+The default file defines `build`, `typecheck`, `lint`, `doc-drift`, `test`, `coverage`, `integration`, `audit`, `secrets`, `e2e` and `visual`, with commands for the package manager the installer detects. Edit it to match your project; it is yours.
+
+For each run the runner streams the output to the console and to `<mission dir>/verification/<level>-<check>-<UTC stamp>.log` (never overwritten), appends one entry to the mission's `verification.jsonl`, and exits with the command's exit code. The outcome is `pass` only when the command exits 0. The entry carries `source: "runner"`, the check name, the command, `exit_code`, start and end times, `duration_ms`, `output_path` and `output_sha256`. With no active mission the command still runs; the runner warns and writes no entry.
+
+**Entry sources.** Every entry in `verification.jsonl` has a `source`:
+
+| Source | Written by | In the evidence packet |
+|---|---|---|
+| `runner` | `verify-run.js` | verified, when the output file is present and its hash matches |
+| `script` | a framework check script run directly, or the L8 reviewer | verified |
+| `manual` | `log-verification.js`, by hand | unverified |
+| `legacy` | an entry written before 4.3.0 (no `source`) | unverified |
+
+A check script (`check-coverage.sh`, `check-secrets.sh`, `check-doc-drift.sh`) run through the runner yields one entry, not two: the script hands its summary to the runner. `log-verification.js` remains for recording a `skip` with a reason.
+
+**The strict packet check.** `evidence-packet.js generate <M-NNNN>` marks every entry verified or unverified. With `--strict` it exits non-zero and names each `pass` that is unverified; a `skip` with a reason is allowed. `/apes-build` runs it with `--strict` before a mission moves to review, and a failure leaves the mission in `doing/`. An unverified `pass` stops counting once the same ground is re-run through the runner (every check defined at that level).
+
+**The limit.** The file tools are denied on `verification.jsonl` and on a mission's `verification/` directory under both runtimes (`scripts/guard-evidence-files.sh`, plus `deny` rules under Claude Code). This is not tamper-proof: an agent with a shell can still write those files. The independent controls are the L8 review by a second model and re-running the checks from a clean clone.
+
 ### Hook Scripts (Deterministic Quality)
 
 These fire automatically — no agent cooperation required:
@@ -536,7 +577,8 @@ These fire automatically — no agent cooperation required:
 |------|---------|--------|
 | `guard-main-branch.sh` | PreToolUse (Edit/Write) | Blocks edits to files in a checkout that is on `main` or `master` |
 | `guard-forbidden-commands.sh` | PreToolUse (Bash) | Blocks npm registry mutation, force pushes, remote branch deletion and recursive-force `rm` aimed at `/`, `~` or `..`, in any spelling |
-| `run-hook.js` | Launches the two guards above | Runs the guard with a bash that actually works; if the guard cannot run, blocks instead of letting the call through |
+| `guard-evidence-files.sh` | PreToolUse (Edit/Write) | Blocks the file tools on `verification.jsonl` and on a mission's `verification/` directory |
+| `run-hook.js` | Launches the guards above | Runs the guard with a bash that actually works; if the guard cannot run, blocks instead of letting the call through |
 | `hook-format-and-stage.sh` | PostToolUse (Edit/Write) | Formats the file and stages it |
 | `hook-typecheck.sh` | PostToolUse (Edit/Write) | TypeScript check on `.ts`/`.tsx` files |
 | `check-structure.sh` | PostToolUse (Edit/Write) | Architectural boundary enforcement |
@@ -711,7 +753,9 @@ project-root/
 │   ├── mission-filter.js        # Filters the mission list by phase or label
 │   ├── mission-dashboard.js     # Renders the /apes-status dashboard
 │   ├── json-field.js            # Prints one field of a JSON document
-│   ├── log-verification.js      # Append run to active mission's verification.jsonl
+│   ├── verify-run.js            # Run a named check; write its output and one verification.jsonl entry
+│   ├── guard-evidence-files.sh  # Keeps the file tools off verification.jsonl and verification/
+│   ├── log-verification.js      # Record a skipped level, with the reason
 │   ├── evidence-packet.js       # Generate the proof-of-work bundle
 │   ├── codex-check.js           # L8 prerequisite check (CLI + auth + structured-output capability)
 │   ├── codex-config.js          # L8 config loader
@@ -739,7 +783,8 @@ project-root/
 │   ├── codex-review-prompt.md        # reviewer prompt template (placeholders for diff/mission)
 │   ├── codex-review-schema.json      # JSON schema the reviewer's answer must conform to
 │   ├── codex-capabilities.json       # 24h-TTL readiness cache, keyed by provider + model
-│   └── codex-reviews/                # per-iteration packets + result.json (audit trail)
+│   ├── verification.json             # named checks: level + command, run by scripts/verify-run.js
+│   └── codex-reviews/                # <mission-id or adhoc>/…: reviews, per-iteration packets; result.json
 ├── docs/templates/              # PRD, ADR, ExecPlan, mission, architecture rules
 ├── claude-desktop-skills/       # 4 authoring skills to copy into a Claude Desktop project
 └── .github/workflows/           # CI workflow templates (optional)
@@ -748,7 +793,7 @@ project-root/
     └── post-merge-verify.yml
 ```
 
-The installer never overwrites an existing `CLAUDE.md`, `.claude/settings.json`, `.planning/`, `.dos-apes/codex-review-config.json` or `.dos-apes/project-config.json`. With `--no-hooks`, `scripts/` and `lib/` are not installed.
+The installer never overwrites an existing `CLAUDE.md`, `.claude/settings.json`, `.planning/`, `.dos-apes/codex-review-config.json`, `.dos-apes/project-config.json`, `.dos-apes/verification.json` or any existing file in `.github/workflows/`. With `--no-hooks`, `scripts/` and `lib/` are not installed.
 
 This is a Claude Code install (`--runtime claude`, the default). For what `--runtime agy` writes instead of `.claude/` and `CLAUDE.md`, see [Antigravity (agy) runtime](#antigravity-agy-runtime); it never overwrites an existing `GEMINI.md` or `.agents/hooks.json`.
 
@@ -771,15 +816,30 @@ Built-in branching strategy with hook-enforced main branch protection:
 
 ## CI Workflows (Optional)
 
-Three GitHub Actions templates are installed to `.github/workflows/`:
+GitHub Actions templates are installed to `.github/workflows/`:
 
 | Workflow | Schedule | Purpose |
 |----------|----------|---------|
-| `weekly-quality.yml` | Monday 3am | Full quality sweep: build, typecheck, lint, test |
+| `weekly-quality.yml` | Monday 3am | Claude Code runs build, typecheck, lint and tests, fixes what fails, opens a pull request. Opt-in, see below. Not installed for an agy-only project |
 | `dependency-audit.yml` | Biweekly | npm audit + auto-update with test verification |
 | `post-merge-verify.yml` | On merge to main | Full verification pyramid after every merge |
 
 Skip with `npx dos-apes-super-agent --no-ci`.
+
+**Node version.** No template names a Node version. At install the installer picks where each workflow reads it from, in this order, and prints the choice:
+
+1. `.nvmrc` or `.node-version`, when the project has one (`node-version-file`).
+2. `package.json`, when it declares `engines.node` (`node-version-file: package.json`).
+3. Otherwise the major version of the Node that ran the installer (`node-version: '24'`).
+
+**The weekly sweep costs money and is off until you turn it on.** `weekly-quality.yml` runs Claude Code headless in CI. Every run bills API usage to the account that owns the `ANTHROPIC_API_KEY` secret, and the workflow sets no spending cap. It needs two switches:
+
+1. Repository variable `DOS_APES_WEEKLY_SWEEP` set to `true`. With any other value, or none, the job is skipped, not failed.
+2. Repository secret `ANTHROPIC_API_KEY`. With the variable on and the secret empty, the job fails at its first step with a message that says so.
+
+**agy-only installs do not get `weekly-quality.yml`.** It runs Claude Code and reads `CLAUDE.md`; an install made with `--runtime agy` has neither. A sweep that runs on agy does not exist yet.
+
+**Existing workflow files are never overwritten.** If `.github/workflows/<name>.yml` already exists, the installer keeps it and prints its name. To take a newer template, delete or rename your file and run the installer again, or copy the changes in by hand from the package's `framework/ci/` (replace the `__DOS_APES_NODE_VERSION__` placeholder with a version).
 
 ---
 
@@ -838,13 +898,15 @@ npx dos-apes-super-agent --local           # Install to ./.claude/ (this project
 npx dos-apes-super-agent --global          # Install to ~/.claude/ (all projects)
 npx dos-apes-super-agent --greenfield      # New project (skip prompt)
 npx dos-apes-super-agent --brownfield      # Existing project (skip prompt)
-npx dos-apes-super-agent --yes             # Accept all defaults
+npx dos-apes-super-agent --yes             # Accept all defaults and ask nothing (see below)
 npx dos-apes-super-agent --runtime agy     # Runtime: claude (default), agy, both, or claude,agy
 npx dos-apes-super-agent --no-hooks        # Skip hook scripts
 npx dos-apes-super-agent --no-ci           # Skip CI workflow templates
 npx dos-apes-super-agent --version         # Print version
 npx dos-apes-super-agent --help            # Show all options
 ```
+
+`--yes` asks nothing. Without `--local` or `--global` it installs into this project. Without `--greenfield` or `--brownfield` it chooses **brownfield** when the directory already holds a project manifest (`package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `Gemfile`, `composer.json`) or a non-empty `src/` or `app/` directory, and **greenfield** otherwise. It prints what it chose. Without `--yes`, a prompt that reaches the end of its input (no terminal, a closed pipe) exits 1 and installs nothing.
 
 ---
 

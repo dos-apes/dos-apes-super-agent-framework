@@ -2,7 +2,7 @@
 id: M-0019
 schema_version: 2
 title: Verification runner, review paths, CI templates
-state: doing
+state: review
 created: 2026-12-10
 updated: 2026-12-10
 workspace:
@@ -37,53 +37,53 @@ Facts verified by the CPO on main (04e2340):
 
 ## Acceptance
 
-- [ ] K: M-0018 closeout. recordMerge("M-0018", { commit: "04e2340" }) on
+- [x] K: M-0018 closeout. recordMerge("M-0018", { commit: "04e2340" }) on
       root _planning/missions; on success the reviewer confirmation is
       appended verbatim and M-0018 moves review -> done; a refusal is recorded
       verbatim and M-0018 stays in review/.
-- [ ] A1: .dos-apes/verification.json maps check names to a level and a
+- [x] A1: .dos-apes/verification.json maps check names to a level and a
       command; the installer writes it if absent and never overwrites it;
       scripts/verify-run.js <check> accepts only a defined check name and
       refuses a command on its own command line.
-- [ ] A2: the runner resolves the mission as log-verification.js does, runs
+- [x] A2: the runner resolves the mission as log-verification.js does, runs
       the command, streams output to the console and to a never-overwritten
       <mission dir>/verification/<level>-<check>-<UTC stamp>.log, appends one
       JSONL entry (source, check, command, exit_code, started_at, ended_at,
       duration_ms, output_path, output_sha256), derives outcome from the exit
       code, exits with it; with no mission it runs, warns, writes no entry.
-- [ ] A3: every new entry carries source runner | script | manual; entries
+- [x] A3: every new entry carries source runner | script | manual; entries
       without one are legacy; a check script run through the runner yields
       exactly one entry; log-verification.js stays for skip with a reason.
-- [ ] A4: evidence-packet.js marks each entry verified or unverified;
+- [x] A4: evidence-packet.js marks each entry verified or unverified;
       --strict exits non-zero naming each unverified pass; /apes-build runs
       it before review and a strict failure leaves the mission in doing/.
-- [ ] A5: apes-build, apes-verify and the testing skill run every level
+- [x] A5: apes-build, apes-verify and the testing skill run every level
       through verify-run.js; the runner is in allowed-tools and
       settings.json; write tools are denied on **/verification.jsonl and on
       a mission's verification/ directory under both runtimes; the limit is
       documented.
-- [ ] A6: runner, packet and guard tests as listed in the brief.
-- [ ] B: per-mission review paths
+- [x] A6: runner, packet and guard tests as listed in the brief.
+- [x] B: per-mission review paths
       (.dos-apes/codex-reviews/<mission-id or adhoc>/<run stamp>/iteration-N/review.json;
       codex-review.js default <mission-id or adhoc>/<stamp>.json);
       last_review_path contract kept, no migration; the packet copies the
       review as codex-review.json or says plainly that it is missing; tests.
-- [ ] C1: no hard-coded Node version in installed workflows (.nvmrc or
+- [x] C1: no hard-coded Node version in installed workflows (.nvmrc or
       .node-version, else package.json engines.node, else the installer's
       Node major); the installer prints the choice.
-- [ ] C2: weekly-quality.yml gated on repository variable
+- [x] C2: weekly-quality.yml gated on repository variable
       DOS_APES_WEEKLY_SWEEP == "true", fails first with a clear message on an
       empty ANTHROPIC_API_KEY, carries a cost header, and is installed only
       when the runtime set includes claude.
-- [ ] C3: current overwrite behavior established and reported; the installer
+- [x] C3: current overwrite behavior established and reported; the installer
       never overwrites an existing workflow file and prints the ones skipped.
-- [ ] C4: dependency-audit.yml and weekly-quality.yml assessed from reading,
+- [x] C4: dependency-audit.yml and weekly-quality.yml assessed from reading,
       not fixed; parked.
-- [ ] C5: tests for C1 (three sources), C2 and C3.
-- [ ] D: --yes with neither --greenfield nor --brownfield chooses without
+- [x] C5: tests for C1 (three sources), C2 and C3.
+- [x] D: --yes with neither --greenfield nor --brownfield chooses without
       asking (rule stated in --help) and prints the choice; a prompt that
       reaches end of input exits 1 with a message; tests for both.
-- [ ] P: README, testing skill, CHANGELOG [4.3.0] with "Upgrading from
+- [x] P: README, testing skill, CHANGELOG [4.3.0] with "Upgrading from
       4.2.x"; 4.3.0; new tests in test:lib; npm test; the packed .tgz
       inspected; M-0019 in review; gate report; branch pushed, PR opened,
       gh pr checks watched on all 4 matrix jobs and CodeQL.
@@ -113,3 +113,14 @@ Merging, tagging, publishing, npm deprecate.
 ## Workpad
 
 <!-- Append timestamped entries; do not delete prior entries. -->
+
+### 2026-12-10 20:11
+Builder report. Parts K, A, B, C, D and P are done, one commit each on feat/m-0019-verification-runner-review-paths-ci-templates.
+
+- npm test: exit 0, 28 suites, 1184 passed, 0 failed (Windows 11, Node 24).
+- Tarball 4.3.0 read from the .tgz: 100 files, the two new scripts present, no test files, no _planning/ or tools/, no CR byte. Deleted afterwards.
+- C3 finding: the installer overwrote an existing workflow file with a template name. It now keeps it and prints the name.
+- C4: dependency-audit.yml cannot succeed as written; weekly-quality.yml can end green only by doing nothing. Not fixed, parked.
+- Part D rule: brownfield when a project manifest or a non-empty src/ or app/ exists, else greenfield.
+- Flagged items, red-first evidence and the 4.2.1 upgrade notes: _planning/M-0019-gate-report.md.
+- Not done by the builder: merge, tag, publish. PR checks are watched after the push; their result is in the PR.

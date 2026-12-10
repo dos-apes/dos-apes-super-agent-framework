@@ -664,6 +664,7 @@ group("installer — runtimes (M-0017 D)", () => {
     ".claude/commands/apes-evidence.md",
     ".claude/commands/apes-mission.md",
     ".claude/commands/apes-verify.md",
+    ".claude/settings.README.md", // M-0019 P: the "Evidence files" section
     ".claude/settings.json",
     ".claude/skills/cross-model-review.md",
     ".claude/skills/evidence-packets.md",
