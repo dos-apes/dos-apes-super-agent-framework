@@ -502,6 +502,17 @@ group("--strict (M-0019 A4)", () => {
     assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
   });
 
+  test("a pipe, a backslash or a line break in an entry does not change the entries table", () => {
+    const proj = makeProject();
+    appendEntry(proj, { ...plainEntry("L0", "skip", "n/a", "manual"), check: "a|b\\|c\nd" });
+    generateRaw(proj, []);
+    const summaryMd = fs.readFileSync(path.join(proj.evidenceDir, "summary.md"), "utf8");
+    const row = summaryMd.split("\n").find((l) => l.startsWith("| 1 |"));
+    assert.ok(row, summaryMd);
+    assert.ok(row.includes("a\\|b\\\\\\|c d"), row);
+    assert.strictEqual(row.split(/(?<!\\)(?:\\\\)*\|/).length, 9, row);
+  });
+
   test("an unverified pass written AFTER the runner entry is not superseded", () => {
     const proj = makeProject();
     runnerEntry(proj);

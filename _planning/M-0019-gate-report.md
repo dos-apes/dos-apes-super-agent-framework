@@ -304,6 +304,10 @@ installed in that case.
    only a JSON object with a `verdict` and a `findings` list. Because the
    branch was already pushed, this is a seventh commit ("Copy only a review
    into the packet") rather than an amendment, so Part B is two commits.
+   CodeQL then failed the first push with one high alert
+   (`js/incomplete-sanitization`): the new entries table in `summary.md`
+   escaped `|` but not `\`. An eighth commit ("Escape table cells in the
+   packet summary") escapes backslash, pipe and line breaks in every cell.
 4. **A pinned test changed.** `review-target.test.js` pinned the exact key
    list of a `log-verification.js` record. A3 requires a new `source` key,
    so the pin was extended. This changes a test, by necessity, not to make

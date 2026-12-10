@@ -522,6 +522,15 @@ function copyTree(src, dst) {
 
 // ─── Summary builder ────────────────────────────────────────────────────────
 
+// Text for one markdown table cell. Log entries are data: a backslash, a
+// pipe or a line break in one must not change the table's shape.
+function cell(value) {
+  return String(value === null || value === undefined ? "" : value)
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/\r?\n/g, " ");
+}
+
 function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations }) {
   const lines = [];
   lines.push(`# Evidence Packet: ${meta.id} — ${meta.title || "(no title)"}`);
@@ -563,7 +572,7 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
     const required = meta.requiredLevels.includes(lvl) ? "yes" : (meta.optionalLevels.includes(lvl) ? "optional" : "no");
     const outcome = entry ? entry.outcome : "(no run)";
     const summary = entry ? (entry.summary || "") : "";
-    lines.push(`| ${lvl} | ${required} | ${outcome} | ${summary.replace(/\|/g, "\\|")} |`);
+    lines.push(`| ${lvl} | ${required} | ${outcome} | ${cell(summary)} |`);
   }
   lines.push("");
 
@@ -643,7 +652,7 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
     for (const r of rows) {
       const note = `${r.reason}${r.superseded ? "; superseded by a later verified entry" : ""}`;
       lines.push(
-        `| ${r.index} | ${r.level || ""} | ${r.check || ""} | ${r.outcome || ""} | ${r.source} | ${r.status} | ${note.replace(/\|/g, "\\|")} |`
+        `| ${r.index} | ${cell(r.level)} | ${cell(r.check)} | ${cell(r.outcome)} | ${cell(r.source)} | ${r.status} | ${cell(note)} |`
       );
     }
     lines.push("");
