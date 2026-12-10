@@ -1244,7 +1244,9 @@ group("B5 — codex state and verification log go to the mission copy that was f
     const entries = readJsonl(proj.rootLog);
     assert.strictEqual(entries.length, 1);
     assert.deepStrictEqual(Object.keys(entries[0]),
-      ["timestamp", "level", "level_name", "outcome", "duration_ms", "details", "summary"]);
+      ["timestamp", "level", "level_name", "outcome", "duration_ms", "details", "summary", "source"]);
+    // M-0019 A3: every new entry carries its source; a direct call is manual.
+    assert.strictEqual(entries[0].source, "manual");
     assert.strictEqual(entries[0].level_name, "Unit Tests");
     assert.ok(!fs.existsSync(proj.wtLog));
   });

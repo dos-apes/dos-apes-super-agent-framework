@@ -27,6 +27,11 @@
             "type": "command",
             "command": "node scripts/run-hook.js --blocking scripts/guard-main-branch.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node scripts/run-hook.js --blocking scripts/guard-evidence-files.sh",
+            "timeout": 5
           }
         ]
       },
@@ -182,6 +187,7 @@
       "Bash(node scripts/mission-cli.js *)",
       "Bash(node scripts/mission-worktree.js *)",
       "Bash(node scripts/evidence-packet.js *)",
+      "Bash(node scripts/verify-run.js *)",
       "Bash(node scripts/log-verification.js *)",
       "Bash(node scripts/codex-check.js *)",
       "Bash(node scripts/codex-review.js *)",
@@ -277,7 +283,11 @@
       "Read(.env)",
       "Read(.env.*)",
       "Edit(.claude/settings.json)",
-      "Write(.claude/settings.json)"
+      "Write(.claude/settings.json)",
+      "Edit(**/verification.jsonl)",
+      "Write(**/verification.jsonl)",
+      "Edit(.planning/missions/*/*/verification/**)",
+      "Write(.planning/missions/*/*/verification/**)"
     ]
   },
 

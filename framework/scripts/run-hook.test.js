@@ -476,6 +476,8 @@ group("A3 — settings.json launches the two guards through the runner", () => {
     assert.deepStrictEqual(others, [
       "echo '🦍 Dos Apes session started. Branch: '$(git branch --show-current)'. Tasks:' && cat .planning/ROADMAP.md 2>/dev/null | head -5 || echo 'No roadmap yet'",
       "bash scripts/metrics-init.sh 2>/dev/null || true",
+      // M-0019 A5: a third blocking guard, launched the same way as the two above.
+      "node scripts/run-hook.js --blocking scripts/guard-evidence-files.sh",
       "bash scripts/hook-format-and-stage.sh 2>/dev/null || true",
       "bash scripts/hook-typecheck.sh 2>/dev/null || true",
       "bash scripts/check-structure.sh 2>/dev/null || true",

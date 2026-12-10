@@ -1,7 +1,7 @@
 ---
 name: testing
 description: Testing patterns, TDD, coverage enforcement, E2E with Playwright, visual regression, accessibility testing. Load when writing tests, configuring test runners, or verifying quality.
-allowed-tools: Read, Grep, Glob, Bash(bash scripts/check-:*), Bash(node scripts/log-verification.js:*), Bash(npx playwright:*)
+allowed-tools: Read, Grep, Glob, Bash(bash scripts/check-:*), Bash(node scripts/verify-run.js:*), Bash(node scripts/log-verification.js:*), Bash(npx playwright:*)
 ---
 
 # Testing Skill
@@ -25,6 +25,8 @@ L7:   Visual Regression        ← Playwright screenshot diff
 L8:   Adversarial Review       ← Cross-model review via Codex CLI (opt-in, fails open)
 ```
 
+Each level with a command is run as `node scripts/verify-run.js <check>` (see "Running a Check" below); the commands on the right are what the default checks run.
+
 Levels 0-5 are mandatory. Levels 6-7 activate when Playwright is configured. L8 is opt-in — see [`cross-model-review.md`](./cross-model-review.md).
 
 ### Enforcement tiers
@@ -40,6 +42,85 @@ The pyramid groups into four tiers by *how* a level is enforced. The tier matter
 
 L8 is the only level in its tier today. The "fails open" guarantee is part of the contract: any pyramid run that completes L0–L7 successfully must complete with a green overall verdict regardless of L8's state, including the case where Codex is offline, unauthenticated, or disabled in `.dos-apes/codex-review-config.json`.
 
+## Running a Check: the Verification Runner
+
+Every check that has a command is run through the runner, by name:
+
+```bash
+node scripts/verify-run.js --list
+node scripts/verify-run.js build
+node scripts/verify-run.js test
+```
+
+The runner writes the verification entry itself. The agent supplies a check
+name and nothing else: no command, no outcome.
+
+### `.dos-apes/verification.json`
+
+The project's checks. Each name maps to a pyramid level and a command:
+
+```json
+{
+  "checks": {
+    "build":     { "level": "L0",   "command": "npm run build" },
+    "typecheck": { "level": "L1",   "command": "npm run typecheck" },
+    "lint":      { "level": "L1",   "command": "npm run lint" },
+    "doc-drift": { "level": "L1.5", "command": "bash scripts/check-doc-drift.sh" },
+    "test":      { "level": "L2",   "command": "npm test" },
+    "coverage":  { "level": "L2.5", "command": "bash scripts/check-coverage.sh" },
+    "integration": { "level": "L3", "command": "npm run test:integration" },
+    "audit":     { "level": "L5",   "command": "npm audit --audit-level=high" },
+    "secrets":   { "level": "L5",   "command": "bash scripts/check-secrets.sh" },
+    "e2e":       { "level": "L6",   "command": "npx playwright test" },
+    "visual":    { "level": "L7",   "command": "npx playwright test --project=visual-regression" }
+  }
+}
+```
+
+That is the default the installer writes when the file is absent (with the
+project's package manager in the commands). The installer never overwrites
+it. A project changes a command, or adds a check, by editing this file: a
+reviewed diff. A check name is lowercase letters, digits, `.`, `_` and `-`.
+
+The runner accepts only a name defined in that file. It does not take a
+command on its own command line. `node scripts/verify-run.js *` is on Claude
+Code's permission allowlist, and under Antigravity the PreToolUse guard sees
+only the outer command, so a runner that ran whatever followed its name would
+be a way around both.
+
+### What a run does
+
+1. Resolves the active mission from `.planning/active-mission`: the checkout
+   it is run in first (a mission worktree has its own), then the main
+   checkout's.
+2. Runs the check's command from the root of that checkout, streaming the
+   output to the console and to a new file
+   `.planning/missions/<state>/M-NNNN/verification/<level>-<check>-<UTC stamp>.log`.
+   A file is never overwritten: every attempt keeps its own output.
+3. Appends one entry to the mission's `verification.jsonl`.
+4. Exits with the command's exit code.
+
+`outcome` is `pass` when the command exits 0 and `fail` otherwise. No
+argument sets it. A failed attempt stays in the log; fix the cause and run
+the check again.
+
+With no active mission (or one whose file cannot be found) the runner still
+runs the command and exits with its code. It warns on stderr and writes no
+entry and no output file.
+
+### Skipping a level
+
+A level that does not apply is recorded by hand, with the reason:
+
+```bash
+node scripts/log-verification.js L6 skip "No UI in this mission"
+```
+
+That is what `log-verification.js` is for. Do not call it with `pass` or
+`fail` for build, lint, typecheck, test, audit or any other check that has a
+command: such an entry is the caller's claim, the evidence packet marks it
+unverified, and the strict packet check refuses it.
+
 ## Verification Logs
 
 Every verification run is appended as one line to a JSON-Lines log under the active mission's directory. This log is the source of truth for "did this mission pass" and is consumed by the evidence-packet generator and the status dashboard.
@@ -48,23 +129,32 @@ Every verification run is appended as one line to a JSON-Lines log under the act
 
 ```
 .planning/missions/<state>/M-NNNN/verification.jsonl
+.planning/missions/<state>/M-NNNN/verification/<level>-<check>-<UTC stamp>.log
 ```
 
 The per-mission directory (`M-NNNN/`) lives alongside the mission's markdown file (`M-NNNN-<slug>.md`) inside the current state folder. When a mission transitions states, both move together.
 
 ### Record schema
 
-One JSON object per line:
+One JSON object per line. An entry written by the runner:
 
 ```json
 {
-  "timestamp": "2026-04-30T15:23:01Z",
+  "timestamp": "2026-12-10T19:02:28Z",
   "level": "L2",
   "level_name": "Unit Tests",
   "outcome": "pass",
   "duration_ms": 12340,
   "details": {},
-  "summary": "All 47 unit tests passed"
+  "summary": "test: npm test exited 0",
+  "source": "runner",
+  "check": "test",
+  "command": "npm test",
+  "exit_code": 0,
+  "started_at": "2026-12-10T19:02:15.660Z",
+  "ended_at": "2026-12-10T19:02:28.000Z",
+  "output_path": "verification/L2-test-20261210T190215660Z.log",
+  "output_sha256": "9f2c..."
 }
 ```
 
@@ -72,48 +162,77 @@ One JSON object per line:
 |---|---|---|
 | `timestamp` | string | ISO 8601 UTC, second precision |
 | `level` | string | Pyramid level ID: `L0`, `L0.5`, `L1`, `L1.5`, `L2`, `L2.5`, `L3`, `L4`, `L5`, `L6`, `L7`, `L8` |
-| `level_name` | string | Human-readable name; canonical mapping in `log-verification.js` |
+| `level_name` | string | Human-readable name; canonical mapping in `lib/review-target.js` |
 | `outcome` | string | `pass` \| `fail` \| `skip` |
 | `duration_ms` | number \| null | Wall-clock duration; `null` if not measured |
 | `details` | object | Level-specific freeform JSON (coverage percentages, tool name, etc.) |
-| `summary` | string | One-line human-readable result |
+| `summary` | string | One-line human-readable result; for a skip, the reason |
+| `source` | string | `runner` \| `script` \| `manual`. Absent on entries written before 4.3.0, which are read as `legacy` |
+| `check` | string | Runner only: the check name |
+| `command` | string | Runner only: the command that was run |
+| `exit_code` | number | Runner only |
+| `started_at`, `ended_at` | string | Runner only: ISO 8601 UTC, millisecond precision |
+| `output_path` | string | Runner only: the output file, relative to the mission directory |
+| `output_sha256` | string | Runner only: sha256 of the output file's bytes |
 
-The schema is intentionally minimal — anything that varies between levels lives in `details`.
+### Entry sources
 
-### How to log a run
+| Source | Written by | In the evidence packet |
+|---|---|---|
+| `runner` | `scripts/verify-run.js` | verified when the output file exists and its sha256 matches |
+| `script` | a check script reporting its own result (`check-coverage.sh`, `check-secrets.sh`, `check-doc-drift.sh` run directly; `codex-review.js` for L8) | verified by source |
+| `manual` | `scripts/log-verification.js` called directly | unverified |
+| `legacy` | anything written before 4.3.0 (no `source` field) | unverified |
 
-Verification scripts call the helper after their main work:
+A check script run through the runner produces one entry, not two. The runner
+sets `DOS_APES_VERIFY_HANDOFF` for the command; `log-verification.js` then
+hands the script's record to the runner instead of writing it to the log, and
+the runner puts the script's summary and details into its own entry
+(`details.reported_outcome` keeps what the script said). The outcome is still
+the exit code. A script that reports `fail` and exits 0 gives a `pass` the
+packet marks unverified.
 
-```bash
-node scripts/log-verification.js <level> <outcome> <summary> [details-json]
-```
+### The strict packet check
 
-Example from `check-coverage.sh`:
+`node scripts/evidence-packet.js generate <M-NNNN>` marks every entry
+verified or unverified, in `summary.md` and in `verification-status.json`.
+With `--strict` it exits non-zero, naming each one, if a `pass` entry is
+unverified. A `skip` with a reason is allowed. `/apes-build` generates the
+packet with `--strict` before a mission moves to review; a strict failure
+leaves the mission in `doing/`.
 
-```bash
-node scripts/log-verification.js L2.5 pass \
-  "Coverage 80% threshold met (lines=82 branches=78 functions=85)" \
-  '{"runner":"vitest","threshold":80,"lines":82,"branches":78,"functions":85}'
-```
+An earlier entry is superseded, and no longer counts, only when something
+later covers the same ground:
 
-The helper resolves the active mission ID by reading `.planning/active-mission` (a one-line file written when a mission transitions to `doing`): the checkout it is run in first — a mission worktree has its own — then the main checkout's. The mission file is located in the same order, and the record is appended beside the copy that was found.
+- an entry that names a check: a later verified run of the same check;
+- an entry that names no check (hand-written or pre-4.3.0) speaks for its
+  whole level: later verified runs of **every** check `verification.json`
+  defines at that level, or a later check script entry or skip-with-reason at
+  that level.
+
+So a mission whose log holds hand-written or pre-4.3.0 `pass` entries is
+brought up to date by running all of that level's checks again through the
+runner (both `lint` and `typecheck` for L1). Nothing is removed from the log.
+
+**The limit.** Write tools are denied on `verification.jsonl` and on files
+under a mission's `verification/` directory, under Claude Code and under
+Antigravity (`scripts/guard-evidence-files.sh`, which resolves the path
+first, so `..`, doubled slashes, trailing dots and symlinked parents do not
+get around it). That stops a hand-edit through the file tools. It does not stop
+a shell redirect, and the check is not tamper-proof: someone with a shell can
+write an entry and a matching file. The independent controls are L8 and a
+clean-clone re-run of the checks.
 
 ### Graceful degradation contract
 
-The verification log is **best-effort**. If any of these conditions hold, the helper prints a single warning to stderr and exits zero:
+The verification log is **best-effort** for the check scripts. If any of these conditions hold, `log-verification.js` prints a single warning to stderr and exits zero:
 
 - `.planning/active-mission` does not exist or is unreadable.
 - The active-mission file contains an invalid mission ID.
 - The mission file cannot be located in any state directory.
 - The log file cannot be written (permissions, disk full, etc.).
 
-Calling scripts must therefore never fail because of logging. The pattern in every script is:
-
-```bash
-node scripts/log-verification.js <args> 2>/dev/null || true
-```
-
-Argument-validation errors (unknown level, invalid outcome, malformed JSON) exit with code 2 — these are programmer errors and should surface in development, but the `|| true` in the call site keeps the verification pipeline running.
+A check script therefore never fails because of logging. Argument-validation errors (unknown level, invalid outcome, malformed JSON) exit with code 2.
 
 ## Unit Testing Patterns
 

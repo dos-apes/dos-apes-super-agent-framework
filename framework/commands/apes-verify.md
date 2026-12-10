@@ -1,6 +1,6 @@
 ---
 description: Run the full verification stack
-allowed-tools: Read, Grep, TaskUpdate, Bash(bash scripts/check-:*), Bash(npm run build:*), Bash(npm run lint:*), Bash(npm run typecheck:*), Bash(npm test:*), Bash(npm audit:*), Bash(npx playwright:*), Bash(node scripts/codex-review.js:*), Bash(node scripts/log-verification.js:*)
+allowed-tools: Read, Grep, TaskUpdate, Bash(node scripts/verify-run.js:*), Bash(node scripts/codex-review.js:*), Bash(node scripts/log-verification.js:*)
 ---
 
 # Verify
@@ -60,6 +60,42 @@ the fix loop lives in /apes-codex-review --loop and /apes-build.
 
 ---
 
+## HOW A CHECK IS RUN
+
+Every check with a command runs through the verification runner:
+
+```bash
+node scripts/verify-run.js --list
+```
+
+`node scripts/verify-run.js <check>` takes one argument, the name of a check
+defined in `.dos-apes/verification.json` (name → level and command). It runs
+that command, streams the output to the console and to a new file under the
+active mission's `verification/` directory, and appends the entry to the
+mission's `verification.jsonl` itself. The outcome in that entry comes from
+the command's exit code. The runner exits with the same code.
+
+Rules:
+
+- Never run a level's command directly (`npm run build`, `npm test`, ...) to
+  claim a level, and never call `scripts/log-verification.js` with `pass` or
+  `fail` for it. An entry the runner did not write is marked unverified in the
+  evidence packet, and `evidence-packet.js generate --strict` refuses it.
+- The runner does not take a command on its command line. To change what a
+  check runs, or to add one, edit `.dos-apes/verification.json` (a reviewed
+  diff) and run the check by name.
+- A check that fails stays in the log. Fix the cause and run the check again;
+  the new attempt is a new entry with its own output file.
+- A level that does not apply is recorded as a skip, with the reason:
+  `node scripts/log-verification.js <level> skip "<reason>"`.
+- Do not edit `verification.jsonl` or anything under a mission's
+  `verification/` directory. The file tools are denied there.
+
+With no active mission the runner still runs the check and exits with its
+code; it writes no entry and says so on stderr.
+
+---
+
 ## STEP 1: RUN VERIFICATION
 
 ```bash
@@ -75,7 +111,7 @@ FAILED=0
 # Level 0: Build
 echo "Level 0: Build"
 echo "─────────────────────────────"
-if npm run build 2>&1; then
+if node scripts/verify-run.js build; then
   echo "✅ Build passed"
 else
   echo "❌ Build FAILED"
@@ -88,7 +124,7 @@ echo "Level 1: Static Analysis"
 echo "─────────────────────────────"
 
 echo "  Types..."
-if npm run typecheck 2>&1; then
+if node scripts/verify-run.js typecheck; then
   echo "  ✅ Types passed"
 else
   echo "  ❌ Types FAILED"
@@ -96,7 +132,7 @@ else
 fi
 
 echo "  Lint..."
-if npm run lint 2>&1; then
+if node scripts/verify-run.js lint; then
   echo "  ✅ Lint passed"
 else
   echo "  ❌ Lint FAILED"
@@ -107,7 +143,7 @@ echo ""
 # Level 2: Unit Tests
 echo "Level 2: Unit Tests"
 echo "─────────────────────────────"
-if npm test 2>&1; then
+if node scripts/verify-run.js test; then
   echo "✅ Unit tests passed"
 else
   echo "❌ Unit tests FAILED"
@@ -118,21 +154,17 @@ echo ""
 # Level 2.5: Coverage Gate
 echo "Level 2.5: Coverage Gate"
 echo "─────────────────────────────"
-if [ -f "scripts/check-coverage.sh" ]; then
-  if bash scripts/check-coverage.sh 2>&1; then
-    echo "✅ Coverage meets threshold"
-  else
-    echo "⚠️ Coverage below threshold"
-  fi
+if node scripts/verify-run.js coverage; then
+  echo "✅ Coverage meets threshold"
 else
-  echo "⚠️ Coverage script not found — skipping"
+  echo "⚠️ Coverage below threshold, or no coverage check defined"
 fi
 echo ""
 
 # Level 3: Integration Tests
 echo "Level 3: Integration Tests"
 echo "─────────────────────────────"
-if npm run test:integration 2>&1 || npm run test:e2e 2>&1; then
+if node scripts/verify-run.js integration; then
   echo "✅ Integration tests passed"
 else
   echo "⚠️  No integration tests found or failed"
@@ -165,19 +197,17 @@ echo "Level 5: Security Scan"
 echo "─────────────────────────────"
 
 echo "  Dependency audit..."
-npm audit --audit-level=high 2>&1 | tail -5
-AUDIT_EXIT=$?
-if [ $AUDIT_EXIT -eq 0 ]; then
+if node scripts/verify-run.js audit; then
   echo "  ✅ No high/critical vulnerabilities"
 else
-  echo "  ⚠️ Vulnerabilities found (review npm audit output)"
+  echo "  ⚠️ Vulnerabilities found (review the audit output)"
 fi
 
 echo "  Secret detection..."
-if [ -f "scripts/check-secrets.sh" ]; then
-  bash scripts/check-secrets.sh 2>&1
+if node scripts/verify-run.js secrets; then
+  echo "  ✅ No secrets detected"
 else
-  echo "  ⚠️ Secret detection script not found — skipping"
+  echo "  ⚠️ Possible secrets found, or no secrets check defined"
 fi
 echo ""
 
@@ -204,7 +234,7 @@ if [ -f "playwright.config.ts" ] || [ -f "playwright.config.js" ]; then
   echo ""
   echo "Level 6: E2E / Browser Tests"
   echo "─────────────────────────────"
-  npx playwright test || { echo "❌ E2E FAILED"; FAILED=1; }
+  node scripts/verify-run.js e2e || { echo "❌ E2E FAILED"; FAILED=1; }
 fi
 
 # Level 7: Visual Regression (if baselines exist)
@@ -212,7 +242,7 @@ if [ -d "tests/visual-baselines" ]; then
   echo ""
   echo "Level 7: Visual Regression"
   echo "─────────────────────────────"
-  npx playwright test --project=visual-regression || echo "⚠️ Visual differences detected"
+  node scripts/verify-run.js visual || echo "⚠️ Visual differences detected"
 fi
 ```
 
@@ -274,18 +304,14 @@ if [ "$L8_ENABLED" -eq 1 ]; then
     esac
   fi
 
-  # Log to mission verification log if missions framework is present.
-  # log-verification.js itself is graceful: missing active-mission → warns
-  # to stderr and exits 0. The 2>/dev/null || true keeps this best-effort.
-  if [ -f "scripts/log-verification.js" ]; then
-    case "$L8_STATE" in
-      verdict:accept:*) L8_OUTCOME=pass ;;
-      skipped:*)        L8_OUTCOME=skip ;;
-      verdict:*)        L8_OUTCOME=fail ;;
-      *)                L8_OUTCOME=skip ;;
-    esac
-    node scripts/log-verification.js L8 "$L8_OUTCOME" "Adversarial review (single-shot) — $L8_STATE" 2>/dev/null || true
-  fi
+  # codex-review.js writes the L8 entry itself when a review ran. A skipped
+  # review writes none: record the skip, with its reason. No pass or fail is
+  # ever logged from here.
+  case "$L8_STATE" in
+    skipped:*)
+      node scripts/log-verification.js L8 skip "Adversarial review skipped: ${L8_STATE#skipped:}" 2>/dev/null || true
+      ;;
+  esac
 fi
 ```
 
@@ -311,7 +337,7 @@ If `--quick` flag:
 
 ```bash
 echo "Quick verification (build + types only)"
-npm run build && npm run typecheck
+node scripts/verify-run.js build && node scripts/verify-run.js typecheck
 ```
 
 ---

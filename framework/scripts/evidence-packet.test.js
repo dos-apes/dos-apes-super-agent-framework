@@ -235,6 +235,289 @@ group("auto-review lookup is runtime-neutral (M-0017 D3)", () => {
   });
 });
 
+// ─── Verified and unverified entries, --strict (M-0019 A4) ──────────────────
+
+const crypto = require("crypto");
+
+function companionDir(proj) {
+  return path.join(proj.root, ".planning", "missions", "review", proj.id);
+}
+
+function appendEntry(proj, entry) {
+  const dir = companionDir(proj);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.appendFileSync(path.join(dir, "verification.jsonl"), JSON.stringify(entry) + "\n");
+}
+
+let outputSeq = 0;
+// A runner entry with its output file on disk, as verify-run.js leaves them.
+function runnerEntry(proj, { level = "L0", check = "build", outcome = "pass", text = "built ok\n" } = {}) {
+  const rel = `verification/${level}-${check}-20261210T19022812${outputSeq++}Z.log`;
+  const abs = path.join(companionDir(proj), rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, text);
+  const entry = {
+    timestamp: "2026-12-10T19:02:28Z", level, level_name: "x", outcome, duration_ms: 5, details: {},
+    summary: `${check}: exited ${outcome === "pass" ? 0 : 1}`, source: "runner", check,
+    command: `npm run ${check}`, exit_code: outcome === "pass" ? 0 : 1,
+    started_at: "2026-12-10T19:02:28.000Z", ended_at: "2026-12-10T19:02:28.005Z",
+    output_path: rel, output_sha256: crypto.createHash("sha256").update(text).digest("hex"),
+  };
+  appendEntry(proj, entry);
+  return { entry, abs };
+}
+
+function plainEntry(level, outcome, summary, source) {
+  const e = { timestamp: "2026-12-10T19:00:00Z", level, level_name: "x", outcome, duration_ms: null, details: {}, summary };
+  if (source) e.source = source;
+  return e;
+}
+
+function generateRaw(proj, extra = []) {
+  return spawnSync(process.execPath, [SCRIPT, "generate", proj.id, ...extra], { cwd: proj.root, encoding: "utf8" });
+}
+
+function status(proj) {
+  return JSON.parse(fs.readFileSync(path.join(proj.evidenceDir, "verification-status.json"), "utf8"));
+}
+
+group("every entry is marked verified or unverified (M-0019 A4)", () => {
+  test("a runner entry whose output file is intact is verified", () => {
+    const proj = makeProject();
+    runnerEntry(proj);
+    assert.strictEqual(generateRaw(proj).status, 0);
+    const st = status(proj);
+    assert.strictEqual(st.entries.length, 1);
+    assert.strictEqual(st.entries[0].status, "verified");
+    assert.strictEqual(st.entries[0].source, "runner");
+    const text = fs.readFileSync(path.join(proj.evidenceDir, "summary.md"), "utf8");
+    assert.ok(/\| verified \|/.test(text), "summary.md does not mark the entry: " + text);
+  });
+
+  test("the packet carries the runner's output files", () => {
+    const proj = makeProject();
+    const { entry } = runnerEntry(proj, { text: "the build said this\n" });
+    generateRaw(proj);
+    assert.strictEqual(fs.readFileSync(path.join(proj.evidenceDir, entry.output_path), "utf8"), "the build said this\n");
+  });
+
+  test("a runner entry whose output file was deleted is unverified", () => {
+    const proj = makeProject();
+    const { abs } = runnerEntry(proj);
+    fs.rmSync(abs);
+    assert.strictEqual(generateRaw(proj).status, 0);
+    const e = status(proj).entries[0];
+    assert.strictEqual(e.status, "unverified");
+    assert.ok(/missing/.test(e.reason), e.reason);
+  });
+
+  test("a runner entry whose output file was altered is unverified", () => {
+    const proj = makeProject();
+    const { abs } = runnerEntry(proj);
+    fs.appendFileSync(abs, "one more line\n");
+    generateRaw(proj);
+    const e = status(proj).entries[0];
+    assert.strictEqual(e.status, "unverified");
+    assert.ok(/sha256/.test(e.reason), e.reason);
+  });
+
+  test("a runner entry pointing outside the mission's verification directory is unverified", () => {
+    const proj = makeProject();
+    const text = "elsewhere\n";
+    fs.writeFileSync(path.join(proj.root, "elsewhere.log"), text);
+    appendEntry(proj, {
+      ...plainEntry("L0", "pass", "build", "runner"), check: "build", exit_code: 0,
+      output_path: "../../../../elsewhere.log", output_sha256: crypto.createHash("sha256").update(text).digest("hex"),
+    });
+    generateRaw(proj);
+    assert.strictEqual(status(proj).entries[0].status, "unverified");
+  });
+
+  test("a runner entry that says pass with a non-zero exit code is unverified", () => {
+    const proj = makeProject();
+    const { entry } = runnerEntry(proj, { outcome: "fail" });
+    fs.rmSync(path.join(companionDir(proj), "verification.jsonl"));
+    appendEntry(proj, { ...entry, outcome: "pass" });
+    generateRaw(proj);
+    assert.strictEqual(status(proj).entries[0].status, "unverified");
+  });
+
+  test("a runner pass whose check script reported fail (exit 0) is unverified", () => {
+    const proj = makeProject();
+    const { entry } = runnerEntry(proj, { level: "L5", check: "secrets" });
+    fs.rmSync(path.join(companionDir(proj), "verification.jsonl"));
+    appendEntry(proj, { ...entry, details: { reported_outcome: "fail" } });
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+    const e = status(proj).entries[0];
+    assert.strictEqual(e.status, "unverified");
+    assert.ok(/reported fail/.test(e.reason), e.reason);
+  });
+
+  test("script entries are verified by source; manual and legacy entries are unverified", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L2.5", "pass", "Coverage 91%", "script"));
+    appendEntry(proj, plainEntry("L1", "pass", "lint clean", "manual"));
+    appendEntry(proj, plainEntry("L2", "pass", "tests pass"));
+    assert.strictEqual(generateRaw(proj).status, 0, "without --strict an unverified entry does not stop the packet");
+    assert.deepStrictEqual(
+      status(proj).entries.map((e) => [e.source, e.status]),
+      [["script", "verified"], ["manual", "unverified"], ["legacy", "unverified"]]
+    );
+  });
+});
+
+group("--strict (M-0019 A4)", () => {
+  test("fails on a manual pass and names it", () => {
+    const proj = makeProject();
+    runnerEntry(proj);
+    appendEntry(proj, plainEntry("L1", "pass", "lint clean", "manual"));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.notStrictEqual(res.status, 0);
+    assert.ok(/L1/.test(res.stderr) && /manual/.test(res.stderr) && /lint clean/.test(res.stderr), res.stderr);
+    assert.ok(!/L0/.test(res.stderr.split("\n").filter((l) => /unverified/.test(l) && /build/.test(l)).join("")), res.stderr);
+  });
+
+  test("fails on a legacy pass and names it", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L2", "pass", "tests pass"));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.notStrictEqual(res.status, 0);
+    assert.ok(/L2/.test(res.stderr) && /legacy/.test(res.stderr), res.stderr);
+  });
+
+  test("names every unverified pass, not only the first", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L1", "pass", "lint clean", "manual"));
+    appendEntry(proj, plainEntry("L2", "pass", "tests pass"));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.ok(/lint clean/.test(res.stderr) && /tests pass/.test(res.stderr), res.stderr);
+  });
+
+  test("fails on a runner pass whose output file was altered", () => {
+    const proj = makeProject();
+    const { abs } = runnerEntry(proj);
+    fs.writeFileSync(abs, "rewritten\n");
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+  });
+
+  test("passes on runner and script entries and on a skip with a reason", () => {
+    const proj = makeProject();
+    runnerEntry(proj);
+    runnerEntry(proj, { level: "L1", check: "lint" });
+    appendEntry(proj, plainEntry("L2.5", "pass", "Coverage 91%", "script"));
+    appendEntry(proj, plainEntry("L6", "skip", "No UI in this mission", "manual"));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.ok(fs.existsSync(path.join(proj.evidenceDir, "summary.md")));
+  });
+
+  test("the flag is accepted before the mission id as well", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L1", "pass", "lint clean", "manual"));
+    const res = spawnSync(process.execPath, [SCRIPT, "generate", "--strict", proj.id], { cwd: proj.root, encoding: "utf8" });
+    assert.notStrictEqual(res.status, 0);
+    assert.ok(/lint clean/.test(res.stderr), res.stderr);
+  });
+
+  test("a skip with no reason is refused", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L6", "skip", "", "manual"));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.notStrictEqual(res.status, 0);
+    assert.ok(/L6/.test(res.stderr) && /reason/.test(res.stderr), res.stderr);
+  });
+
+  test("a failed runner attempt followed by a passing one does not fail the packet", () => {
+    const proj = makeProject();
+    runnerEntry(proj, { outcome: "fail" });
+    runnerEntry(proj);
+    assert.strictEqual(generateRaw(proj, ["--strict"]).status, 0);
+  });
+
+  // L0 has one check and L1 has two, as in the installer's default file.
+  function withChecks(proj) {
+    fs.mkdirSync(path.join(proj.root, ".dos-apes"), { recursive: true });
+    fs.writeFileSync(path.join(proj.root, ".dos-apes", "verification.json"), JSON.stringify({
+      checks: {
+        build: { level: "L0", command: "npm run build" },
+        typecheck: { level: "L1", command: "npm run typecheck" },
+        lint: { level: "L1", command: "npm run lint" },
+      },
+    }));
+    return proj;
+  }
+
+  test("an old unverified pass is superseded once every check at its level is re-run through the runner", () => {
+    const proj = withChecks(makeProject());
+    appendEntry(proj, plainEntry("L0", "pass", "build ok (typed by hand)"));
+    appendEntry(proj, plainEntry("L1", "pass", "lint and types clean", "manual"));
+    runnerEntry(proj);
+    runnerEntry(proj, { level: "L1", check: "lint" });
+    runnerEntry(proj, { level: "L1", check: "typecheck" });
+    const res = generateRaw(proj, ["--strict"]);
+    assert.strictEqual(res.status, 0, res.stderr);
+    const st = status(proj).entries;
+    assert.deepStrictEqual(st.map((e) => e.superseded), [true, true, false, false, false]);
+    assert.strictEqual(st[0].status, "unverified", "a superseded entry is still marked");
+  });
+
+  test("re-running one of a level's two checks does not supersede a hand-written pass for the level", () => {
+    const proj = withChecks(makeProject());
+    appendEntry(proj, plainEntry("L1", "pass", "lint and types clean", "manual"));
+    runnerEntry(proj, { level: "L1", check: "lint" });
+    const res = generateRaw(proj, ["--strict"]);
+    assert.notStrictEqual(res.status, 0);
+    assert.ok(/lint and types clean/.test(res.stderr), res.stderr);
+    assert.strictEqual(status(proj).entries[0].superseded, false);
+  });
+
+  test("with no check defined for the level, a runner entry for some check does not supersede a hand-written pass", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L1", "pass", "lint and types clean", "manual"));
+    runnerEntry(proj, { level: "L1", check: "lint" });
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+  });
+
+  test("a hand-written pass is superseded by a later skip with a reason at the same level", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L4", "pass", "components wired (typed by hand)"));
+    appendEntry(proj, plainEntry("L4", "skip", "No UI in this mission", "manual"));
+    const res = generateRaw(proj, ["--strict"]);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.deepStrictEqual(status(proj).entries.map((e) => e.superseded), [true, false]);
+  });
+
+  test("a hand-written pass is superseded by a later check script entry at the same level", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L2.5", "pass", "coverage fine (typed by hand)"));
+    appendEntry(proj, plainEntry("L2.5", "pass", "Coverage 91%", "script"));
+    assert.strictEqual(generateRaw(proj, ["--strict"]).status, 0);
+  });
+
+  test("a verified skip does not supersede a runner entry for a check", () => {
+    const proj = withChecks(makeProject());
+    const { abs } = runnerEntry(proj);
+    fs.writeFileSync(abs, "rewritten\n");
+    appendEntry(proj, plainEntry("L0", "skip", "not needed", "script"));
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+  });
+
+  test("an unverified pass written AFTER the runner entry is not superseded", () => {
+    const proj = makeProject();
+    runnerEntry(proj);
+    appendEntry(proj, plainEntry("L0", "pass", "build ok (typed by hand)", "manual"));
+    assert.notStrictEqual(generateRaw(proj, ["--strict"]).status, 0);
+  });
+
+  test("a strict failure still leaves the packet on disk, with the entries marked", () => {
+    const proj = makeProject();
+    appendEntry(proj, plainEntry("L1", "pass", "lint clean", "manual"));
+    generateRaw(proj, ["--strict"]);
+    assert.strictEqual(status(proj).entries[0].status, "unverified");
+    assert.strictEqual(status(proj).strict.ok, false);
+  });
+});
+
 // ─── Teardown ───────────────────────────────────────────────────────────────
 
 for (const c of cleanups) {

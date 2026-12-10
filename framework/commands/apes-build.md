@@ -1,6 +1,6 @@
 ---
 description: Full autonomous build from PRD to shipped product
-allowed-tools: Read, Edit, Write, Grep, Glob, EnterWorktree, TaskCreate, TaskUpdate, TaskList, Bash(git checkout -b:*), Bash(git merge:*), Bash(npm run build:*), Bash(npm run lint:*), Bash(npm run typecheck:*), Bash(npm test:*)
+allowed-tools: Read, Edit, Write, Grep, Glob, EnterWorktree, TaskCreate, TaskUpdate, TaskList, Bash(git checkout -b:*), Bash(git merge:*), Bash(node scripts/verify-run.js:*)
 ---
 
 # Build Product
@@ -186,10 +186,28 @@ the note text, preserves prior entries, and bumps `updated`. See
 `.claude/skills/missions.md` "Workpad protocol" for the rules.
 
 The verification pyramid runs as documented in `.claude/skills/testing.md`.
-Each verification script (`check-coverage.sh`, `check-secrets.sh`,
-`check-doc-drift.sh`, etc.) appends a JSONL record to
-`.planning/missions/doing/${TARGET}/verification.jsonl` via
-`scripts/log-verification.js` — that log feeds the evidence packet.
+Every level that has a command is run through the verification runner, by
+check name:
+
+```bash
+node scripts/verify-run.js --list
+node scripts/verify-run.js build
+```
+
+The checks (name, level, command) are defined in
+`.dos-apes/verification.json`. The runner runs the command, keeps its output
+in `.planning/missions/doing/${TARGET}/verification/`, and appends the entry
+to `.planning/missions/doing/${TARGET}/verification.jsonl` itself, with the
+outcome taken from the command's exit code. That log feeds the evidence
+packet.
+
+Do not run a level's command directly to claim the level, and do not call
+`scripts/log-verification.js` with `pass` or `fail`: an entry the runner did
+not write is unverified, and Step 5's strict packet check refuses it. A
+failed check stays in the log; fix the cause and run the check again. A level
+that does not apply to this mission is recorded as
+`node scripts/log-verification.js <level> skip "<reason>"`. Never edit
+`verification.jsonl` or a file under `verification/`.
 
 If any required level fails after the full retry protocol below (see
 "Task Retry & Recovery"), the mission does NOT advance to review — it
@@ -313,11 +331,18 @@ Once all `verification.required_levels` show `pass` in the latest log
 entry per level:
 
 ```bash
-node scripts/evidence-packet.js generate "$TARGET"
+node scripts/evidence-packet.js generate "$TARGET" --strict
 ```
 
 The generator refuses if any required level is missing or failing — that
-is the moat. If it refuses, the mission is not ready; loop back to Step 4.
+is the moat. With `--strict` it also exits non-zero, naming each one, when a
+`pass` entry is unverified: written by hand, written before the runner
+existed, or a runner entry whose output file is missing or changed. A `skip`
+with a reason is allowed.
+
+If it refuses or exits non-zero, the mission is not ready and stays in
+`doing/`: do not move it. Run each named check again through
+`node scripts/verify-run.js <check>` and loop back to Step 4.
 
 After a successful packet:
 
@@ -393,7 +418,7 @@ The build command is designed for autonomous execution. Only pause for human inp
 
 ### Proceed Autonomously (NEVER prompt)
 
-- **Build/Test/Lint:** `npm run build`, `npm test`, `npm run lint`, `npm run typecheck`, `npm run format`
+- **Build/Test/Lint:** `node scripts/verify-run.js <check>` (build, typecheck, lint, test, ...), `npm run lint:fix`, `npm run format`
 - **Git branching:** `git checkout -b`, `git branch -d` (local branches)
 - **Git commits:** `git add`, `git commit` (on feature branches and main after squash merge)
 - **Git tags:** `git tag -a` for task and release tags
@@ -402,7 +427,7 @@ The build command is designed for autonomous execution. Only pause for human inp
 - **File operations:** Creating, editing, deleting project files
 - **Package install:** `npm install`, `npx`, dependency management
 - **Code generation:** Scaffolding, writing code, creating tests
-- **Security scans:** `npm audit`, `gitleaks`, dependency checks
+- **Security scans:** `node scripts/verify-run.js audit`, `node scripts/verify-run.js secrets`, dependency checks
 
 ### Pause and Ask Human (ALWAYS prompt)
 
@@ -847,12 +872,12 @@ git merge task/${TASK_ID_B}-${SLUG_B} --no-edit
 git merge task/${TASK_ID_C}-${SLUG_C} --no-edit
 
 # Run verification on the combined result
-npm run build && npm run typecheck && npm test
+node scripts/verify-run.js build && node scripts/verify-run.js typecheck && node scripts/verify-run.js test
 
 # Phase-end browser verification (if Playwright configured)
 if [ -f "playwright.config.ts" ] || [ -f "playwright.config.js" ]; then
   echo "Running phase-end E2E smoke test..."
-  npx playwright test --reporter=list
+  node scripts/verify-run.js e2e
   # E2E failures block the phase merge
 fi
 # If no Playwright config, tester teammate should use Playwright MCP tools:
@@ -922,24 +947,24 @@ TASK RETRY LOOP (max 3 attempts per task):
        TYPE_ERROR →
          - Read the tsc error output
          - Fix the type errors in the reported files
-         - Re-run: npm run typecheck
+         - Re-run: node scripts/verify-run.js typecheck
 
        TEST_FAILURE →
          - Read the failing test output
          - Determine: is the test wrong, or is the code wrong?
          - If test expectation is stale: update the test
          - If code has a bug: fix the implementation
-         - Re-run: npm test
+         - Re-run: node scripts/verify-run.js test
 
        BUILD_FAILURE →
          - Read the build error output
          - Check for missing imports, syntax errors, circular deps
-         - Fix and re-run: npm run build
+         - Fix and re-run: node scripts/verify-run.js build
 
        LINT_ERROR →
          - Run: npm run lint:fix (auto-fix what's possible)
          - Manually fix remaining issues
-         - Re-run: npm run lint
+         - Re-run: node scripts/verify-run.js lint
 
        RUNTIME_ERROR →
          - Read the error stack trace
@@ -1052,18 +1077,18 @@ ELSE:
 ### Final Verification
 
 ```bash
-# Full test suite
-npm run build
-npm run typecheck
-npm run lint
-npm test
+# Full test suite, each check through the runner
+node scripts/verify-run.js build
+node scripts/verify-run.js typecheck
+node scripts/verify-run.js lint
+node scripts/verify-run.js test
 # E2E tests — blocking when Playwright is configured
 if [ -f "playwright.config.ts" ] || [ -f "playwright.config.js" ]; then
-  npx playwright test --reporter=list
+  node scripts/verify-run.js e2e
 fi
 
 # Security check
-npm audit
+node scripts/verify-run.js audit
 ```
 
 ### Git Completion

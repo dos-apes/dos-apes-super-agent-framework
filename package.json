@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "npm run test:lib && npm run test:cli",
-    "test:lib": "node framework/lib/mission-parser.test.js && node framework/lib/mission-tracker.test.js && node framework/lib/merge-provenance.test.js && node framework/scripts/integration-branch.test.js && node framework/scripts/review-target.test.js && node framework/scripts/codex-review.test.js && node framework/scripts/codex-review-hardening.test.js && node framework/scripts/codex-review-providers.test.js && node framework/scripts/codex-review-contract.test.js && node framework/scripts/codex-review-loop.test.js && node framework/scripts/codex-review-cwd-equivalence.test.js && node framework/scripts/codex-config.test.js && node framework/scripts/evidence-packet.test.js && node framework/scripts/run-hook.test.js && node framework/scripts/runtimes.test.js && node framework/scripts/runtime-hook-adapter.test.js && node framework/scripts/guard-forbidden-commands.test.js && node framework/scripts/guard-main-branch.test.js && node framework/scripts/allowed-tools-guard.test.js && node framework/scripts/claude-md-rules.test.js && node framework/scripts/repo-ci.test.js && node framework/scripts/mission-closeout.test.js && node framework/scripts/mission-cli-adjudicate.test.js && node tools/check-pack-eol.test.js",
+    "test:lib": "node framework/lib/mission-parser.test.js && node framework/lib/mission-tracker.test.js && node framework/lib/merge-provenance.test.js && node framework/scripts/integration-branch.test.js && node framework/scripts/review-target.test.js && node framework/scripts/codex-review.test.js && node framework/scripts/codex-review-hardening.test.js && node framework/scripts/codex-review-providers.test.js && node framework/scripts/codex-review-contract.test.js && node framework/scripts/codex-review-loop.test.js && node framework/scripts/codex-review-cwd-equivalence.test.js && node framework/scripts/codex-config.test.js && node framework/scripts/evidence-packet.test.js && node framework/scripts/verify-run.test.js && node framework/scripts/guard-evidence-files.test.js && node framework/scripts/run-hook.test.js && node framework/scripts/runtimes.test.js && node framework/scripts/runtime-hook-adapter.test.js && node framework/scripts/guard-forbidden-commands.test.js && node framework/scripts/guard-main-branch.test.js && node framework/scripts/allowed-tools-guard.test.js && node framework/scripts/claude-md-rules.test.js && node framework/scripts/repo-ci.test.js && node framework/scripts/mission-closeout.test.js && node framework/scripts/mission-cli-adjudicate.test.js && node tools/check-pack-eol.test.js",
     "test:cli": "node bin/cli.test.js",
     "prepublishOnly": "node tools/check-pack-eol.js"
   },
@@ -56,6 +56,7 @@
     "framework/scripts/mission-dashboard.js",
     "framework/scripts/mission-filter.js",
     "framework/scripts/mission-next.js",
+    "framework/scripts/guard-evidence-files.sh",
     "framework/scripts/guard-forbidden-commands.sh",
     "framework/scripts/guard-main-branch.sh",
     "framework/scripts/hook-format-and-stage.sh",
@@ -70,6 +71,7 @@
     "framework/scripts/runtime-hook-adapter.js",
     "framework/scripts/runtimes.js",
     "framework/scripts/track-modified-files.sh",
+    "framework/scripts/verify-run.js",
     "framework/lib/mission-parser.js",
     "framework/lib/mission-schema.js",
     "framework/lib/mission-tracker.js",

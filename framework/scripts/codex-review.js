@@ -932,7 +932,7 @@ function logMissionVerification(mission, review, outputPath) {
 
   reviewTarget.appendVerificationRecord(
     mission,
-    reviewTarget.buildVerificationRecord({ level: "L8", outcome, summary, details })
+    reviewTarget.buildVerificationRecord({ level: "L8", outcome, summary, details, source: "script" })
   );
 }
 

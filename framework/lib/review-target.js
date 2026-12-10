@@ -32,7 +32,9 @@
 //   preferInvoking(relPath, invokingRoot, projectRoot)  → absolute path
 //   trackerFor(mission)                  → MissionTracker on the copy's tree
 //   verificationLogPath(mission)         → absolute path
-//   buildVerificationRecord({ level, outcome, summary, details, durationMs })
+//   buildVerificationRecord({ level, outcome, summary, details, durationMs,
+//                             source, extra })
+//   VERIFICATION_SOURCES, entrySource(entry)  → runner | script | manual | legacy
 //   appendVerificationRecord(mission, record)           → path written
 //   resolveActiveMission({ invokingRoot, projectRoot, warn })
 //        → { id, active_source, mission, mission_source }
@@ -504,8 +506,25 @@ function verificationLogPath(mission) {
   return path.join(mission.missions_root, mission.state, mission.id, "verification.jsonl");
 }
 
-function buildVerificationRecord({ level, outcome, summary, details, durationMs } = {}) {
-  return {
+// Who wrote a verification entry (M-0019 A3):
+//   runner  verify-run.js ran the check and derived the outcome from its
+//           exit code
+//   script  a check script (check-*.sh, codex-review.js) reporting its own
+//           result
+//   manual  log-verification.js called directly: the caller's claim
+// An entry with no source field predates the field and is read as "legacy".
+const VERIFICATION_SOURCES = Object.freeze(["runner", "script", "manual"]);
+
+// The source of an entry as read back from a log.
+function entrySource(entry) {
+  const s = entry && entry.source;
+  return VERIFICATION_SOURCES.includes(s) ? s : "legacy";
+}
+
+// `extra` holds the runner's own fields (check, command, exit_code, ...).
+// It cannot replace a base field.
+function buildVerificationRecord({ level, outcome, summary, details, durationMs, source, extra } = {}) {
+  const record = {
     timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
     level,
     level_name: LEVEL_NAMES[level],
@@ -514,6 +533,13 @@ function buildVerificationRecord({ level, outcome, summary, details, durationMs 
     details: details || {},
     summary,
   };
+  if (VERIFICATION_SOURCES.includes(source)) record.source = source;
+  if (extra && typeof extra === "object") {
+    for (const key of Object.keys(extra)) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) record[key] = extra[key];
+    }
+  }
+  return record;
 }
 
 // Appends one JSONL record to the mission's own companion directory. Throws
@@ -574,6 +600,8 @@ module.exports = {
   preferInvoking,
   trackerFor,
   verificationLogPath,
+  VERIFICATION_SOURCES,
+  entrySource,
   buildVerificationRecord,
   appendVerificationRecord,
   resolveActiveMission,

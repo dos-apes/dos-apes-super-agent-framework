@@ -641,10 +641,31 @@ group("installer — runtimes (M-0017 D)", () => {
   const POINTER_FIRST_LINE = "> **This skill continues in other files.**";
 
   // The only paths a claude install may add to what 4.1.1 wrote.
-  const ADDED_FOR_CLAUDE = ["scripts/runtime-hook-adapter.js", "scripts/runtimes.js"];
+  // M-0017: the adapter and the registry. M-0019 A: the verification runner,
+  // the evidence-files guard and the default checks file.
+  const ADDED_FOR_CLAUDE = [
+    "scripts/runtime-hook-adapter.js",
+    "scripts/runtimes.js",
+    "scripts/verify-run.js",
+    "scripts/guard-evidence-files.sh",
+    ".dos-apes/verification.json",
+  ];
   // Files under .claude/ whose content differs from 4.1.1, and why:
   // M-0017 C2 documents the new `adjudicate` verb in both.
-  const CLAUDE_CONTENT_CHANGED = [".claude/commands/apes-mission.md", ".claude/skills/missions.md"];
+  // M-0019 A5: apes-build, apes-evidence, apes-verify and the testing and
+  // evidence-packets skills run checks through verify-run.js and describe the
+  // strict packet check; settings.json wires the evidence-files guard, allows
+  // the runner and denies writes to the log and the output files.
+  const CLAUDE_CONTENT_CHANGED = [
+    ".claude/commands/apes-build.md",
+    ".claude/commands/apes-evidence.md",
+    ".claude/commands/apes-mission.md",
+    ".claude/commands/apes-verify.md",
+    ".claude/settings.json",
+    ".claude/skills/evidence-packets.md",
+    ".claude/skills/missions.md",
+    ".claude/skills/testing.md",
+  ];
 
   const sourceNames = (sub) => fs.readdirSync(path.join(REAL_FRAMEWORK_DIR, sub))
     .filter((f) => f.endsWith(".md") && f.toLowerCase() !== "readme.md")
@@ -814,7 +835,7 @@ group("installer — runtimes (M-0017 D)", () => {
   const claudeDefault = installOk(["--local"]);
   const claudeExplicit = installOk(["--local", "--runtime", "claude"]);
 
-  test("default install: the file set is 4.1.1's plus exactly the two new scripts", () => {
+  test("default install: the file set is 4.1.1's plus exactly the files added since", () => {
     const expected = [...Object.keys(MANIFEST.files), ...ADDED_FOR_CLAUDE].sort();
     assert.deepStrictEqual(tree(claudeDefault), expected);
   });
@@ -834,7 +855,7 @@ group("installer — runtimes (M-0017 D)", () => {
     }
   });
 
-  test(".claude/ content is 4.1.1's, except the two files that document `adjudicate` and the version stamp", () => {
+  test(".claude/ content is 4.1.1's, except the listed files and the version stamp", () => {
     const changed = [];
     for (const rel of Object.keys(MANIFEST.files).filter((p) => p.startsWith(".claude/"))) {
       let text = read(claudeDefault, rel);
@@ -845,7 +866,7 @@ group("installer — runtimes (M-0017 D)", () => {
       }
       if (sha(text) !== MANIFEST.files[rel]) changed.push(rel);
     }
-    assert.deepStrictEqual(changed, CLAUDE_CONTENT_CHANGED);
+    assert.deepStrictEqual(changed.sort(), CLAUDE_CONTENT_CHANGED);
   });
 
   test("CLAUDE.md is byte-identical to 4.1.1's, version stamp and project name aside", () => {
@@ -1461,6 +1482,115 @@ group("installer — runtimes (M-0017 D)", () => {
     assert.strictEqual(runtimes.RUNTIMES.claude.brainFile, "CLAUDE.md");
     assert.strictEqual(runtimes.RUNTIMES.agy.brainFile, "GEMINI.md");
     assert.throws(() => cli.nextStepsLines("greenfield", []), /at least one runtime/);
+  });
+});
+
+// ─── Installer — verification.json (M-0019 A1) ──────────────────────────────
+
+group("installer — .dos-apes/verification.json (M-0019 A1)", () => {
+  const { spawnSync } = require("child_process");
+  const cli = require("./cli.js");
+  const CLI = path.join(__dirname, "cli.js");
+  const { LEVEL_NAMES } = require("../framework/lib/review-target.js");
+
+  function project() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dos-apes-cli-vj-"));
+    tmpRoots.push(dir);
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    return dir;
+  }
+
+  function runInstaller(dir, extra = []) {
+    const res = spawnSync(process.execPath, [CLI, "--local", "--yes", "--greenfield", "--no-ci", ...extra],
+      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    assert.strictEqual(res.status, 0, `installer failed: ${res.stderr || res.stdout}`);
+    return res;
+  }
+
+  const read = (dir) => JSON.parse(fs.readFileSync(path.join(dir, ".dos-apes", "verification.json"), "utf8"));
+
+  test("the default set: names, levels and npm commands", () => {
+    const cfg = cli.defaultVerificationConfig({ packageManager: "npm", scripts: true });
+    assert.deepStrictEqual(cfg.checks, {
+      build: { level: "L0", command: "npm run build" },
+      typecheck: { level: "L1", command: "npm run typecheck" },
+      lint: { level: "L1", command: "npm run lint" },
+      "doc-drift": { level: "L1.5", command: "bash scripts/check-doc-drift.sh" },
+      test: { level: "L2", command: "npm test" },
+      coverage: { level: "L2.5", command: "bash scripts/check-coverage.sh" },
+      integration: { level: "L3", command: "npm run test:integration" },
+      audit: { level: "L5", command: "npm audit --audit-level=high" },
+      secrets: { level: "L5", command: "bash scripts/check-secrets.sh" },
+      e2e: { level: "L6", command: "npx playwright test" },
+      visual: { level: "L7", command: "npx playwright test --project=visual-regression" },
+    });
+  });
+
+  test("every default level is a level the log knows", () => {
+    for (const pm of ["npm", "pnpm", "yarn", "bun"]) {
+      const cfg = cli.defaultVerificationConfig({ packageManager: pm, scripts: true });
+      for (const [name, def] of Object.entries(cfg.checks)) {
+        assert.ok(Object.prototype.hasOwnProperty.call(LEVEL_NAMES, def.level), `${pm} ${name}: ${def.level}`);
+        assert.ok(typeof def.command === "string" && def.command.length > 0);
+      }
+    }
+  });
+
+  test("the commands follow the package manager", () => {
+    const pnpm = cli.defaultVerificationConfig({ packageManager: "pnpm", scripts: true }).checks;
+    assert.strictEqual(pnpm.build.command, "pnpm run build");
+    assert.strictEqual(pnpm.test.command, "pnpm test");
+    assert.strictEqual(pnpm.audit.command, "pnpm audit --audit-level=high");
+    const yarn = cli.defaultVerificationConfig({ packageManager: "yarn", scripts: true }).checks;
+    assert.strictEqual(yarn.lint.command, "yarn run lint");
+    const bun = cli.defaultVerificationConfig({ packageManager: "bun", scripts: true }).checks;
+    assert.strictEqual(bun.typecheck.command, "bun run typecheck");
+  });
+
+  test("without the hook scripts the script checks are left out", () => {
+    const cfg = cli.defaultVerificationConfig({ packageManager: "npm", scripts: false });
+    for (const name of ["doc-drift", "coverage", "secrets"]) assert.ok(!(name in cfg.checks), name);
+    assert.ok("build" in cfg.checks && "audit" in cfg.checks);
+  });
+
+  test("a fresh install writes it, and the installed runner accepts it", () => {
+    const dir = project();
+    const res = runInstaller(dir);
+    assert.ok(/verification\.json/.test(res.stdout), "the installer does not say it wrote the file");
+    assert.deepStrictEqual(read(dir), cli.defaultVerificationConfig({ packageManager: "npm", scripts: true }));
+    const list = spawnSync(process.execPath, [path.join(dir, "scripts", "verify-run.js"), "--list"],
+      { cwd: dir, encoding: "utf8" });
+    assert.strictEqual(list.status, 0, list.stderr);
+    assert.ok(/^build\tL0\tnpm run build$/m.test(list.stdout), list.stdout);
+  });
+
+  test("a lockfile in the project decides the package manager", () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    runInstaller(dir);
+    assert.strictEqual(read(dir).checks.build.command, "pnpm run build");
+  });
+
+  test("an existing verification.json is never overwritten", () => {
+    const dir = project();
+    fs.mkdirSync(path.join(dir, ".dos-apes"));
+    const mine = Buffer.from('{ "checks": { "build": { "level": "L0", "command": "make" } } }\n');
+    fs.writeFileSync(path.join(dir, ".dos-apes", "verification.json"), mine);
+    runInstaller(dir);
+    assert.ok(fs.readFileSync(path.join(dir, ".dos-apes", "verification.json")).equals(mine));
+  });
+
+  test("an agy-only install gets the file too", () => {
+    const dir = project();
+    runInstaller(dir, ["--runtime", "agy"]);
+    assert.ok("build" in read(dir).checks);
+  });
+
+  test("the runner and the evidence guard are in the package files whitelist", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    for (const f of ["framework/scripts/verify-run.js", "framework/scripts/guard-evidence-files.sh"]) {
+      assert.ok(pkg.files.includes(f), `missing from files: ${f}`);
+    }
   });
 });
 

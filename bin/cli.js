@@ -185,6 +185,55 @@ function copyDir(src, dest, label) {
   return count;
 }
 
+// ─── Verification checks (M-0019 A1) ────────────────────────────────────────
+
+// The package manager a lockfile in `dir` names, or null.
+function detectPackageManager(dir) {
+  if (fs.existsSync(path.join(dir, "bun.lockb")) || fs.existsSync(path.join(dir, "bun.lock"))) return "bun";
+  if (fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) return "pnpm";
+  if (fs.existsSync(path.join(dir, "yarn.lock"))) return "yarn";
+  if (fs.existsSync(path.join(dir, "package-lock.json"))) return "npm";
+  return null;
+}
+
+/**
+ * The content of a new .dos-apes/verification.json: the named checks
+ * scripts/verify-run.js will run, each with its pyramid level and command.
+ *
+ * The set and the levels are the ones the framework already documents:
+ * apes-verify.md STEP 1 and STEP 2 (build, typecheck, lint, test, coverage,
+ * integration, audit, secrets, e2e, visual) and the testing skill's pyramid
+ * (doc-drift, L1.5). L0.5 and L8 are written by their own scripts and L4 has
+ * no command, so none of the three is a check here.
+ *
+ *   opts.packageManager  npm | pnpm | yarn | bun (default npm)
+ *   opts.scripts         false when scripts/ was not installed (--no-hooks):
+ *                        the three check-*.sh checks are then left out
+ */
+function defaultVerificationConfig({ packageManager = "npm", scripts = true } = {}) {
+  const pm = ["npm", "pnpm", "yarn", "bun"].includes(packageManager) ? packageManager : "npm";
+  const run = `${pm} run`;
+  const audit = {
+    npm: "npm audit --audit-level=high",
+    pnpm: "pnpm audit --audit-level=high",
+    yarn: "yarn audit --level high",
+    bun: "bun audit --audit-level=high",
+  }[pm];
+  const checks = {};
+  checks.build = { level: "L0", command: `${run} build` };
+  checks.typecheck = { level: "L1", command: `${run} typecheck` };
+  checks.lint = { level: "L1", command: `${run} lint` };
+  if (scripts) checks["doc-drift"] = { level: "L1.5", command: "bash scripts/check-doc-drift.sh" };
+  checks.test = { level: "L2", command: pm === "bun" ? "bun run test" : `${pm} test` };
+  if (scripts) checks.coverage = { level: "L2.5", command: "bash scripts/check-coverage.sh" };
+  checks.integration = { level: "L3", command: `${run} test:integration` };
+  checks.audit = { level: "L5", command: audit };
+  if (scripts) checks.secrets = { level: "L5", command: "bash scripts/check-secrets.sh" };
+  checks.e2e = { level: "L6", command: "npx playwright test" };
+  checks.visual = { level: "L7", command: "npx playwright test --project=visual-regression" };
+  return { checks };
+}
+
 function ensureDir(dirPath) {
   if (!fs.existsSync(dirPath)) {
     fs.mkdirSync(dirPath, { recursive: true });
@@ -1628,6 +1677,25 @@ _Add requirements here or run /apes-build with a PRD._
     }
   }
 
+  // ── 8b-3. Verification checks (.dos-apes/verification.json) ──
+  // The named checks scripts/verify-run.js runs. Written only when absent:
+  // a project's own checks are never overwritten.
+  {
+    const dest = path.join(dosApesDir, "verification.json");
+    if (!fs.existsSync(dest)) {
+      const pm = detectPackageManager(installBase) || config.packageManager || "npm";
+      const verification = defaultVerificationConfig({ packageManager: pm, scripts: !flags.noHooks });
+      fs.writeFileSync(dest, JSON.stringify(verification, null, 2) + "\n");
+      printStep(
+        "Verification",
+        `verification.json → .dos-apes/ (${Object.keys(verification.checks).length} checks for scripts/verify-run.js, ${pm})`
+      );
+      totalFiles += 1;
+    } else {
+      printSkip("Verification", ".dos-apes/verification.json already exists — preserved");
+    }
+  }
+
   if (codexCount > 0) {
     printStep("Codex L8", `${codexCount} files → .dos-apes/ (disabled by default)`);
     totalFiles += codexCount;
@@ -1811,4 +1879,7 @@ module.exports = {
   copyDir,
   // M-0018 B
   nextStepsLines,
+  // M-0019 A1
+  defaultVerificationConfig,
+  detectPackageManager,
 };

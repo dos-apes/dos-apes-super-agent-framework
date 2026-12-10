@@ -3,7 +3,7 @@
 // evidence-packet.js — assemble the proof-of-work bundle for a mission's review.
 //
 // Usage:
-//   node evidence-packet.js generate <M-NNNN>
+//   node evidence-packet.js generate <M-NNNN> [--strict]
 //
 // Reads:
 //   .planning/missions/<state>/M-NNNN-<slug>.md          (mission file)
@@ -25,18 +25,48 @@
 //                        branch first, then origin/<branch> (M-0014 A2)
 //   auto-review.md       (copy of most recent L0.5 auto-review, if any)
 //   screenshots/         (copy of L7 artifacts, if present)
+//   verification/        (copy of the runner's output files, if any)
+//   verification-status.json   every log entry marked verified or unverified
 //
 // Refuses to generate if any verification.required_levels lacks a pass entry.
 // Idempotent: re-running wipes and rewrites the evidence/ directory.
 //
+// Verified and unverified entries (M-0019 A4). Every entry in the log is
+// marked, in summary.md and in verification-status.json:
+//   runner   verified when its output file exists inside the mission's
+//            verification/ directory, the file's sha256 matches the entry,
+//            the outcome agrees with the recorded exit code, and a check
+//            script that reported its own result did not report "fail"
+//            while exiting 0
+//   script   verified by source (a check script reporting its own result)
+//   manual   unverified (log-verification.js called directly)
+//   legacy   unverified (no source field: written before 4.3.0)
+// An entry is superseded, and no longer counts, only when something later
+// covers the same ground (see markEntries): for an entry that names a check,
+// a later verified run of that check; for one that names none, a later
+// verified check-less entry or skip-with-reason at its level, or verified
+// runs of every check .dos-apes/verification.json defines at that level. A
+// superseded entry stays in the log and stays marked.
+//
+// --strict: after writing the packet, exit 1, naming each one, if any "pass"
+// entry that is not superseded is unverified, or any "skip" entry that is not
+// superseded has no reason. A "skip" with a reason is allowed.
+//
+// Limit. This catches a "pass" that nothing ran, and an output file changed
+// or removed after the run. It is not tamper-proof: someone with a shell can
+// write a log entry and a matching file. L8 and a clean-clone re-run are the
+// independent controls.
+//
 "use strict";
 
 const { execFileSync } = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
 const { MissionTracker } = require("../lib/mission-tracker.js");
 const { resolveIntegrationRef, getIntegrationBranch } = require("../lib/project-config.js");
+const { entrySource, findProjectRoot } = require("../lib/review-target.js");
 
 const PREFIX = "evidence-packet:";
 
@@ -99,13 +129,189 @@ function readVerificationLog(tracker, id) {
   return { file, entries };
 }
 
+// One representative entry per level. A level can hold several named checks
+// (L1: lint and typecheck), so "the last entry wins" is not enough: the
+// latest entry of EACH check counts, and one failing check fails the level.
+// An entry that names no check replaces everything before it at its level,
+// which is the old last-wins rule for logs written without check names.
 function latestByLevel(entries) {
-  const map = new Map();
+  const perLevel = new Map(); // level → Map<check | "", entry>
   for (const e of entries) {
     if (!e || !e.level) continue;
-    map.set(e.level, e); // log is append-only; last wins
+    const check = typeof e.check === "string" ? e.check : "";
+    if (check === "" || !perLevel.has(e.level)) perLevel.set(e.level, new Map());
+    const checks = perLevel.get(e.level);
+    if (check !== "") checks.delete("");
+    checks.set(check, e);
+  }
+  const map = new Map();
+  for (const [level, checks] of perLevel) {
+    const list = [...checks.values()];
+    if (list.length === 1) {
+      map.set(level, list[0]);
+      continue;
+    }
+    const outcome = list.some((e) => e.outcome === "fail")
+      ? "fail"
+      : list.some((e) => e.outcome === "pass") ? "pass" : "skip";
+    map.set(level, {
+      level,
+      outcome,
+      summary: list.map((e) => `${e.check || "(unnamed)"}: ${e.outcome}`).join("; "),
+    });
   }
   return map;
+}
+
+// ─── Verified / unverified (M-0019 A4) ──────────────────────────────────────
+
+function sha256File(file) {
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+// → { status: "verified" | "unverified", reason }
+function verifyEntry(entry, missionDir) {
+  const source = entrySource(entry);
+  if (source === "script") return { status: "verified", reason: "written by a check script" };
+  if (source === "manual") return { status: "unverified", reason: "written by hand (log-verification.js)" };
+  if (source === "legacy") return { status: "unverified", reason: "no source field (written before 4.3.0)" };
+
+  // runner
+  const rel = entry.output_path;
+  if (typeof rel !== "string" || rel === "" || typeof entry.output_sha256 !== "string") {
+    return { status: "unverified", reason: "runner entry without output_path or output_sha256" };
+  }
+  const outDir = path.resolve(missionDir, "verification");
+  const abs = path.resolve(missionDir, rel);
+  if (path.isAbsolute(rel) || path.dirname(abs) !== outDir) {
+    return { status: "unverified", reason: `output_path is not a file in the mission's verification/ directory: ${rel}` };
+  }
+  let actual;
+  try {
+    actual = sha256File(abs);
+  } catch (_) {
+    return { status: "unverified", reason: `output file missing: ${rel}` };
+  }
+  if (actual !== entry.output_sha256) {
+    return { status: "unverified", reason: `output file sha256 does not match the entry: ${rel}` };
+  }
+  const expected = entry.exit_code === 0 ? "pass" : "fail";
+  if (!Number.isInteger(entry.exit_code) || entry.outcome !== expected) {
+    return { status: "unverified", reason: `outcome "${entry.outcome}" does not follow from exit_code ${JSON.stringify(entry.exit_code)}` };
+  }
+  // A check script hands its own result to the runner (details.reported_outcome).
+  // A script that said "fail" and still exited 0 is not a verified pass.
+  const reported = entry.details && typeof entry.details === "object" ? entry.details.reported_outcome : undefined;
+  if (entry.outcome === "pass" && reported === "fail") {
+    return { status: "unverified", reason: "the check script reported fail but exited 0" };
+  }
+  return { status: "verified", reason: "output file present, sha256 matches" };
+}
+
+// The check names .dos-apes/verification.json defines for each level:
+// Map<level, string[]>. Empty when the file is absent or unreadable.
+function configuredChecks(root) {
+  const byLevel = new Map();
+  const candidates = [path.join(root, ".dos-apes", "verification.json")];
+  try {
+    const projectRoot = findProjectRoot(root);
+    if (projectRoot && path.resolve(projectRoot) !== path.resolve(root)) {
+      candidates.push(path.join(projectRoot, ".dos-apes", "verification.json"));
+    }
+  } catch (_) {
+    /* the invoking checkout's file is the only candidate */
+  }
+  for (const file of candidates) {
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    } catch (_) {
+      continue;
+    }
+    const checks = parsed && typeof parsed === "object" ? parsed.checks : null;
+    if (!checks || typeof checks !== "object" || Array.isArray(checks)) return byLevel;
+    for (const name of Object.keys(checks)) {
+      const level = checks[name] && checks[name].level;
+      if (typeof level !== "string") continue;
+      if (!byLevel.has(level)) byLevel.set(level, []);
+      byLevel.get(level).push(name);
+    }
+    return byLevel;
+  }
+  return byLevel;
+}
+
+// One row per log entry, in log order.
+//
+// Superseded: an earlier entry stops counting only when something later
+// covers the same ground.
+//   - An entry that names a check: a later VERIFIED entry for the same level
+//     and the same check, with outcome pass or fail.
+//   - An entry that names no check (hand-written, pre-4.3.0, or a check
+//     script run directly) speaks for its whole level. It is superseded by
+//       a) a later check-less entry at that level that is verified (pass or
+//          fail) or is a skip with a reason, or
+//       b) later verified pass/fail entries for EVERY check
+//          .dos-apes/verification.json defines at that level. One check
+//          re-run does not cover a level that has two.
+//     With no check defined at the level, only (a) applies.
+function markEntries(entries, missionDir, checksByLevel = new Map()) {
+  const rows = entries.map((entry, i) => {
+    const v = verifyEntry(entry, missionDir);
+    return {
+      index: i + 1,
+      level: entry.level || null,
+      check: typeof entry.check === "string" ? entry.check : null,
+      outcome: entry.outcome || null,
+      source: entrySource(entry),
+      status: v.status,
+      reason: v.reason,
+      superseded: false,
+      summary: typeof entry.summary === "string" ? entry.summary : "",
+      output_path: typeof entry.output_path === "string" ? entry.output_path : null,
+    };
+  });
+  const ran = (r) => r.status === "verified" && (r.outcome === "pass" || r.outcome === "fail");
+  for (let i = 0; i < rows.length; i++) {
+    const a = rows[i];
+    const later = rows.slice(i + 1).filter((b) => b.level === a.level);
+    if (a.check !== null) {
+      a.superseded = later.some((b) => b.check === a.check && ran(b));
+      continue;
+    }
+    const restated = later.some((b, k) => {
+      if (b.check !== null) return false;
+      if (ran(b)) return true;
+      return b.outcome === "skip" && skipReason(entries[rows.indexOf(b)]) !== "";
+    });
+    const defined = checksByLevel.get(a.level) || [];
+    const covered = defined.length > 0 &&
+      defined.every((name) => later.some((b) => b.check === name && ran(b)));
+    a.superseded = restated || covered;
+  }
+  return rows;
+}
+
+function skipReason(entry) {
+  if (typeof entry.summary === "string" && entry.summary.trim() !== "") return entry.summary.trim();
+  const d = entry.details;
+  if (d && typeof d === "object" && typeof d.reason === "string" && d.reason.trim() !== "") return d.reason.trim();
+  return "";
+}
+
+// What --strict refuses: one line per entry.
+function strictViolations(entries, rows) {
+  const out = [];
+  rows.forEach((row, i) => {
+    if (row.superseded) return;
+    const name = `entry ${row.index}: ${row.level || "(no level)"}${row.check ? ` ${row.check}` : ""}`;
+    if (row.outcome === "pass" && row.status !== "verified") {
+      out.push(`${name} — unverified pass (${row.source}): ${row.reason}${row.summary ? ` — "${row.summary}"` : ""}`);
+    } else if (row.outcome === "skip" && skipReason(entries[i]) === "") {
+      out.push(`${name} — skip with no reason (${row.source})`);
+    }
+  });
+  return out;
 }
 
 // ─── Acceptance status from workpad ─────────────────────────────────────────
@@ -230,7 +436,7 @@ function copyTree(src, dst) {
 
 // ─── Summary builder ────────────────────────────────────────────────────────
 
-function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, screenshotCount }) {
+function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, screenshotCount, rows, strict, violations }) {
   const lines = [];
   lines.push(`# Evidence Packet: ${meta.id} — ${meta.title || "(no title)"}`);
   lines.push("");
@@ -317,12 +523,45 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, screensh
   lines.push("Full machine-readable record: [`verification.jsonl`](./verification.jsonl)");
   lines.push("");
 
+  // Every entry, marked
+  lines.push("## Verification entries");
+  lines.push("");
+  lines.push(
+    "A runner entry is verified when its output file is present and its sha256 matches the entry. " +
+      "A script entry is verified by source. Manual and legacy entries are unverified. " +
+      "This is not tamper-proof: L8 and a clean-clone re-run are the independent controls."
+  );
+  lines.push("");
+  if (rows.length === 0) {
+    lines.push("_The verification log is empty._");
+  } else {
+    lines.push("| # | Level | Check | Outcome | Source | Status | Note |");
+    lines.push("|---|---|---|---|---|---|---|");
+    for (const r of rows) {
+      const note = `${r.reason}${r.superseded ? "; superseded by a later verified entry" : ""}`;
+      lines.push(
+        `| ${r.index} | ${r.level || ""} | ${r.check || ""} | ${r.outcome || ""} | ${r.source} | ${r.status} | ${note.replace(/\|/g, "\\|")} |`
+      );
+    }
+    lines.push("");
+    lines.push("Machine-readable: [`verification-status.json`](./verification-status.json)");
+  }
+  lines.push("");
+  if (violations.length > 0) {
+    lines.push(strict ? "**Strict check: FAILED.**" : "**A strict check (`--strict`) would fail:**");
+    lines.push("");
+    for (const v of violations) lines.push(`- ${v}`);
+  } else {
+    lines.push(strict ? "**Strict check: passed.**" : "_A strict check (`--strict`) would pass._");
+  }
+  lines.push("");
+
   return lines.join("\n");
 }
 
 // ─── Verb: generate ─────────────────────────────────────────────────────────
 
-function cmdGenerate(id) {
+function cmdGenerate(id, { strict = false } = {}) {
   const root = repoRoot();
   const tracker = trackerFor(root);
 
@@ -396,6 +635,13 @@ function cmdGenerate(id) {
   // Locate per-mission directory (may live under any state).
   const perMissionDir = path.join(root, ".planning", "missions", mission.state, id);
   const screenshotsSrc = path.join(perMissionDir, "screenshots");
+  const outputsSrc = path.join(perMissionDir, "verification");
+
+  // Mark every entry before the packet directory is touched: when the
+  // mission is already in review/ the packet is written inside the same
+  // companion directory the output files are read from.
+  const rows = markEntries(log.entries, perMissionDir, configuredChecks(root));
+  const violations = strictViolations(log.entries, rows);
 
   // Idempotent: wipe and recreate.
   fs.rmSync(outDir, { recursive: true, force: true });
@@ -413,6 +659,9 @@ function cmdGenerate(id) {
       screenshotCount: fs.existsSync(screenshotsSrc)
         ? fs.readdirSync(screenshotsSrc).length
         : 0,
+      rows,
+      strict,
+      violations,
     })
   );
 
@@ -443,26 +692,57 @@ function cmdGenerate(id) {
     shots = copyTree(screenshotsSrc, path.join(outDir, "screenshots"));
   }
 
+  // 7. verification/ (the runner's output files) + verification-status.json
+  let outputs = 0;
+  if (fs.existsSync(outputsSrc)) {
+    outputs = copyTree(outputsSrc, path.join(outDir, "verification"));
+  }
+  fs.writeFileSync(
+    path.join(outDir, "verification-status.json"),
+    JSON.stringify(
+      {
+        mission: id,
+        strict: { requested: strict, ok: violations.length === 0, violations },
+        entries: rows,
+      },
+      null,
+      2
+    ) + "\n"
+  );
+
   info(`packet for ${id} written to ${path.relative(root, outDir).replace(/\\/g, "/")}`);
   info(`  ${log.entries.length} verification entries, ${shots} screenshot${shots === 1 ? "" : "s"}, auto-review ${autoReviewPath ? "included" : "absent"}`);
+  const unverified = rows.filter((r) => r.status !== "verified").length;
+  info(`  ${rows.length - unverified} verified, ${unverified} unverified, ${outputs} output file${outputs === 1 ? "" : "s"}`);
+
+  if (strict && violations.length > 0) {
+    process.stderr.write(`${PREFIX} --strict: ${violations.length} entr${violations.length === 1 ? "y" : "ies"} refused:\n`);
+    for (const v of violations) process.stderr.write(`${PREFIX}   ${v}\n`);
+    process.stderr.write(
+      `${PREFIX} run each check with: node scripts/verify-run.js <check>  (a level that was skipped: node scripts/log-verification.js <level> skip "<reason>")\n`
+    );
+    process.exit(1);
+  }
 }
 
 // ─── Main ───────────────────────────────────────────────────────────────────
 
 function usage() {
   process.stderr.write(
-    "Usage:\n  node evidence-packet.js generate <M-NNNN>\n"
+    "Usage:\n  node evidence-packet.js generate <M-NNNN> [--strict]\n"
   );
   process.exit(2);
 }
 
 function main() {
-  const [, , verb, id] = process.argv;
+  const [verb, ...rest] = process.argv.slice(2);
   if (!verb) usage();
+  const flags = rest.filter((a) => a.startsWith("--"));
+  const positional = rest.filter((a) => !a.startsWith("--"));
   switch (verb) {
     case "generate":
-      if (!id) usage();
-      cmdGenerate(id);
+      if (positional.length !== 1 || flags.some((f) => f !== "--strict")) usage();
+      cmdGenerate(positional[0], { strict: flags.includes("--strict") });
       break;
     default:
       usage();
