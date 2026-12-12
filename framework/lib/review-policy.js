@@ -101,7 +101,12 @@ const ABSENT_POLICY = deepFreeze({
 // Every path the framework installs to control agents or evidence, apart
 // from the installed scripts (see controlPaths). A trailing "/" means the
 // directory and everything beneath it. No policy can remove these.
-const FIXED_CONTROL_PATHS = Object.freeze([".dos-apes/", ".agents/hooks.json", ".claude/settings.json"]);
+// .claude/settings.local.json is not installed by the framework, but it
+// overrides the permissions .claude/settings.json sets, so it is the same
+// control surface.
+const FIXED_CONTROL_PATHS = Object.freeze([
+  ".dos-apes/", ".agents/hooks.json", ".claude/settings.json", ".claude/settings.local.json",
+]);
 
 // The "Blocking bar" section of framework/templates/codex-review-prompt.md,
 // without its heading and without the "Project examples" subsection. Used in

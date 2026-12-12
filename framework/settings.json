@@ -287,7 +287,11 @@
       "Edit(**/verification.jsonl)",
       "Write(**/verification.jsonl)",
       "Edit(.planning/missions/*/*/verification/**)",
-      "Write(.planning/missions/*/*/verification/**)"
+      "Write(.planning/missions/*/*/verification/**)",
+      "Edit(.dos-apes/codex-reviews/**)",
+      "Write(.dos-apes/codex-reviews/**)",
+      "Edit(.planning/adjudication/**)",
+      "Write(.planning/adjudication/**)"
     ]
   },
 

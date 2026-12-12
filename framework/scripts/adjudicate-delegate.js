@@ -50,7 +50,8 @@
 //   - a security or privacy finding is called a follow-up;
 //   - the ruling leaves a finding without a disposition, or contradicts its
 //     own dispositions, or accepts a review that is not partial-success.
-// A disputed ruling still counts against the budget.
+// A disputed ruling still counts against the budget. The count is kept in
+// the mission record (delegate_rulings) as well as in the ruling files.
 //
 // ON "accept" for a partial-success review this script writes the mission's
 // delegated_adjudication record itself (MissionTracker
@@ -272,7 +273,23 @@ function buildPacket({ id, why, mission, evaluation, rulingNumber, actor, stamp 
   return lines.join("\n");
 }
 
-// Rulings already given for this mission: packet files that carry a ruling.
+// Rulings already given for this mission: the larger of the count the
+// mission record keeps (delegate_rulings, written by this script after every
+// ruling) and the number of packet files that carry a ruling. Removing a
+// ruling file therefore does not give the budget back.
+function rulingsGiven(roots, id, frontmatter) {
+  const recorded = Number.isInteger(frontmatter.delegate_rulings) ? frontmatter.delegate_rulings : 0;
+  return Math.max(recorded, countRulings(roots, id));
+}
+
+function recordRulingCount(mission, id, n) {
+  try {
+    reviewTarget.trackerFor(mission).updateFrontmatter(id, { delegate_rulings: n });
+  } catch (err) {
+    process.stderr.write(`${PREFIX} could not record the ruling count in the mission file: ${err.message}\n`);
+  }
+}
+
 function countRulings(roots, id) {
   const seen = new Set();
   for (const root of roots) {
@@ -543,7 +560,7 @@ function main() {
   if (!evaluation.review) {
     needsOwner(id, [`no review file is recorded for ${id} (codex.last_review_path): the findings to rule on cannot be located`]);
   }
-  const given = countRulings([mission.root, projectRoot], id);
+  const given = rulingsGiven([mission.root, projectRoot], id, mission.frontmatter);
   if (given >= delegate.max_rulings_per_mission) {
     needsOwner(id, [
       `${given} ruling(s) already given for ${id}; adjudication.delegate.max_rulings_per_mission is ` +
@@ -624,10 +641,12 @@ function main() {
       ? `needs the owner (the delegate answered "${data.ruling}", which is disputed)`
       : "refer-to-owner (needs the owner)";
     fs.appendFileSync(file, "\n" + rulingSection({ ...base, label, ownerReasons }));
+    recordRulingCount(mission, id, rulingNumber);
     needsOwner(id, ownerReasons, { ...result, disputed });
   }
 
   fs.appendFileSync(file, "\n" + rulingSection({ ...base, label: data.ruling }));
+  recordRulingCount(mission, id, rulingNumber);
 
   if (data.ruling !== "accept") {
     emit({ ...result, needs_owner: false, recorded: false }, 0);

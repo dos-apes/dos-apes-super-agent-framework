@@ -52,7 +52,8 @@
 //                                   (not `merge` — see record-merge; not
 //                                   `human_adjudication` — see adjudicate; not
 //                                   `codex` — the L8 scripts write it; not
-//                                   `delegated_adjudication` — written only by
+//                                   `delegated_adjudication` or
+//                                   `delegate_rulings` — written only by
 //                                   scripts/adjudicate-delegate.js)
 //   adjudicate <id> --actor "<name>" --low <int> --medium <int>
 //              --obligation "<text>" [--obligation "<text>" ...]
@@ -404,6 +405,11 @@ function cmdUpdate(args) {
         "update: cannot write `delegated_adjudication` — it records a delegate's ruling under the owner's " +
         "standing authority and is written only by `node scripts/adjudicate-delegate.js <id> --why \"<one line>\"`. " +
         "Nobody types it");
+    }
+    if (key === "delegate_rulings") {
+      die(EXIT_INVALID_INPUT,
+        "update: cannot write `delegate_rulings` — it counts the rulings a delegate has given for the mission " +
+        "and is written only by scripts/adjudicate-delegate.js");
     }
     if (key === "codex" || key.startsWith("codex.")) {
       die(EXIT_INVALID_INPUT,

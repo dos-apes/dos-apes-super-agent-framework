@@ -166,8 +166,9 @@ group("the policy file", () => {
 });
 
 group("paths that always escalate", () => {
-  test("the fixed list names .dos-apes/, .agents/hooks.json and .claude/settings.json", () => {
-    assert.deepStrictEqual([...policyLib.FIXED_CONTROL_PATHS], [".dos-apes/", ".agents/hooks.json", ".claude/settings.json"]);
+  test("the fixed list names .dos-apes/, .agents/hooks.json and the two .claude settings files", () => {
+    assert.deepStrictEqual([...policyLib.FIXED_CONTROL_PATHS],
+      [".dos-apes/", ".agents/hooks.json", ".claude/settings.json", ".claude/settings.local.json"]);
   });
 
   test("a directory entry matches everything beneath it; a file entry matches exactly", () => {
@@ -596,6 +597,18 @@ group("the ruling budget", () => {
     assert.ok(/max_rulings_per_mission/.test(third.stderr) && /needs the owner/.test(third.stderr), third.stderr);
     assert.strictEqual(proj.stub.calls().length, calls, "the model was called for a third ruling");
     assert.strictEqual(fmOf(proj).delegated_adjudication, undefined);
+  });
+  test("deleting the ruling files does not give the budget back", () => {
+    const proj = reviewedProject();
+    assert.strictEqual(adjudicate(proj, ruling("refer-to-owner", ["follow-up", "follow-up"])).status, 3);
+    assert.strictEqual(adjudicate(proj, ruling("refer-to-owner", ["follow-up", "follow-up"])).status, 3);
+    assert.strictEqual(fmOf(proj).delegate_rulings, 2);
+    fs.rmSync(path.join(proj.root, ".planning", "adjudication"), { recursive: true, force: true });
+    const third = adjudicate(proj, ruling("accept", ["follow-up", "follow-up"]));
+    assert.strictEqual(third.status, 3, h.describe(third));
+    assert.ok(/max_rulings_per_mission/.test(third.stderr), third.stderr);
+    const res = h.run(proj, "mission-cli.js", ["update", proj.id, "--field", "delegate_rulings=0"]);
+    assert.strictEqual(res.status, 1, h.describe(res));
   });
   test("a disputed ruling counts: the delegate is not asked again until it agrees", () => {
     const proj = reviewedProject({ policy: policyWith({ adjudication: { delegate: { ...DELEGATE_POLICY.adjudication.delegate, max_rulings_per_mission: 1 } } }) });

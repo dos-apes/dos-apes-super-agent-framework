@@ -194,6 +194,15 @@ function validateFrontmatter(fm) {
     validateHumanAdjudication(fm.human_adjudication, fm.codex, errors);
   }
 
+  // How many rulings scripts/adjudicate-delegate.js has given for this
+  // mission (M-0020 B3). Kept here as well as in the ruling files, so that
+  // removing a file does not give the delegate's budget back.
+  if (fm.delegate_rulings !== undefined && fm.delegate_rulings !== null) {
+    if (!Number.isInteger(fm.delegate_rulings) || fm.delegate_rulings < 0) {
+      errors.push(`delegate_rulings must be a non-negative integer, got ${JSON.stringify(fm.delegate_rulings)}`);
+    }
+  }
+
   if (fm.delegated_adjudication !== undefined && fm.delegated_adjudication !== null) {
     validateDelegatedAdjudication(fm.delegated_adjudication, fm.codex, errors);
   }

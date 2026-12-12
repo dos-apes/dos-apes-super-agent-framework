@@ -159,6 +159,44 @@ test("no target in the payload: allowed (the main-branch guard keeps its own fal
   assert.strictEqual(r.status, 0);
 });
 
+// M-0020 B: review records and delegate rulings decide whether a person must
+// see a mission, so they are evidence too.
+for (const [target, word] of [
+  [path.join(proj, ".dos-apes", "codex-reviews", "M-0001", "run", "iteration-1", "review.json"), /codex-review/],
+  [path.join(proj, ".dos-apes", "codex-reviews", "result.json"), /codex-review/],
+  [".dos-apes/Codex-Reviews/M-0001/x.json", /codex-review/],
+  [path.join(proj, ".planning", "adjudication", "M-0001-2026-12-12T10-00-00-000Z.md"), /adjudicate-delegate/],
+  [".planning/adjudication/new.md", /adjudicate-delegate/],
+]) {
+  test(`blocked: ${path.isAbsolute(target) ? path.relative(proj, target) : JSON.stringify(target)}`, () => {
+    const r = claude(target);
+    assert.strictEqual(r.status, 2, `exit ${r.status}`);
+    assert.ok(word.test(r.stderr), r.stderr);
+  });
+}
+
+test("allowed: the review config and a file that only resembles the directories", () => {
+  for (const target of [
+    path.join(proj, ".dos-apes", "codex-review-config.json"),
+    path.join(proj, "docs", "adjudication", "notes.md"),
+    path.join(proj, ".planning", "adjudication.md"),
+  ]) {
+    assert.strictEqual(claude(target).status, 0, target);
+  }
+});
+
+test("settings.json denies Edit and Write on review records and rulings", () => {
+  const deny = JSON.parse(fs.readFileSync(SETTINGS, "utf8")).permissions.deny;
+  for (const rule of [
+    "Edit(.dos-apes/codex-reviews/**)",
+    "Write(.dos-apes/codex-reviews/**)",
+    "Edit(.planning/adjudication/**)",
+    "Write(.planning/adjudication/**)",
+  ]) {
+    assert.ok(deny.includes(rule), `missing deny rule ${rule}`);
+  }
+});
+
 test("settings.json runs the guard, blocking, on Edit|Write", () => {
   const settings = JSON.parse(fs.readFileSync(SETTINGS, "utf8"));
   const entry = settings.hooks.PreToolUse.find((e) => e.matcher === "Edit|Write");
