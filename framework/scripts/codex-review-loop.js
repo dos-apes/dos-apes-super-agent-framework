@@ -67,6 +67,7 @@ const { spawnSync } = require("child_process");
 
 const { MissionTracker } = require("../lib/mission-tracker.js");
 const reviewTarget = require("../lib/review-target.js");
+const reviewFindings = require("../lib/review-findings.js");
 const { loadCodexConfigFor } = require("./codex-config.js");
 const { readIntegrationBranch, resolveReviewBase } = require("../lib/project-config.js");
 const runtimes = require("./runtimes.js");
@@ -182,10 +183,52 @@ function writeResult(payload) {
 // payload from then on.
 let FIX_CWD_SOURCE = null;
 
+// ─── Findings stay visible (M-0020 A1) ──────────────────────────────────────
+
+// The fields every terminal payload of a review that ran carries:
+//   findings_by_severity  { critical, high, medium, low } of the final review
+//   advisory_findings     medium + low
+//   advisory              the findings that did not block: on "accepted",
+//                         every finding the reviewer listed; otherwise every
+//                         finding that is not loop-eligible
+function findingSummaryFields(allFindings, blocking, state) {
+  const all = Array.isArray(allFindings) ? allFindings : [];
+  const counts = reviewFindings.countBySeverity(all);
+  const blocked = new Set(state === "accepted" ? [] : (blocking || []));
+  return {
+    findings_by_severity: counts,
+    advisory_findings: counts.medium + counts.low,
+    advisory: sortFindings(all.filter((f) => !blocked.has(f))),
+  };
+}
+
+// The closing summary, for a person: the state, the counts of the final
+// review, and every non-blocking finding on its own line. "" for a payload
+// with no review behind it (skipped). It never reports a count the review
+// does not have: a review with findings is never summarized as having none.
+function closingSummary(payload) {
+  const p = payload || {};
+  const counts = p.findings_by_severity;
+  if (p.state === "skipped" || !counts || typeof counts !== "object") return "";
+  const total = reviewFindings.SEVERITIES.reduce((n, s) => n + (Number(counts[s]) || 0), 0);
+  const lines = [];
+  lines.push(total === 0
+    ? `${p.state} on iteration ${p.iteration || 0}: the final review has no findings.`
+    : `${p.state} on iteration ${p.iteration || 0}: the final review has ${reviewFindings.formatCounts(counts)}.`);
+  const advisory = Array.isArray(p.advisory) ? p.advisory : [];
+  if (advisory.length > 0) {
+    lines.push(`Follow-ups (${advisory.length} non-blocking finding${advisory.length === 1 ? "" : "s"}):`);
+    for (const f of advisory) lines.push(`  - ${reviewFindings.findingLine(f)}`);
+  }
+  return lines.join("\n");
+}
+
 function terminal(payload) {
   if (FIX_CWD_SOURCE && payload.fix_cwd_source === undefined) {
     payload = { ...payload, fix_cwd_source: FIX_CWD_SOURCE };
   }
+  const summary = closingSummary(payload);
+  if (summary) for (const line of summary.split("\n")) warn(line);
   writeResult(payload);
   try {
     recordTerminalSideEffects(payload);
@@ -664,6 +707,17 @@ function codexBlockUpdateForTerminal(payload, opts = {}) {
   const finalReview = finalReviewPath(payload, opts.projectRoot);
   if (finalReview) update.last_review_path = finalReview;
 
+  // Counts of the final review, on every state (M-0020 A1). They sit beside
+  // unresolved_findings, which keeps the meaning it had.
+  const counts = payload.findings_by_severity;
+  if (counts && typeof counts === "object") {
+    update.findings_critical = Number(counts.critical) || 0;
+    update.findings_high = Number(counts.high) || 0;
+    update.findings_medium = Number(counts.medium) || 0;
+    update.findings_low = Number(counts.low) || 0;
+    update.advisory_findings = update.findings_medium + update.findings_low;
+  }
+
   switch (payload.state) {
     case "accepted":
       update.unresolved_findings = 0;
@@ -702,7 +756,18 @@ function codexBlockUpdateForTerminal(payload, opts = {}) {
 
 function workpadEntryForTerminal(payload, opts = {}) {
   switch (payload.state) {
-    case "accepted":
+    case "accepted": {
+      // A clean accept merits no note. An accept that carries findings does:
+      // they are follow-ups, and the mission file is where they are kept.
+      const followUps = Array.isArray(payload.advisory) ? payload.advisory : [];
+      if (followUps.length === 0) return null;
+      const lines = [
+        `**codex-loop** — accepted after ${payload.iteration || 0} iteration(s), with ` +
+          `${followUps.length} non-blocking finding(s) to follow up:`,
+      ];
+      for (const f of followUps) lines.push(`- ${reviewFindings.findingLine(f)}`);
+      return lines.join("\n");
+    }
     case "findings-reported":
     case "skipped":
       return null;
@@ -983,8 +1048,14 @@ function main() {
         verdict: review.verdict,
         confidence: review.confidence,
         summary: review.summary,
-        findings_count: 0,
-        message: `Reviewer accepted on iteration ${iteration}.`,
+        // The findings the review carries, none of which blocked. The codex
+        // block's unresolved_findings stays 0 for this state.
+        findings_count: allFindings.length,
+        ...findingSummaryFields(allFindings, [], "accepted"),
+        message: allFindings.length === 0
+          ? `Reviewer accepted on iteration ${iteration}.`
+          : `Reviewer accepted on iteration ${iteration} with ${allFindings.length} non-blocking ` +
+            `finding(s) (${reviewFindings.formatCounts(reviewFindings.countBySeverity(allFindings))}).`,
         reviews: reviewPaths,
       });
     }
@@ -1002,6 +1073,7 @@ function main() {
         summary: review.summary,
         findings_count: allFindings.length,
         open_findings: allFindings, // all are non-loop severities; preserved for the workpad
+        ...findingSummaryFields(allFindings, [], "partial-success"),
         message: `${allFindings.length} low/medium finding(s) reported but none are loop-eligible.`,
         reviews: reviewPaths,
       });
@@ -1018,6 +1090,7 @@ function main() {
         summary: review.summary,
         findings_count: filtered.length,
         open_findings: filtered,
+        ...findingSummaryFields(allFindings, filtered, "blocked"),
         message: `--no-fix set; ${filtered.length} loop-eligible finding(s) reported, no fix attempted.`,
         reviews: reviewPaths,
       });
@@ -1048,6 +1121,7 @@ function main() {
         summary: review.summary,
         findings_count: filtered.length,
         open_findings: filtered,
+        ...findingSummaryFields(allFindings, filtered, "blocked"),
         last_packet: packetPath,
         message: `Hit iteration cap (${maxIterations}) with ${filtered.length} loop-eligible finding(s) still open.`,
         reviews: reviewPaths,
@@ -1073,6 +1147,7 @@ function main() {
         summary: review.summary,
         findings_count: filtered.length,
         open_findings: filtered,
+        ...findingSummaryFields(allFindings, filtered, "blocked"),
         last_packet: packetPath,
         message: `Fix step not run: the mission worktree is ${mismatch.found ? `on branch ${mismatch.found}` : "detached (on no branch)"}, `
           + `but the review is of branch ${mismatch.expected}. Check out ${mismatch.expected} there and run the loop again.`,
@@ -1112,6 +1187,7 @@ function main() {
         summary: review.summary,
         findings_count: filtered.length,
         open_findings: filtered,
+        ...findingSummaryFields(allFindings, filtered, "blocked"),
         last_packet: packetPath,
         message: fixerConfig.fixer === "agy"
           ? (!fix.ok
@@ -1135,6 +1211,9 @@ module.exports = {
   workpadEntryForTerminal,
   finalReviewPath,
   relativizeReviewPath,
+  // Findings stay visible (M-0020 A1).
+  findingSummaryFields,
+  closingSummary,
   // Per-mission review paths (M-0019 B).
   runStamp,
   reviewRunDir,

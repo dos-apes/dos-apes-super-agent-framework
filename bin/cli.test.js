@@ -642,8 +642,10 @@ group("installer — runtimes (M-0017 D)", () => {
 
   // The only paths a claude install may add to what 4.1.1 wrote.
   // M-0017: the adapter and the registry. M-0019 A: the verification runner,
-  // the evidence-files guard and the default checks file.
+  // the evidence-files guard and the default checks file. M-0020 A: the
+  // findings helper the review scripts and the evidence packet share.
   const ADDED_FOR_CLAUDE = [
+    "lib/review-findings.js",
     "scripts/runtime-hook-adapter.js",
     "scripts/runtimes.js",
     "scripts/verify-run.js",

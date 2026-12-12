@@ -75,6 +75,16 @@ const VERDICT_TO_LAST_VERDICT = Object.freeze({
   reject: "findings-reported",
 });
 
+// Optional counts on the codex block, by severity, from the final review
+// (M-0020 A1). advisory_findings is medium + low.
+const CODEX_COUNT_FIELDS = Object.freeze([
+  "findings_critical",
+  "findings_high",
+  "findings_medium",
+  "findings_low",
+  "advisory_findings",
+]);
+
 const REQUIRED_FIELDS = Object.freeze([
   "id",
   "title",
@@ -316,6 +326,18 @@ function validateCodexBlock(codex, errors) {
     ) {
       errors.push(
         `codex.unresolved_findings must be a non-negative integer, got ${JSON.stringify(codex.unresolved_findings)}`,
+      );
+    }
+  }
+
+  // Counts of the final review's findings (M-0020 A1). Additive and optional:
+  // flat siblings, because the block is already one level of nesting. They
+  // sit beside unresolved_findings and never replace it.
+  for (const key of CODEX_COUNT_FIELDS) {
+    if (codex[key] === undefined) continue;
+    if (!Number.isInteger(codex[key]) || codex[key] < 0) {
+      errors.push(
+        `codex.${key} must be a non-negative integer, got ${JSON.stringify(codex[key])}`,
       );
     }
   }
@@ -591,6 +613,7 @@ module.exports = {
   STATES,
   LEVEL_IDS,
   CODEX_VERDICTS,
+  CODEX_COUNT_FIELDS,
   ADJUDICABLE_VERDICT,
   VERDICT_TO_LAST_VERDICT,
   validateFrontmatter,

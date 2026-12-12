@@ -74,6 +74,7 @@ const path = require("path");
 const { MissionTracker } = require("../lib/mission-tracker.js");
 const { resolveIntegrationRef, getIntegrationBranch } = require("../lib/project-config.js");
 const { entrySource, findProjectRoot } = require("../lib/review-target.js");
+const reviewFindings = require("../lib/review-findings.js");
 
 const PREFIX = "evidence-packet:";
 
@@ -598,6 +599,36 @@ function cell(value) {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
 }
 
+// The medium and low findings of the review at codex.last_review_path, one
+// line each. They did not block the review; they are what is left to follow
+// up, and an accepted review can carry them.
+function followUpLines(codexReview) {
+  if (!codexReview || !codexReview.recorded) {
+    return ["_No L8 review is recorded for this mission, so there are no follow-ups to list._"];
+  }
+  if (!codexReview.file) {
+    return [`_The review at \`${codexReview.rel}\` is not in this packet, so its follow-ups cannot be listed._`];
+  }
+  let findings = [];
+  try {
+    findings = JSON.parse(codexReview.text.replace(/^\uFEFF/, "")).findings;
+  } catch (_) {
+    /* findCodexReview already parsed it; an unreadable copy lists nothing */
+  }
+  const counts = reviewFindings.countBySeverity(findings);
+  const advisory = reviewFindings.advisoryFindings(findings);
+  if (advisory.length === 0) {
+    return ["_None: the final review has no medium or low findings._"];
+  }
+  const out = [
+    `The final review (\`${codexReview.rel}\`) carries ${counts.medium} medium, ${counts.low} low ` +
+      "finding(s) that did not block it:",
+    "",
+  ];
+  for (const f of advisory) out.push(`- ${cell(reviewFindings.findingLine(f))}`);
+  return out;
+}
+
 function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations }) {
   const lines = [];
   lines.push(`# Evidence Packet: ${meta.id} — ${meta.title || "(no title)"}`);
@@ -686,6 +717,12 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
         `but ${codexReview.why}. This packet holds no \`codex-review.json\`.`
     );
   }
+  lines.push("");
+
+  // Follow-ups: the findings of that review that did not block (M-0020 A1).
+  lines.push("## Follow-ups (non-blocking findings)");
+  lines.push("");
+  for (const line of followUpLines(codexReview)) lines.push(line);
   lines.push("");
 
   // Screenshots
