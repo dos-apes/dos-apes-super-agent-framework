@@ -610,6 +610,20 @@ group("the ruling budget", () => {
     const res = h.run(proj, "mission-cli.js", ["update", proj.id, "--field", "delegate_rulings=0"]);
     assert.strictEqual(res.status, 1, h.describe(res));
   });
+  test("nor does removing the count from the mission file as well", () => {
+    const proj = reviewedProject();
+    assert.strictEqual(adjudicate(proj, ruling("refer-to-owner", ["follow-up", "follow-up"])).status, 3);
+    assert.strictEqual(adjudicate(proj, ruling("refer-to-owner", ["follow-up", "follow-up"])).status, 3);
+    fs.rmSync(path.join(proj.root, ".planning", "adjudication"), { recursive: true, force: true });
+    const t = tracker(proj.root);
+    const m = t.readMission(proj.id);
+    const frontmatter = { ...m.frontmatter };
+    delete frontmatter.delegate_rulings;
+    t.writeMission(proj.id, { frontmatter, body: m.body });
+    const third = adjudicate(proj, ruling("accept", ["follow-up", "follow-up"]));
+    assert.strictEqual(third.status, 3, h.describe(third));
+    assert.ok(/max_rulings_per_mission/.test(third.stderr), third.stderr);
+  });
   test("a disputed ruling counts: the delegate is not asked again until it agrees", () => {
     const proj = reviewedProject({ policy: policyWith({ adjudication: { delegate: { ...DELEGATE_POLICY.adjudication.delegate, max_rulings_per_mission: 1 } } }) });
     assert.strictEqual(adjudicate(proj, ruling("fix", ["blocks", "follow-up"])).status, 3);

@@ -277,12 +277,43 @@ function buildPacket({ id, why, mission, evaluation, rulingNumber, actor, stamp 
 // mission record keeps (delegate_rulings, written by this script after every
 // ruling) and the number of packet files that carry a ruling. Removing a
 // ruling file therefore does not give the budget back.
+// A third copy is kept in the repository's git directory, outside the work
+// tree, where the file tools do not reach. A recorded count that is present
+// but is not a non-negative integer reads as "budget spent". None of this is
+// tamper-proof against a shell; it makes a quiet reset take three edits.
+function ledgerFile(cwd, id) {
+  const r = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8", windowsHide: true });
+  const dir = !r.error && r.status === 0 ? r.stdout.trim() : "";
+  return dir ? path.join(dir, "dos-apes", "delegate-rulings", `${id}.json`) : null;
+}
+
+function ledgerCount(cwd, id) {
+  const file = ledgerFile(cwd, id);
+  if (!file || !fs.existsSync(file)) return 0;
+  try {
+    const n = JSON.parse(fs.readFileSync(file, "utf8")).count;
+    return Number.isInteger(n) && n >= 0 ? n : Infinity;
+  } catch (_) {
+    return Infinity;
+  }
+}
+
 function rulingsGiven(roots, id, frontmatter) {
-  const recorded = Number.isInteger(frontmatter.delegate_rulings) ? frontmatter.delegate_rulings : 0;
-  return Math.max(recorded, countRulings(roots, id));
+  const raw = frontmatter.delegate_rulings;
+  const recorded = raw === undefined || raw === null ? 0 : (Number.isInteger(raw) && raw >= 0 ? raw : Infinity);
+  return Math.max(recorded, ledgerCount(roots[0], id), countRulings(roots, id));
 }
 
 function recordRulingCount(mission, id, n) {
+  const file = ledgerFile(mission.root, id);
+  if (file) {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ count: n, at: new Date().toISOString() }) + "\n");
+    } catch (err) {
+      process.stderr.write(`${PREFIX} could not record the ruling count in the git directory: ${err.message}\n`);
+    }
+  }
   try {
     reviewTarget.trackerFor(mission).updateFrontmatter(id, { delegate_rulings: n });
   } catch (err) {
@@ -563,7 +594,7 @@ function main() {
   const given = rulingsGiven([mission.root, projectRoot], id, mission.frontmatter);
   if (given >= delegate.max_rulings_per_mission) {
     needsOwner(id, [
-      `${given} ruling(s) already given for ${id}; adjudication.delegate.max_rulings_per_mission is ` +
+      `${Number.isFinite(given) ? given : "an unreadable number of"} ruling(s) already given for ${id}; adjudication.delegate.max_rulings_per_mission is ` +
         `${delegate.max_rulings_per_mission}`,
     ]);
   }
