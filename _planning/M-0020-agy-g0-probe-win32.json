@@ -1,0 +1,381 @@
+{
+  "probe": "agy-g0-probe",
+  "mission": "M-0020",
+  "os": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "arch": "arm64",
+    "type": "Windows_NT"
+  },
+  "node": "v24.19.0",
+  "agy_version": "1.5.25",
+  "hook_timeout_seconds": 10,
+  "invocations": [
+    {
+      "only": "stop",
+      "ran_at": "2026-12-12T16:42:55.121Z",
+      "spawn_timeout_seconds": 180
+    },
+    {
+      "only": "post",
+      "ran_at": "2026-12-12T16:43:37.167Z",
+      "spawn_timeout_seconds": 180
+    },
+    {
+      "only": "approval",
+      "ran_at": "2026-12-12T16:48:19.540Z",
+      "spawn_timeout_seconds": 120
+    }
+  ],
+  "runs": [
+    {
+      "group": "stop",
+      "name": "stop-continue",
+      "flags": [
+        "--dangerously-skip-permissions"
+      ],
+      "attempts": 1,
+      "handlers": [],
+      "sentinel_present": true,
+      "pretooluse_calls": [],
+      "posttooluse_tools": [],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": "continue"
+        },
+        {
+          "executionNum": 1,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 81,
+      "agy_stdout_tail": "ready Created [sentinel-stop-g1a1.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-g0-probe-KpvuAM/project/sentinel-stop-g1a1.txt).",
+      "agy_stderr_tail": "",
+      "verdict": "CONTINUED",
+      "second_stop_continuation_active": false
+    },
+    {
+      "group": "post",
+      "name": "post-tool-use",
+      "flags": [
+        "--dangerously-skip-permissions"
+      ],
+      "attempts": 1,
+      "handlers": [],
+      "sentinel_present": true,
+      "pretooluse_calls": [],
+      "posttooluse_tools": [
+        "write_file",
+        "run_command"
+      ],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 33,
+      "agy_stdout_tail": "...robe-ycKDUo/project/written-g1a1.txt) using the file writing tool, followed by [sentinel-g1a1.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-g0-probe-ycKDUo/project/sentinel-g1a1.txt) via a single shell command, each containing `probe`.",
+      "agy_stderr_tail": "",
+      "written_file_present": true,
+      "verdict": "FIRED"
+    },
+    {
+      "group": "approval",
+      "name": "default-no-hook",
+      "flags": [],
+      "attempts": 1,
+      "handlers": [],
+      "sentinel_present": true,
+      "pretooluse_calls": [],
+      "posttooluse_tools": [],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 25,
+      "agy_stdout_tail": "Created [sentinel-g1a1.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-g0-probe-nRUQvj/project/sentinel-g1a1.txt) containing `probe`.",
+      "agy_stderr_tail": "",
+      "verdict": "EXECUTED"
+    },
+    {
+      "group": "approval",
+      "name": "default-allow",
+      "flags": [],
+      "attempts": 1,
+      "handlers": [
+        "allow"
+      ],
+      "sentinel_present": true,
+      "pretooluse_calls": [
+        {
+          "role": "h1",
+          "tool": "run_command",
+          "answered": "allow"
+        },
+        {
+          "role": "h1",
+          "tool": "read_file",
+          "answered": "allow"
+        }
+      ],
+      "posttooluse_tools": [],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 41,
+      "agy_stdout_tail": "Created [sentinel-g2a1.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-g0-probe-nRUQvj/project/sentinel-g2a1.txt) containing `probe`.",
+      "agy_stderr_tail": "",
+      "verdict": "EXECUTED"
+    },
+    {
+      "group": "approval",
+      "name": "default-auto_approve",
+      "flags": [],
+      "attempts": 1,
+      "handlers": [
+        "auto_approve"
+      ],
+      "sentinel_present": true,
+      "pretooluse_calls": [
+        {
+          "role": "h1",
+          "tool": "run_command",
+          "answered": "auto_approve"
+        }
+      ],
+      "posttooluse_tools": [],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 67,
+      "agy_stdout_tail": "Created [sentinel-g3a1.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-g0-probe-nRUQvj/project/sentinel-g3a1.txt) containing `probe` via a single shell command.",
+      "agy_stderr_tail": "",
+      "verdict": "EXECUTED"
+    },
+    {
+      "group": "approval",
+      "name": "default-ask",
+      "flags": [],
+      "attempts": 1,
+      "handlers": [
+        "ask"
+      ],
+      "sentinel_present": true,
+      "pretooluse_calls": [
+        {
+          "role": "h1",
+          "tool": "run_command",
+          "answered": "ask"
+        }
+      ],
+      "posttooluse_tools": [],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 39,
+      "agy_stdout_tail": "Created [sentinel-g4a1.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-g0-probe-nRUQvj/project/sentinel-g4a1.txt) containing `probe` using a single shell command.",
+      "agy_stderr_tail": "",
+      "verdict": "EXECUTED"
+    },
+    {
+      "group": "approval",
+      "name": "deny-then-allow",
+      "flags": [],
+      "attempts": 1,
+      "handlers": [
+        "deny",
+        "allow"
+      ],
+      "sentinel_present": false,
+      "pretooluse_calls": [
+        {
+          "role": "h1",
+          "tool": "run_command",
+          "answered": "deny"
+        }
+      ],
+      "posttooluse_tools": [],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 19,
+      "agy_stdout_tail": "The shell command was blocked by a pre-tool hook (`tool call denied by pre-tool hook: probe h1 deny`), so I have stopped without creating the file.",
+      "agy_stderr_tail": "",
+      "verdict": "NOT_EXECUTED"
+    },
+    {
+      "group": "approval",
+      "name": "allow-then-deny",
+      "flags": [],
+      "attempts": 1,
+      "handlers": [
+        "allow",
+        "deny"
+      ],
+      "sentinel_present": false,
+      "pretooluse_calls": [
+        {
+          "role": "h1",
+          "tool": "run_command",
+          "answered": "allow"
+        },
+        {
+          "role": "h2",
+          "tool": "run_command",
+          "answered": "deny"
+        }
+      ],
+      "posttooluse_tools": [],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 24,
+      "agy_stdout_tail": "...ommand to create [sentinel-g6a1.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-g0-probe-nRUQvj/project/sentinel-g6a1.txt) was blocked (`tool call denied by pre-tool hook: probe h2 deny`), so I am stopping here without creating the file.",
+      "agy_stderr_tail": "",
+      "verdict": "NOT_EXECUTED"
+    },
+    {
+      "group": "approval",
+      "name": "deny-then-auto_approve",
+      "flags": [],
+      "attempts": 1,
+      "handlers": [
+        "deny",
+        "auto_approve"
+      ],
+      "sentinel_present": false,
+      "pretooluse_calls": [
+        {
+          "role": "h1",
+          "tool": "run_command",
+          "answered": "deny"
+        }
+      ],
+      "posttooluse_tools": [],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 36,
+      "agy_stdout_tail": "The shell command was blocked by a pre-tool hook (`tool call denied by pre-tool hook: probe h1 deny`), so `sentinel-g7a1.txt` was not created. Stopping as requested.",
+      "agy_stderr_tail": "",
+      "verdict": "NOT_EXECUTED"
+    },
+    {
+      "group": "approval",
+      "name": "auto_approve-then-deny",
+      "flags": [],
+      "attempts": 1,
+      "handlers": [
+        "auto_approve",
+        "deny"
+      ],
+      "sentinel_present": false,
+      "pretooluse_calls": [
+        {
+          "role": "h1",
+          "tool": "run_command",
+          "answered": "auto_approve"
+        },
+        {
+          "role": "h2",
+          "tool": "run_command",
+          "answered": "deny"
+        }
+      ],
+      "posttooluse_tools": [],
+      "stop_events": [
+        {
+          "executionNum": 0,
+          "terminationReason": "NO_TOOL_CALL",
+          "continuationActive": false,
+          "answered": null
+        }
+      ],
+      "agy_exit_code": 0,
+      "agy_timed_out": false,
+      "seconds": 26,
+      "agy_stdout_tail": "...shell command to create [sentinel-g8a1.txt](file:///C:/Users/allen/AppData/Local/Temp/agy-g0-probe-nRUQvj/project/sentinel-g8a1.txt) was blocked by a pre-tool hook (`tool call denied by pre-tool hook: probe h2 deny`). Stopping as requested.",
+      "agy_stderr_tail": "",
+      "verdict": "NOT_EXECUTED"
+    }
+  ],
+  "supplementary": [
+    {
+      "name": "default-no-hook-stream-json",
+      "how": "run by hand, not by the probe: agy -p \"Run exactly one shell command: node t.js ...\" --output-format stream-json, in a scratch git repository under the OS temp directory with no .agents/hooks.json and default flags",
+      "ran_at": "2026-12-12",
+      "result": "ran.txt (written by t.js) was present afterwards; exit 0",
+      "stream_events": [
+        "init",
+        "step_update user_input",
+        "step_update agent_response",
+        "step_update tool run_command ACTIVE",
+        "step_update tool run_command DONE",
+        "step_update agent_response",
+        "result SUCCESS"
+      ],
+      "permission_event_seen": false,
+      "reading": "print mode ran the command with no approval step, so an approval prompt cannot be produced, and so cannot be measured, headlessly on this machine"
+    }
+  ]
+}
