@@ -89,7 +89,7 @@ const TASK_TOOLS = new Set(["TaskCreate", "TaskUpdate", "TaskList", "EnterWorktr
 
 // First tokens that make a line/segment count as an invocation.
 const EXEC = new Set([
-  "node", "bash", "sh", "git", "npm", "npx", "codex", "agent-browser",
+  "node", "bash", "sh", "git", "npm", "npx", "codex", "agent-browser", "gh",
   "curl", "wget", "rm", "mv", "cp", "mkdir", "touch", "chmod", "ln",
   "cat", "ls", "find", "grep", "rg", "sed", "awk", "head", "tail", "wc",
   "sort", "uniq", "tr", "cut", "echo", "printf", "date", "xargs", "trap",

@@ -348,7 +348,52 @@ class MissionTracker {
     const mergeGate = this._checkMergeRecordGate(m, targetState);
     if (mergeGate) return mergeGate;
 
+    const deliveryGate = this._checkDeliveryGate(m, targetState);
+    if (deliveryGate) return deliveryGate;
+
     return { allowed: true, reason: "ok" };
+  }
+
+  // The `review → done` delivery gate (M-0020 C3). Runs last, and only when
+  // the policy at the mission's merge-base asks for it (delivery.
+  // require_pushed or delivery.require_ci_green): a project with no policy
+  // file is not asked anything. The check is live (lib/delivery.js): git,
+  // the remote, and GitHub through gh. "No remote" passes and says so;
+  // "cannot verify" refuses and says how to proceed.
+  _checkDeliveryGate(mission, targetState) {
+    if (targetState !== "done") return null;
+    const id = mission.frontmatter && mission.frontmatter.id;
+    const gitRoot = this._gitRoot();
+    if (!gitRoot) return null;
+    const projectRoot = this._projectRoot(gitRoot);
+    const { head } = reviewPolicy.missionHead({ cwd: gitRoot, frontmatter: mission.frontmatter });
+    const loaded = reviewPolicy.loadPolicyFor({ cwd: gitRoot, projectRoot, head });
+    if (loaded.source === "default") return null; // no policy file: nothing is asked
+    const policy = loaded.policy.delivery;
+    if (!policy.require_pushed && !policy.require_ci_green) return null;
+
+    // Required lazily: the delivery check needs scripts/codex-providers.js,
+    // and a tracker that never reaches this gate should not.
+    const delivery = require("./delivery.js");
+    let check;
+    try {
+      check = delivery.checkDelivery({ cwd: gitRoot, projectRoot, frontmatter: mission.frontmatter });
+    } catch (err) {
+      return {
+        allowed: false,
+        reason: `mission ${id}: the delivery check could not run (${err.message}) — review → done needs it`,
+      };
+    }
+    const decision = delivery.gateDecision(check, policy);
+    if (!decision.ok) {
+      return {
+        allowed: false,
+        reason:
+          `mission ${id}: ${decision.reason}. review → done needs the work delivered ` +
+          `(${reviewPolicy.POLICY_REL_PATH}). See it for yourself: node scripts/check-delivery.js ${id}`,
+      };
+    }
+    return check.result === "delivered" ? null : { allowed: true, reason: `ok — ${decision.reason}` };
   }
 
   // The `review → done` merge-record gate (M-0014 C4).

@@ -730,6 +730,10 @@ group("installer — runtimes (M-0017 D)", () => {
     "lib/review-policy.js",
     "scripts/escalation-check.js",
     "scripts/adjudicate-delegate.js",
+    // M-0020 C: the delivery check, its library and the Stop gate.
+    "lib/delivery.js",
+    "scripts/check-delivery.js",
+    "scripts/stop-delivery-gate.js",
     ".dos-apes/review-policy.json",
     ".dos-apes/framework-files.json",
     "scripts/runtime-hook-adapter.js",
@@ -1192,6 +1196,8 @@ group("installer — runtimes (M-0017 D)", () => {
     }
     assert.ok(/--mode session-start /.test(g.SessionStart[0].command));
     assert.ok(/--mode stop-review /.test(g.Stop[0].command));
+    // M-0020 C4: the Stop handler also asks the remote and GitHub.
+    assert.strictEqual(g.Stop[0].timeout, 60);
     const tenSecond = g.PreToolUse.flatMap((e) => e.hooks).find((h) => h.timeout === 10);
     const fiveSecond = g.PreToolUse.flatMap((e) => e.hooks).find((h) => h.timeout === 5);
     assert.ok(/--deadline-ms 8000$/.test(tenSecond.command), tenSecond.command);

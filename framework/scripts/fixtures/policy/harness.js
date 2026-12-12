@@ -60,7 +60,21 @@ const argv = process.argv.slice(2);
 let stdin = "";
 try { stdin = fs.readFileSync(0, "utf8"); } catch (_) {}
 fs.appendFileSync(path.join(__dirname, "calls.jsonl"), JSON.stringify({ argv, stdin }) + "\\n");
-const payload = fs.readFileSync(path.join(__dirname, "response.json"), "utf8");
+let payload = fs.readFileSync(path.join(__dirname, "response.json"), "utf8");
+// { "__sequence": [a, b, ...] } answers the Nth call with the Nth entry (the
+// last one from then on); { "__exit": n, "__stderr": "..." } fails the call.
+try {
+  let obj = JSON.parse(payload);
+  if (obj && Array.isArray(obj.__sequence)) {
+    const n = fs.readFileSync(path.join(__dirname, "calls.jsonl"), "utf8").split("\\n").filter(Boolean).length;
+    obj = obj.__sequence[Math.min(n, obj.__sequence.length) - 1];
+    payload = JSON.stringify(obj);
+  }
+  if (obj && Number.isInteger(obj.__exit)) {
+    process.stderr.write(String(obj.__stderr || "") + "\\n");
+    process.exit(obj.__exit);
+  }
+} catch (_) {}
 const i = argv.indexOf("--output-last-message");
 if (i >= 0) { try { fs.writeFileSync(argv[i + 1], payload); } catch (_) {} }
 process.stdout.write(payload + "\\n");
@@ -125,6 +139,8 @@ function missionText({ id = ID, state = "doing", branch = BRANCH, extra = [], ac
 //   projectConfig object for .dos-apes/project-config.json (committed)
 //   checkout      "branch" (default: the checkout sits on the mission
 //                 branch) | "main"
+//   remote        true: a bare repository is added as `origin` and main is
+//                 pushed to it (the mission branch is not)
 function makeProject(options = {}) {
   const root = mkdtemp("policy-test-");
   const state = options.state || "doing";
@@ -179,8 +195,15 @@ function makeProject(options = {}) {
   }
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "mission work");
+  let remote = null;
+  if (options.remote) {
+    remote = mkdtemp("policy-remote-");
+    git(remote, "init", "-q", "--bare", "--initial-branch=main");
+    git(root, "remote", "add", "origin", remote);
+    git(root, "push", "-q", "origin", "main");
+  }
   if (options.checkout === "main") git(root, "checkout", "-q", "main");
-  return { root, id: ID, branch: BRANCH, baseSha, missionFile, state };
+  return { root, id: ID, branch: BRANCH, baseSha, missionFile, state, remote };
 }
 
 function commitAll(root, message) {

@@ -1003,6 +1003,9 @@ function emitAntigravitySkill(srcMarkdown, skillName, opts = {}) {
 // hook that times out does not block.
 const AGY_DEADLINE_SHARE = 0.8;
 const AGY_SESSION_HOOK_TIMEOUT_S = 10;
+// The Stop handler also runs the delivery gate (M-0020 C4), which asks the
+// remote and GitHub: it gets the longest timeout the hook set already uses.
+const AGY_STOP_HOOK_TIMEOUT_S = 60;
 
 // Antigravity tool names a Claude Code matcher token stands for, from the
 // adapter's own table (Antigravity name → the Claude name the guards are
@@ -1092,7 +1095,7 @@ function buildAntigravityHooksJson(opts = {}) {
       PreToolUse: grouped(claudeHooks.PreToolUse, "pre-guard"),
       PostToolUse: grouped(claudeHooks.PostToolUse, "post-advisory"),
       SessionStart: [handler("session-start", null, AGY_SESSION_HOOK_TIMEOUT_S)],
-      Stop: [handler("stop-review", null, AGY_SESSION_HOOK_TIMEOUT_S)],
+      Stop: [handler("stop-review", null, AGY_STOP_HOOK_TIMEOUT_S)],
     },
   };
 }
