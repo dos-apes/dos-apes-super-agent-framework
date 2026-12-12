@@ -2,7 +2,7 @@
 id: M-0020
 schema_version: 2
 title: Review policy, escalation, delivery gate
-state: doing
+state: review
 created: 2026-12-12
 updated: 2026-12-12
 workspace:
@@ -39,37 +39,37 @@ Facts verified by the CPO on main (a241335, v4.3.0):
 
 ## Acceptance
 
-- [ ] K: M-0019 closeout. recordMerge("M-0019", { commit: "a241335" }) on
+- [x] K: M-0019 closeout. recordMerge("M-0019", { commit: "a241335" }) on
       root _planning/missions; on success the reviewer confirmation is
       appended verbatim and M-0019 moves review -> done; a refusal is recorded
       verbatim and M-0019 stays in review/.
-- [ ] G0: agy probes for Stop "continue", PostToolUse and approval decisions;
+- [x] G0: agy probes for Stop "continue", PostToolUse and approval decisions;
       verdicts from sentinel files and hook logs; JSON summary under
       _planning/, labelled with the OS.
-- [ ] A1: codex.findings_by_severity and codex.advisory_findings on every
+- [x] A1: codex.findings_by_severity and codex.advisory_findings on every
       review state; unresolved_findings unchanged; the loop summary lists
       every non-blocking finding; the packet summary has a follow-ups section.
-- [ ] A2: a product-neutral "Blocking bar" section in the default review
+- [x] A2: a product-neutral "Blocking bar" section in the default review
       prompt, before the severity definitions.
-- [ ] A3: tests for A1 and A2.
-- [ ] B1: .dos-apes/review-policy.json, written if absent, read from the
+- [x] A3: tests for A1 and A2.
+- [x] B1: .dos-apes/review-policy.json, written if absent, read from the
       merge-base; hard-coded escalation paths derived from the installer.
-- [ ] B2: scripts/escalation-check.js, deterministic, exit 0/3/1/2.
-- [ ] B3: scripts/adjudicate-delegate.js with its refusals, one ruling of
+- [x] B2: scripts/escalation-check.js, deterministic, exit 0/3/1/2.
+- [x] B3: scripts/adjudicate-delegate.js with its refusals, one ruling of
       four, model disputes referred to the owner.
-- [ ] B4: delegated_adjudication record, done gate, evidence packet line.
-- [ ] B5: tests as listed in the brief.
-- [ ] C1: scripts/check-delivery.js with six distinct results and --wait.
-- [ ] C2: apes-build Step 5 pushes, opens a pull request and checks delivery.
-- [ ] C3: the done gate runs the live check when the base policy asks.
-- [ ] C4: a Stop gate built to the G0 evidence, capped at 3 per mission.
-- [ ] C5: tests for each delivery result, the gate and the stop gate.
-- [ ] D: agy approval prompts for exactly two commands, by a measured or
+- [x] B4: delegated_adjudication record, done gate, evidence packet line.
+- [x] B5: tests as listed in the brief.
+- [x] C1: scripts/check-delivery.js with six distinct results and --wait.
+- [x] C2: apes-build Step 5 pushes, opens a pull request and checks delivery.
+- [x] C3: the done gate runs the live check when the base policy asks.
+- [x] C4: a Stop gate built to the G0 evidence, capped at 3 per mission.
+- [x] C5: tests for each delivery result, the gate and the stop gate.
+- [x] D: agy approval prompts for exactly two commands, by a measured or
       documented mechanism, or documentation only.
-- [ ] E: evidence dedupe by sha256 and the two size caps, with the cause of
+- [x] E: evidence dedupe by sha256 and the two size caps, with the cause of
       repeated commits established and reported.
-- [ ] F: project-config.json "language" and one brain-file line.
-- [ ] P: docs, CHANGELOG [4.4.0], version bump, tests wired, tarball
+- [x] F: project-config.json "language" and one brain-file line.
+- [x] P: docs, CHANGELOG [4.4.0], version bump, tests wired, tarball
       inspected, gate report, branch pushed, pull request opened, CI watched.
 
 ## Implementation notes
@@ -92,3 +92,11 @@ package.json files; nothing under tools/ ships.
 ## Workpad
 
 <!-- Append timestamped entries; do not delete prior entries. -->
+
+### 2026-12-12 20:20
+builder (Claude Code session). All parts built on feat/m-0020-review-policy-escalation-delivery-gate, K through P, plus the maintainer addendum (runtime-neutral description).
+
+- Acceptance: every box is ticked with these qualifications, all in _planning/M-0020-gate-report.md under "Flagged": A1 stores the severity counts as flat codex.findings_* fields, not a nested findings_by_severity; D is documentation only (no mechanism could be measured); B, C, F and P each have fix commits beyond one commit per part.
+- Evidence: npm test exit 0 on 264920f, 32 suites (four earlier attempts failed and were fixed; see the report, item 17). Tarball built and inspected at 264920f, then deleted.
+- P is complete only once the branch is pushed, the pull request is open and CI has been watched; that follows this commit and its result is reported in the pull request, not here.
+- Not done, by the brief: merge, tag, publish.
