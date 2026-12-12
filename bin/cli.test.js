@@ -624,6 +624,14 @@ group("installer — project config (M-0014 A4)", () => {
       ["**Language:** fr-FR only, in user-facing text, comments, missions and docs."]);
   });
 
+  test("an agy-only install writes the en-US line to GEMINI.md", () => {
+    const dir = install();
+    const res = spawnSync(process.execPath, [CLI, "--local", "--yes", "--greenfield", "--no-ci", "--runtime", "agy"],
+      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    assert.deepStrictEqual(languageLines(fs.readFileSync(path.join(dir, "GEMINI.md"), "utf8")), [EN_US_LINE]);
+  });
+
   test("an existing brain file is never rewritten", () => {
     const dir = install();
     fs.writeFileSync(path.join(dir, "CLAUDE.md"), "# mine\n");

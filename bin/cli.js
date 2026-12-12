@@ -1738,6 +1738,8 @@ ${c.bold}Optional:${c.reset}
     // GEMINI.md: the project's own file once written. Never overwritten.
     const brainPath = path.join(installBase, runtimes.RUNTIMES.agy.brainFile);
     if (!fs.existsSync(brainPath)) {
+      // Set here as well: an agy-only install does not pass through step 6.
+      config.language = installLanguage(installBase);
       fs.writeFileSync(brainPath, generateBrainFile(config, "agy"));
       printStep("GEMINI.md", "Generated project brain file");
       totalFiles++;
