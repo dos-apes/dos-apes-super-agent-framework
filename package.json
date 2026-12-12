@@ -1,7 +1,7 @@
 {
   "name": "dos-apes-super-agent",
-  "version": "4.3.0",
-  "description": "Dos Apes Super Agent Framework — PRD-to-product pipeline with role-based agent teams, gate-enforced task state machine, and 9-level verification pyramid (incl. opt-in Codex cross-model review) for Claude Code",
+  "version": "4.4.0",
+  "description": "Dos Apes Super Agent Framework — PRD-to-product pipeline with role-based agent teams, gate-enforced task state machine, and 9-level verification pyramid (incl. opt-in cross-model review), run by Claude Code (default) or Gemini through Google's Antigravity CLI (agy)",
   "main": "bin/cli.js",
   "bin": {
     "dos-apes-super-agent": "bin/cli.js"
@@ -15,6 +15,9 @@
   "keywords": [
     "claude",
     "claude-code",
+    "gemini",
+    "antigravity",
+    "agy",
     "agent-teams",
     "ai-coding",
     "agent-framework",

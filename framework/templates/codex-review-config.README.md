@@ -437,7 +437,49 @@ instead. On Windows, a reviewer installed as a `.cmd` shim runs under
 `cmd.exe`; the run is refused if any argument (the schema path and the temp
 directory are arguments) contains one of `& | < > ^ % ! ( )`.
 
+## Findings, escalation and adjudication (`review-policy.json`)
+
+These are not settings of this file. They live in
+`.dos-apes/review-policy.json`, which is read at the merge-base of the
+integration branch and the mission branch.
+
+- **Findings visibility.** The loop records the last review's counts on the
+  mission (`codex.findings_critical`, `findings_high`, `findings_medium`,
+  `findings_low`, `advisory_findings`) and lists every non-blocking finding in
+  its closing summary. `loop_on_severity` still decides what the loop fixes.
+- **The blocking bar** is the "Blocking bar" section of
+  `codex-review-prompt.md`. Its "Project examples" subsection is for the
+  project to fill in. A prompt installed before 4.4.0 does not have the
+  section; the 4.4.0 changelog has the text to paste.
+- **`escalation`**: `always_escalate_paths` (paths or directory prefixes
+  ending in `/`), `max_diff_lines` (a number, or `null` for no limit;
+  `.planning/` is not counted) and `finding_categories`. Files that control
+  agents or evidence always escalate, whatever this section says.
+  `node scripts/escalation-check.js <mission-id>` reports the result.
+- **`adjudication.mode`**: `"owner"` (default) or `"delegate"`.
+  `adjudication.delegate` names the delegate's `provider` (`codex` or
+  `copilot`), `model` (`null`: the reviewer's model), `reasoning_effort`,
+  `max_rulings_per_mission`, and `authorized_by` / `authorized_on`: the
+  person who takes responsibility for the delegate's rulings and the date
+  (`YYYY-MM-DD`). With `authorized_by` empty every request is refused.
+  `node scripts/adjudicate-delegate.js <mission-id> --why "<line>"` asks for
+  one ruling. It never accepts an `exhausted` review, an escalated mission,
+  or a security or privacy finding.
+- **`delivery`**: `require_pushed` and `require_ci_green` make `review → done`
+  run `scripts/check-delivery.js`.
+- **`evidence`**: `max_file_mb` and `max_total_mb` cap what an evidence
+  packet copies; `null` means no cap.
+
+A project with no `review-policy.json` at the merge-base is in owner mode
+with no delivery gate; the evidence caps default to 10 and 50 MB. A policy
+that is present but invalid is treated as the strictest one.
+
 ## Known limits
+
+- **Delegated adjudication is not tamper-proof.** The file tools are denied
+  on `.dos-apes/codex-reviews/**` and `.planning/adjudication/**`, and the
+  ruling count is kept in the ruling files, the mission record and the git
+  directory. An agent with a shell can still write any of them.
 
 - **Windows `.cmd` shim and special characters in paths.** Installed
   through npm, both `codex` and `copilot` are `.cmd` shims that run under

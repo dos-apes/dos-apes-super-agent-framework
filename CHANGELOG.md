@@ -6,6 +6,187 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.0] — 2026-12-12
+
+**Review policy, escalation rules and delivery gate.** One mission ships:
+M-0020. It answers three things the first agy-built product showed: review
+findings that passed out of sight, nobody defined as the one who may accept
+what a review leaves open, and missions called finished that were never
+pushed.
+
+### Added
+
+- **Findings stay visible.** The review loop records the last review's
+  counts by severity on the mission (`codex.findings_critical`,
+  `findings_high`, `findings_medium`, `findings_low`, `advisory_findings`),
+  lists every non-blocking finding in its closing summary, and the evidence
+  packet has a "Follow-ups (non-blocking findings)" section.
+- **A blocking bar in the review prompt.** `codex-review-prompt.md` says what
+  earns `high` or `critical`, and has a "Project examples" subsection for
+  the project to fill in. The schema and prompt gain the `privacy` category.
+- **`.dos-apes/review-policy.json`** (new installs: owner mode). Escalation
+  rules, who adjudicates, the delivery gate and evidence caps. It is read at
+  the merge-base of the integration branch and the mission branch.
+- **`scripts/escalation-check.js <mission-id>`**: a deterministic answer to
+  "must a person see this mission?", with reasons. Exit 0 no, 3 yes.
+- **Delegated adjudication**, off by default.
+  `scripts/adjudicate-delegate.js <mission-id> --why "<line>"` asks a second
+  model for one ruling on the residual findings of a `partial-success`
+  review: `accept`, `fix`, `targeted-test` or `refer-to-owner`. It refuses
+  an escalated mission, an `exhausted` review and anything past
+  `max_rulings_per_mission`; the delegate cannot accept a security or
+  privacy finding; a disagreement with the reviewer goes to the owner. An
+  accept is recorded as `delegated_adjudication`, which the done gate
+  re-checks and the evidence packet reports.
+- **`.dos-apes/framework-files.json`**: the `scripts/` and `lib/` files the
+  installer wrote, rewritten on every install. The escalation check uses the
+  copy at the merge-base to know which files control agents and evidence.
+- **The delivery check.** `scripts/check-delivery.js [mission-id] [--wait <seconds>]`
+  asks git, the remote and GitHub (`gh`) whether the work tree is clean, the
+  branch is pushed, a pull request exists and CI is green. Results:
+  `delivered`, `not-pushed`, `ci-pending`, `ci-failed`, `no-remote`,
+  `cannot-verify`. It writes no log entry.
+- **The Stop gate.** `scripts/stop-delivery-gate.js` (Claude Code) and the
+  agy `stop-review` handler ask the agent to finish delivery of a mission
+  that is in review on its branch, at most 3 times per mission, then print
+  "needs the owner".
+- **`language` in `.dos-apes/project-config.json`**, `"en-US"` on new
+  installs. A new brain file gets one line for it.
+- **Evidence caps.** `evidence.max_file_mb` (10) and `evidence.max_total_mb`
+  (50) in the policy.
+
+### Changed
+
+- **`/apes-build` Step 5 delivers.** After the move-to-review commit it
+  pushes the mission branch, opens a pull request if there is none and runs
+  `check-delivery.js --wait 900`. The completion summary prints the delivery
+  result and the pull request URL.
+- **`review → done` runs the delivery check** when the policy at the
+  merge-base sets `delivery.require_pushed` or `delivery.require_ci_green`.
+  No remote passes, with the reason; "cannot verify" refuses.
+- **Evidence packets copy a file once per sha256.** Later identical files,
+  files over the per-file cap and files past the total cap are listed
+  ("Files not copied", `files-not-copied.json`) with name, size, sha256 and
+  original path instead of being copied.
+- **The file tools are denied on review records and ruling files**
+  (`.dos-apes/codex-reviews/**`, `.planning/adjudication/**`), by
+  `guard-evidence-files.sh` under both runtimes and by `deny` rules under
+  Claude Code.
+- **The loop's accepted payload counts every finding.** `findings_count` is
+  the total of the final review, not zero, when an accepted review carries
+  follow-ups, and a workpad entry is written for it.
+- **The agy Stop hook timeout is 60 seconds** (was 10) in a newly generated
+  `.agents/hooks.json`: the handler now asks the remote and GitHub.
+- **README, package description and ARCHITECTURE.md describe both runtimes**:
+  Claude Code by default, or Gemini through Google's Antigravity CLI.
+
+### Not changed
+
+- **agy approval prompts.** No mechanism for stopping repeated approval
+  prompts for `verify-run.js` and `codex-review-loop.js` could be measured
+  (a headless `agy -p` run never prompts). No code changed. The README says
+  how a user allows the two commands in agy, and that the effect is
+  unmeasured.
+- **The mission schema version.** The new fields are optional; no migration.
+
+### Upgrading from 4.3.0
+
+Run the installer again in the project with the same `--runtime`, then
+commit `scripts/`, `lib/` and `.dos-apes/`.
+
+**What the re-run adds:** the new and changed files under `scripts/` and
+`lib/`; the refreshed commands and skills; `.dos-apes/review-policy.json`
+if you have none; `.dos-apes/framework-files.json` (always rewritten).
+
+**What it leaves alone:** `CLAUDE.md` / `GEMINI.md`,
+`.claude/settings.json`, `.agents/hooks.json`,
+`.dos-apes/project-config.json`, `.dos-apes/codex-review-config.json`,
+`.dos-apes/codex-review-prompt.md`, `.dos-apes/codex-review-schema.json`,
+`.dos-apes/verification.json`, `.planning/` and your workflow files.
+
+1. **Decide on the delivery gate before you merge the policy.** The new
+   `review-policy.json` has `require_pushed` and `require_ci_green` set to
+   `true`. Once it is on the integration branch, `review → done` needs the
+   mission branch pushed, a pull request and green CI, and needs `gh`
+   installed and signed in to check. A repository with no remote is not
+   affected. To keep 4.3.0 behavior set both to `false`.
+2. **Paste the blocking bar into your prompt.** An existing
+   `.dos-apes/codex-review-prompt.md` is not rewritten. Add this section to
+   it, between "Citation requirement" and "Severity definitions", and fill in "Project
+   examples":
+
+   ## Blocking bar
+
+   A finding blocks the change only when it is rated `high` or `critical`. Before
+   you rate a finding `high` or `critical`, its `explanation` must answer two
+   questions:
+
+   1. **Who is hurt, and how?** Name the user-visible result.
+   2. **How does it happen in normal use?** Give the ordinary steps, or the
+      realistic attacker action. Chains of rare timing, unusual device states or
+      future edits are not normal use.
+
+   Then apply the bar:
+
+   - **`critical` / `high`**: a reachable failure in normal use with a named user
+     impact, or an acceptance criterion that is not met.
+   - **Security and privacy** are the exception to "normal use": any reachable
+     exposure of user data, credentials or secrets is `high` or `critical` even
+     when uncommon. Never downgrade these.
+   - **`medium` at most**: rare or theoretical cases, gaps in test or build
+     tooling, checks that might miss a future change, developer-machine
+     configuration risks, missing tests for behavior that already works.
+     These are follow-ups, not fix rounds.
+   - **`low`**: documentation, naming, polish.
+
+   Report at most five findings, most important first. If nothing meets the bar,
+   return `accept`. Listing `medium` or `low` follow-ups with an `accept` is
+   expected.
+
+   ### Project examples
+
+   <!-- For the project to fill in. List this product's own customer-visible
+        failures: the kinds of result that are always high or critical here, in
+        one line each, written as what the user sees. Leave this subsection empty
+        until the project has its own; do not copy examples from another
+        product. -->
+
+   To let the reviewer use the `privacy` category, add `"privacy"` to the
+   `category` enum in `.dos-apes/codex-review-schema.json` as well. Both
+   files are read from the integration branch, so merge the change there.
+3. **Add the new hooks and rules to your settings.**
+   - Claude Code, `.claude/settings.json`: under `hooks.Stop`, add
+     `{ "type": "command", "command": "node scripts/stop-delivery-gate.js", "timeout": 60 }`;
+     to `permissions.allow` add `"Bash(node scripts/check-delivery.js)"`,
+     `"Bash(node scripts/check-delivery.js *)"`,
+     `"Bash(node scripts/escalation-check.js *)"`, `"Bash(git remote)"`,
+     `"Bash(gh pr view *)"`, `"Bash(gh pr list *)"` and
+     `"Bash(gh pr checks *)"`; to `permissions.deny` add
+     `"Edit(.dos-apes/codex-reviews/**)"`, `"Write(.dos-apes/codex-reviews/**)"`,
+     `"Edit(.planning/adjudication/**)"` and `"Write(.planning/adjudication/**)"`.
+   - Antigravity: nothing to add. The existing `stop-review` handler runs the
+     new gate. Its timeout in an existing `.agents/hooks.json` is 10
+     seconds, and the gate gives up inside it; to give it the new 60, set
+     the Stop handler's `timeout` to `60` and its `--deadline-ms` to
+     `48000`, or move the file aside and run the installer again.
+4. **The language line.** `project-config.json` is not rewritten, so an
+   existing project has no `language` key and nothing changes. To use it,
+   add `"language": "en-US"` to the file and the matching line to your brain
+   file yourself: `**Language:** US English only, in user-facing text, code
+   names, comments, missions and docs.`
+5. **Delegate mode stays off until the owner turns it on.** In
+   `.dos-apes/review-policy.json` set `adjudication.mode` to `"delegate"`,
+   and under `adjudication.delegate` set `authorized_by` and
+   `authorized_on` (`YYYY-MM-DD`). `authorized_by` is the name of the person
+   who takes responsibility for what the delegate accepts: it is copied into
+   every `delegated_adjudication` record and into the evidence packet, and
+   an empty value refuses every request. The change takes effect only once
+   it is merged to the integration branch; a mission branch cannot turn it
+   on for itself.
+6. **Evidence packets get smaller.** Regenerating a packet for a mission
+   with duplicate or large recordings now lists them instead of copying
+   them. The originals are not touched.
+
 ## [4.3.0] — 2026-12-10
 
 **Evidence integrity and CI templates.** One mission ships: M-0019. It comes

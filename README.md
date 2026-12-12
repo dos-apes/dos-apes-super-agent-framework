@@ -36,7 +36,7 @@
 
 **Feed it a PRD. Walk away. Come back to a shipped product.**
 
-Dos Apes is a software engineering framework for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) that turns ideas into production-ready applications. It uses Agent Teams for multi-agent orchestration, a 9-level verification pyramid for quality enforcement (including opt-in cross-model review by a second model), and automated hooks for deterministic code review — so you can focus on product decisions while Claude handles the engineering.
+Dos Apes is a software engineering framework that turns ideas into production-ready applications, run by the coding agent you already use: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) by default, or Gemini through Google's [Antigravity CLI](https://antigravity.google/docs) (`agy`). It uses multi-agent orchestration (Agent Teams under Claude Code), a 9-level verification pyramid for quality enforcement (including opt-in cross-model review by a second model), and automated hooks for deterministic code review — so you can focus on product decisions while the agent handles the engineering.
 
 ```bash
 npx dos-apes-super-agent
@@ -167,14 +167,14 @@ With these files loaded, Claude Desktop will guide you through structured interv
 
 ## How It Works
 
-Dos Apes is a **playbook, not a runtime**. It provides Claude Code with:
+Dos Apes is a **playbook, not a runtime**. It provides the agent runtime with:
 
 - **Slash commands** that assemble agent teams for specific workflows
 - **Skills** that teach teammates domain expertise (architecture, testing, frontend, etc.)
 - **Hook scripts** that enforce quality gates automatically on every file edit
 - **CI workflows** that run scheduled quality sweeps
 
-The platform (Claude Code Agent Teams + Tasks API) handles orchestration. Dos Apes defines *how to build software properly*.
+The platform handles orchestration (under Claude Code: Agent Teams and the Tasks API). Dos Apes defines *how to build software properly*.
 
 ### Build Flow
 
@@ -302,13 +302,39 @@ node scripts/mission-cli.js record-merge M-0001 --none --reason "superseded by M
 
 Either command writes a `merge` block into the mission's frontmatter. Nothing else can write that block. Run any L8 review before recording the merge: a mission recorded as merged is no longer reviewable.
 
+### Delivering a mission
+
+A mission in review that exists only on one machine is not delivered. `/apes-build` Step 5, after the move-to-review commit, pushes the mission branch, opens a pull request if there is none, and waits for CI:
+
+```bash
+node scripts/check-delivery.js M-0042 --wait 900
+```
+
+`check-delivery.js` is a live check. It asks git, the remote and GitHub (through the `gh` CLI) every time, and writes no log entry. It prints one JSON object whose `result` is one of:
+
+| `result` | Exit | Meaning |
+|----------|------|---------|
+| `delivered` | 0 | Clean work tree, branch pushed, a pull request, every CI check on the tip green |
+| `no-remote` | 0 | The repository has no remote; delivery does not apply |
+| `not-pushed` | 3 | Uncommitted work, unpushed commits, or no pull request |
+| `ci-pending` | 3 | A check has not finished (`--wait <seconds>` polls up to a cap) |
+| `ci-failed` | 3 | A check failed, was cancelled or timed out |
+| `cannot-verify` | 4 | The remote is unreachable, or `gh` is missing or not signed in |
+
+**The done gate.** When the policy at the merge-base sets `delivery.require_pushed` or `delivery.require_ci_green`, `review → done` runs the same live check. "No remote" passes and says so. "Cannot verify" refuses: install `gh` and run `gh auth login`, or have the owner change the policy on the integration branch.
+
+**The Stop gate.** When a session ends with delivery half done, the Stop hook asks the agent to finish it. It fires only when all of these hold: the checkout is on a branch; a mission file in that checkout's `.planning/missions/review/` names that branch as `workspace.branch` and has no merge record; the policy at the merge-base asks for delivery; and the live check says not pushed, CI pending or CI failed. It never fires for a mission in `doing/`. It asks at most 3 times per mission, then lets the session stop and prints "needs the owner". It runs under both runtimes: `node scripts/stop-delivery-gate.js` in `.claude/settings.json`, and the `stop-review` handler in `.agents/hooks.json`.
+
+**Evidence size.** The evidence packet copies each file once per sha256: a later file with the same content is listed as a duplicate, not copied. A file over `evidence.max_file_mb`, or any file once `evidence.max_total_mb` of copies is reached, is not copied either. Every file that is not copied is listed in `summary.md` ("Files not copied") and `files-not-copied.json` with its name, size, sha256 and original path, so the evidence is still identified.
+
 ### Integration branch
 
-The integration branch is the branch mission branches are cut from and merged back into. It is set in `.dos-apes/project-config.json`, which has one key:
+The integration branch is the branch mission branches are cut from and merged back into. It is set in `.dos-apes/project-config.json`:
 
 ```json
 {
-  "integration_branch": "main"
+  "integration_branch": "main",
+  "language": "en-US"
 }
 ```
 
@@ -448,7 +474,7 @@ Commands assemble the right team. `/apes-build` spawns lead + architect + builde
 
 ### Cross-Model Review (L8)
 
-L8 is opt-in cross-model review. A second model reads the diff produced by the first model (Claude) and returns structured findings against a JSON schema. Two different models catching each other's blind spots is more robust than one model reviewing its own work.
+L8 is opt-in cross-model review. A second model reads the diff produced by the first model (the one your runtime runs) and returns structured findings against a JSON schema. Two different models catching each other's blind spots is more robust than one model reviewing its own work.
 
 **The basics:**
 
@@ -519,6 +545,54 @@ node scripts/mission-cli.js adjudicate M-0042 \
 - It goes stale on purpose. If the review is run again and the verdict or the finding count changes, the adjudication stops validating and stops unblocking `done`.
 
 See `.claude/skills/missions.md`, "The `required: true` completion gate", for the field reference.
+
+#### Findings, the blocking bar and who decides
+
+**Every finding stays visible.** A review that passes can still carry medium and low findings. They are not dropped: the mission record keeps the counts of the last review by severity (`codex.findings_critical`, `findings_high`, `findings_medium`, `findings_low`, and `advisory_findings`, which is medium plus low), the loop's closing summary lists each non-blocking finding on its own line, and the evidence packet's `summary.md` has a "Follow-ups (non-blocking findings)" section. A review with findings is never reported as having none.
+
+**The blocking bar.** Only `high` and `critical` findings block. The prompt template (`.dos-apes/codex-review-prompt.md`, section "Blocking bar") tells the reviewer what earns those ratings: a reachable failure in normal use with a named user impact, or an unmet acceptance criterion. Rare or theoretical cases, tooling gaps and missing tests for working behavior are `medium` at most: follow-ups, not fix rounds. Any reachable exposure of user data, credentials or secrets is `high` or `critical` even when uncommon. The "Project examples" subsection is yours to fill in with your product's own customer-visible failures.
+
+**`.dos-apes/review-policy.json`** says when a person must look, who may accept residual findings, and what "delivered" means:
+
+```json
+{
+  "escalation": {
+    "always_escalate_paths": ["package.json", "package-lock.json", ".github/workflows/"],
+    "max_diff_lines": null,
+    "finding_categories": ["security", "privacy"]
+  },
+  "adjudication": {
+    "mode": "owner",
+    "delegate": {
+      "provider": "codex", "model": null, "reasoning_effort": "high",
+      "max_rulings_per_mission": 2, "authorized_by": "", "authorized_on": ""
+    }
+  },
+  "delivery": { "require_pushed": true, "require_ci_green": true },
+  "evidence": { "max_file_mb": 10, "max_total_mb": 50 }
+}
+```
+
+It is read as committed at the merge-base of the integration branch and the mission branch, never from the branch's own copy, so a mission cannot relax its own policy. A policy that cannot be read is treated as the strictest one. A project with no policy file is in owner mode with no delivery gate; the evidence caps (10 and 50 MB) still apply.
+
+**The escalation check** is a script, not a model: `node scripts/escalation-check.js <mission-id>` prints `{ "id", "must_escalate", "reasons" }` and exits 0 (no) or 3 (yes). A person must see the mission when its diff touches a file that controls agents or evidence (`.dos-apes/`, `.agents/hooks.json`, `.claude/settings.json`, `.claude/settings.local.json`, the installed `scripts/` and `lib/` files listed in `.dos-apes/framework-files.json`) or a path in `always_escalate_paths`; when the diff is larger than `max_diff_lines`; when the latest review has a finding in one of `finding_categories`; when the latest verdict is `exhausted`; or when the policy or its base cannot be resolved.
+
+**Delegated adjudication** is off unless the owner turns it on. In `owner` mode (the default) nothing changes: a `partial-success` review needs the human adjudication described above. In `delegate` mode a second model may rule on the residual findings of a `partial-success` review, inside fixed limits:
+
+```bash
+node scripts/adjudicate-delegate.js M-0042 --why "two medium follow-ups left after round 2"
+```
+
+To turn it on, the owner sets `adjudication.mode` to `"delegate"`, fills in `authorized_by` (the name of the person who takes responsibility for the delegate's rulings; an empty value refuses every request) and `authorized_on` (the date, `YYYY-MM-DD`), and merges that change to the integration branch. A mission branch cannot turn it on for itself.
+
+The script writes a packet to `.planning/adjudication/` (the mission, its criteria, every finding, the diff summary, the bar), runs the delegate read-only through the reviewer seam, and appends the ruling: `accept`, `fix`, `targeted-test` or `refer-to-owner`. An `accept` is recorded on the mission as `delegated_adjudication` by the script; nobody types it, and `mission-cli.js update` refuses the field. Commit the ruling file with the mission. The limits:
+
+- It refuses, with "needs the owner" (exit 3), when the escalation check says a person must look, when the verdict is `exhausted`, when no finished review is recorded, or after `max_rulings_per_mission` rulings.
+- The delegate may not change acceptance criteria or accepted risk, extend the review budget, rewrite the reviewer's verdict, or accept a security or privacy finding as a follow-up.
+- Any disagreement with the reviewer about what blocks goes to the owner, and still counts as a ruling.
+- The done gate checks the record again: the mode, `authorized_by`, the policy's sha256, the ruling file and the escalation check must all still hold.
+- The evidence packet says who accepted the residual findings: a person, or the delegate and who authorized it.
+- This is a control against drift, not against a hostile agent. The file tools are denied on review records and ruling files, and the ruling count is kept in three places, but an agent with a shell can still write files.
 
 #### Trust model
 
@@ -662,7 +736,7 @@ npx dos-apes-super-agent --runtime both --local    # Claude Code and Antigravity
 
 With `--global` the skills and `hooks.json` go to `~/.gemini/config/`. An agy-only install writes no `.claude/` and no `CLAUDE.md`. The skills are regenerated on every install; `GEMINI.md` and `hooks.json` are never overwritten.
 
-**Long skills are split.** Antigravity reads at most 24,000 bytes of a `SKILL.md`. A skill over that continues in `references/part-2.md`, `part-3.md` and so on (each at most 24,000 bytes and 700 lines), cut at section headings and never inside a code block. Its `SKILL.md` starts with the list of parts and says to read them all, in order, before acting. `apes-build` and `missions` are split today.
+**Long skills are split.** Antigravity reads at most 24,000 bytes of a `SKILL.md`. A skill over that continues in `references/part-2.md`, `part-3.md` and so on (each at most 24,000 bytes and 700 lines), cut at section headings and never inside a code block. Its `SKILL.md` starts with the list of parts and says to read them all, in order, before acting. `apes-build`, `cross-model-review` and `missions` are split today.
 
 **The source files are not changed.** `.claude/commands/*.md` and `.claude/skills/*.md` stay written for Claude Code. The agy copies are made at install time: skill paths are rewritten, and a command that uses the Tasks API or `EnterWorktree` gets a short note at the top mapping those to Antigravity's tools.
 
@@ -737,8 +811,11 @@ project-root/
 │   ├── mission-parser.js        # Frontmatter / body / acceptance / workpad parsing
 │   ├── mission-tracker.js       # MissionTracker — identity, state, deps, workpad, authoring, merge record
 │   ├── project-config.js        # Reads .dos-apes/project-config.json (integration branch)
+│   ├── review-findings.js       # Counts and lists a review's findings by severity
+│   ├── review-policy.js         # Reads .dos-apes/review-policy.json at the merge-base; the escalation rules
+│   ├── delivery.js              # The live delivery check and the Stop gate's trigger
 │   └── review-target.js         # Which mission file and which head an L8 review looks at
-├── scripts/                     # 31 hook + helper scripts
+├── scripts/                     # 35 hook + helper scripts
 │   ├── guard-main-branch.sh
 │   ├── guard-forbidden-commands.sh
 │   ├── run-hook.js              # Runs a guard with a bash that works; blocks when none does
@@ -770,6 +847,10 @@ project-root/
 │   ├── codex-review.js          # L8 single-shot review primitive
 │   ├── codex-providers.js       # L8 reviewer-CLI adapters (codex, copilot)
 │   ├── codex-review-loop.js     # L8 review-fix-review loop driver
+│   ├── escalation-check.js      # Must a person see this mission? (no model)
+│   ├── adjudicate-delegate.js   # One ruling from the delegate, inside fixed limits
+│   ├── check-delivery.js        # Live check: pushed, pull request, CI green
+│   ├── stop-delivery-gate.js    # Stop hook: finish delivery of a mission in review
 │   ├── runtimes.js              # The runtimes the framework runs under (claude, agy)
 │   └── runtime-hook-adapter.js  # Runs the hook scripts under Antigravity's hook contract
 ├── .planning/                   # Project state
@@ -784,7 +865,9 @@ project-root/
 │       ├── done/
 │       └── canceled/
 ├── .dos-apes/                   # Project config, L8 config + capability cache + review history
-│   ├── project-config.json           # integration_branch (default "main")
+│   ├── project-config.json           # integration_branch (default "main"), language (default "en-US")
+│   ├── review-policy.json            # escalation rules, who adjudicates, the delivery gate, evidence caps
+│   ├── framework-files.json          # the scripts/ and lib/ files the installer wrote (rewritten on every install)
 │   ├── codex-review-config.json      # enabled flag, provider, model, severity gate, skip globs
 │   ├── codex-review-config.README.md # field-by-field documentation
 │   ├── codex-review-prompt.md        # reviewer prompt template (placeholders for diff/mission)
@@ -800,7 +883,7 @@ project-root/
     └── post-merge-verify.yml
 ```
 
-The installer never overwrites an existing `CLAUDE.md`, `.claude/settings.json`, `.planning/`, `.dos-apes/codex-review-config.json`, `.dos-apes/project-config.json`, `.dos-apes/verification.json` or any existing file in `.github/workflows/`. With `--no-hooks`, `scripts/` and `lib/` are not installed.
+The installer never overwrites an existing `CLAUDE.md`, `.claude/settings.json`, `.planning/`, `.dos-apes/codex-review-config.json`, `.dos-apes/project-config.json`, `.dos-apes/review-policy.json`, `.dos-apes/verification.json` or any existing file in `.github/workflows/`. With `--no-hooks`, `scripts/` and `lib/` are not installed.
 
 This is a Claude Code install (`--runtime claude`, the default). For what `--runtime agy` writes instead of `.claude/` and `CLAUDE.md`, see [Antigravity (agy) runtime](#antigravity-agy-runtime); it never overwrites an existing `GEMINI.md` or `.agents/hooks.json`.
 
@@ -874,7 +957,11 @@ The reasoning behind the permission rules, the guard hook and the Windows notes 
 
 ### .dos-apes/project-config.json
 
-One key, `integration_branch` (default `"main"`). See [Integration branch](#integration-branch).
+Two keys. `integration_branch` (default `"main"`): see [Integration branch](#integration-branch). `language` (default `"en-US"` on a new install): the language the project is written in. When the installer generates a new brain file (`CLAUDE.md` or `GEMINI.md`) it adds one line for it. For `en-US`: "US English only, in user-facing text, code names, comments, missions and docs." Another value names that language. `null`, or no key, adds no line. An existing brain file is never rewritten: to apply the setting to one, add the line yourself.
+
+### .dos-apes/review-policy.json
+
+When a person must look at a mission, who may accept residual review findings, whether `review → done` needs the work pushed and CI green, and the evidence size caps. Read at the merge-base, never from the mission branch. See [Findings, the blocking bar and who decides](#findings-the-blocking-bar-and-who-decides) and [Delivering a mission](#delivering-a-mission).
 
 ### .dos-apes/codex-review-config.json
 
@@ -902,7 +989,7 @@ Field-by-field documentation is installed beside it as `.dos-apes/codex-review-c
 Your project brain file. The CLI generates it with your tech stack, but you should maintain it:
 
 - Add project-specific conventions as they emerge
-- Log mistakes so Claude doesn't repeat them
+- Log mistakes so the agent doesn't repeat them
 - Keep it under 2000 tokens — prune aggressively
 - Commit to git so it persists across sessions
 
@@ -948,7 +1035,7 @@ Every piece of work starts in plan mode. A good plan pays back 5x during executi
 
 ### Verify Everything
 
-Claude must prove its work, not just claim completion. Hooks make verification automatic. If Claude can't verify it, it's not done.
+The agent must prove its work, not just claim completion. Hooks make verification automatic. If the agent can't verify it, it's not done.
 
 ### Skills Over Agents
 
