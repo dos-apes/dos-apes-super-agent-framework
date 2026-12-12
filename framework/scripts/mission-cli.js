@@ -51,7 +51,10 @@
 //   update <id> --field <key>=<val> shallow-merge a single frontmatter field
 //                                   (not `merge` — see record-merge; not
 //                                   `human_adjudication` — see adjudicate; not
-//                                   `codex` — the L8 scripts write it)
+//                                   `codex` — the L8 scripts write it; not
+//                                   `delegated_adjudication` or
+//                                   `delegate_rulings` — written only by
+//                                   scripts/adjudicate-delegate.js)
 //   adjudicate <id> --actor "<name>" --low <int> --medium <int>
 //              --obligation "<text>" [--obligation "<text>" ...]
 //              --rationale "<path-or-ref>" [--at "<iso-8601-datetime>"]
@@ -59,7 +62,10 @@
 //                                   medium findings a partial-success review
 //                                   left open (MissionTracker.
 //                                   setHumanAdjudication). Never changes what
-//                                   the reviewer reported.
+//                                   the reviewer reported. A person's verb:
+//                                   it is not the way to record a delegate's
+//                                   ruling (scripts/adjudicate-delegate.js
+//                                   writes that record itself).
 //   record-merge <id> [--commit <sha>]
 //                                   record that the mission's branch was merged
 //                                   into the integration branch, after verifying
@@ -394,6 +400,17 @@ function cmdUpdate(args) {
         "update: cannot write `human_adjudication` — it is a human's recorded decision, written only by " +
         "`mission-cli.js adjudicate <id> --actor … --low … --medium … --obligation … --rationale …`");
     }
+    if (key === "delegated_adjudication" || key.startsWith("delegated_adjudication.")) {
+      die(EXIT_INVALID_INPUT,
+        "update: cannot write `delegated_adjudication` — it records a delegate's ruling under the owner's " +
+        "standing authority and is written only by `node scripts/adjudicate-delegate.js <id> --why \"<one line>\"`. " +
+        "Nobody types it");
+    }
+    if (key === "delegate_rulings") {
+      die(EXIT_INVALID_INPUT,
+        "update: cannot write `delegate_rulings` — it counts the rulings a delegate has given for the mission " +
+        "and is written only by scripts/adjudicate-delegate.js");
+    }
     if (key === "codex" || key.startsWith("codex.")) {
       die(EXIT_INVALID_INPUT,
         "update: cannot write `codex` — the block is what the reviewer reported and is written only by the " +
@@ -699,7 +716,9 @@ function usage() {
     "  adjudicate <id> --actor \"<name>\" --low <int> --medium <int>",
     "             --obligation \"<text>\" [--obligation \"<text>\" ...]",
     "             --rationale \"<path-or-ref>\" [--at \"<iso-8601-datetime>\"]",
-    "                                  record a human's acceptance of a partial-success review",
+    "                                  record a human's acceptance of a partial-success review.",
+    "                                  A person's verb: do not use it to record a delegate's ruling",
+    "                                  (scripts/adjudicate-delegate.js writes that record itself)",
     "  deps <id>                       dependencies, unmet deps, cycles",
     "  active                          read .planning/active-mission",
     "  set-active <id>                 write .planning/active-mission",

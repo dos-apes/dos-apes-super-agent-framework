@@ -569,8 +569,74 @@ group("installer — project config (M-0014 A4)", () => {
     return res;
   }
 
-  test("the shipped template sets integration_branch to \"main\" and nothing else", () => {
-    assert.deepStrictEqual(JSON.parse(fs.readFileSync(TEMPLATE, "utf8")), { integration_branch: "main" });
+  test("the shipped template sets integration_branch to \"main\", language to \"en-US\", and nothing else", () => {
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(TEMPLATE, "utf8")), { integration_branch: "main", language: "en-US" });
+  });
+
+  // ── M-0020 F: the language setting ──
+  const cli = require("./cli.js");
+  const BRAIN_CONFIG = { projectName: "p", packageManager: "npm" };
+  const EN_US_LINE = "**Language:** US English only, in user-facing text, code names, comments, missions and docs.";
+  const languageLines = (text) => text.split("\n").filter((l) => /^\*\*Language:\*\*/.test(l));
+
+  test("language en-US: the brain file gains exactly one line, the US English rule", () => {
+    for (const runtime of ["claude", "agy"]) {
+      const withIt = cli.generateBrainFile({ ...BRAIN_CONFIG, language: "en-US" }, runtime);
+      assert.deepStrictEqual(languageLines(withIt), [EN_US_LINE]);
+      const without = cli.generateBrainFile(BRAIN_CONFIG, runtime);
+      assert.strictEqual(withIt.split("\n").filter((l) => l !== EN_US_LINE).join("\n").replace(/\n\n\n/, "\n\n"), without);
+    }
+  });
+
+  test("another language value: the one line names that language", () => {
+    const text = cli.generateBrainFile({ ...BRAIN_CONFIG, language: "fr-FR" }, "claude");
+    assert.deepStrictEqual(languageLines(text),
+      ["**Language:** fr-FR only, in user-facing text, comments, missions and docs."]);
+    assert.ok(!/US English/.test(text));
+  });
+
+  test("language null or absent: no line", () => {
+    const base = cli.generateBrainFile(BRAIN_CONFIG, "claude");
+    assert.deepStrictEqual(languageLines(base), []);
+    for (const language of [null, undefined, "", "   ", 7, "two\nlines"]) {
+      assert.strictEqual(cli.generateBrainFile({ ...BRAIN_CONFIG, language }, "claude"), base, JSON.stringify(language));
+    }
+  });
+
+  test("a new install writes the en-US line; a project config without language gets none", () => {
+    const fresh = install();
+    runInstaller(fresh);
+    assert.deepStrictEqual(languageLines(fs.readFileSync(path.join(fresh, "CLAUDE.md"), "utf8")), [EN_US_LINE]);
+
+    const older = install();
+    fs.mkdirSync(path.join(older, ".dos-apes"), { recursive: true });
+    fs.writeFileSync(path.join(older, ".dos-apes", "project-config.json"), '{\n  "integration_branch": "develop"\n}\n');
+    runInstaller(older);
+    assert.deepStrictEqual(languageLines(fs.readFileSync(path.join(older, "CLAUDE.md"), "utf8")), []);
+    assert.strictEqual(fs.readFileSync(path.join(older, ".dos-apes", "project-config.json"), "utf8"),
+      '{\n  "integration_branch": "develop"\n}\n', "an existing project config must not be rewritten");
+
+    const french = install();
+    fs.mkdirSync(path.join(french, ".dos-apes"), { recursive: true });
+    fs.writeFileSync(path.join(french, ".dos-apes", "project-config.json"), '{ "language": "fr-FR" }\n');
+    runInstaller(french);
+    assert.deepStrictEqual(languageLines(fs.readFileSync(path.join(french, "CLAUDE.md"), "utf8")),
+      ["**Language:** fr-FR only, in user-facing text, comments, missions and docs."]);
+  });
+
+  test("an agy-only install writes the en-US line to GEMINI.md", () => {
+    const dir = install();
+    const res = spawnSync(process.execPath, [CLI, "--local", "--yes", "--greenfield", "--no-ci", "--runtime", "agy"],
+      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+    assert.deepStrictEqual(languageLines(fs.readFileSync(path.join(dir, "GEMINI.md"), "utf8")), [EN_US_LINE]);
+  });
+
+  test("an existing brain file is never rewritten", () => {
+    const dir = install();
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), "# mine\n");
+    runInstaller(dir);
+    assert.strictEqual(fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8"), "# mine\n");
   });
 
   test("a fresh install receives the template unchanged", () => {
@@ -614,6 +680,85 @@ group("installer — project config (M-0014 A4)", () => {
   });
 });
 
+// ─── Installer — review policy (M-0020 B1) ───────────────────────────────────
+//
+// .dos-apes/review-policy.json is the project's: written when absent, never
+// overwritten. .dos-apes/framework-files.json is the framework's: the list of
+// installed files a mission may not change without a person seeing it,
+// rewritten on every install.
+
+group("installer — review policy (M-0020 B1)", () => {
+  const { spawnSync } = require("child_process");
+  const CLI = path.join(__dirname, "cli.js");
+  const cli = require("./cli.js");
+  const TEMPLATE = path.join(REAL_FRAMEWORK_DIR, "templates", "review-policy.json");
+
+  function runInstaller(extra = [], dir) {
+    if (!dir) {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "dos-apes-cli-rp-"));
+      tmpRoots.push(dir);
+      spawnSync("git", ["init", "-q"], { cwd: dir });
+    }
+    const res = spawnSync(process.execPath,
+      [CLI, "--local", "--yes", "--greenfield", "--no-ci", ...extra],
+      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    assert.strictEqual(res.status, 0, `installer failed: ${res.stderr || res.stdout}`);
+    return dir;
+  }
+
+  test("a fresh install receives the policy template unchanged: owner mode", () => {
+    const dir = runInstaller();
+    const installed = path.join(dir, ".dos-apes", "review-policy.json");
+    assert.ok(fs.readFileSync(installed).equals(fs.readFileSync(TEMPLATE)));
+    assert.strictEqual(JSON.parse(fs.readFileSync(installed, "utf8")).adjudication.mode, "owner");
+  });
+
+  test("an existing policy is left byte-identical", () => {
+    const dir = runInstaller();
+    const file = path.join(dir, ".dos-apes", "review-policy.json");
+    const existing = Buffer.from('{ "adjudication": { "mode": "delegate" } }\n');
+    fs.writeFileSync(file, existing);
+    runInstaller([], dir);
+    assert.ok(fs.readFileSync(file).equals(existing), "the installer rewrote a project's review policy");
+  });
+
+  test("framework-files.json lists every installed script and library file, and is refreshed", () => {
+    const dir = runInstaller();
+    const file = path.join(dir, ".dos-apes", "framework-files.json");
+    const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+    const installed = [
+      ...fs.readdirSync(path.join(dir, "scripts"), { recursive: true, withFileTypes: true })
+        .filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath || e.path, e.name)).split(path.sep).join("/")),
+      ...fs.readdirSync(path.join(dir, "lib")).map((f) => `lib/${f}`),
+    ];
+    assert.ok(installed.length > 40, `only ${installed.length} installed files found`);
+    for (const rel of installed) assert.ok(manifest.files.includes(rel), `${rel} is installed but not listed`);
+    assert.ok(manifest.files.includes(".claude/settings.json"));
+    assert.ok(!manifest.files.includes(".agents/hooks.json"), "agy was not installed");
+    assert.deepStrictEqual(manifest, cli.frameworkFileManifest({ runtimeIds: ["claude"] }));
+
+    fs.writeFileSync(file, '{ "files": [] }\n');
+    runInstaller([], dir);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")), manifest, "the list was not refreshed");
+  });
+
+  test("an agy install lists .agents/hooks.json; --no-hooks lists no script", () => {
+    const agy = JSON.parse(fs.readFileSync(path.join(runInstaller(["--runtime", "agy"]), ".dos-apes", "framework-files.json"), "utf8"));
+    assert.ok(agy.files.includes(".agents/hooks.json"));
+    assert.ok(!agy.files.includes(".claude/settings.json"));
+    const bare = JSON.parse(fs.readFileSync(path.join(runInstaller(["--no-hooks"]), ".dos-apes", "framework-files.json"), "utf8"));
+    assert.deepStrictEqual(bare.files, [".claude/settings.json"]);
+  });
+
+  test("the policy library, its scripts and the template are in the package files whitelist", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    for (const f of ["framework/lib/review-policy.js", "framework/templates/review-policy.json",
+      "framework/scripts/escalation-check.js", "framework/scripts/adjudicate-delegate.js"]) {
+      assert.ok(pkg.files.includes(f), `missing from files: ${f}`);
+    }
+  });
+});
+
 // ─── Installer — runtimes (M-0017 D) ─────────────────────────────────────────
 //
 // --runtime chooses which agent runtime(s) the install is for: claude (the
@@ -642,8 +787,21 @@ group("installer — runtimes (M-0017 D)", () => {
 
   // The only paths a claude install may add to what 4.1.1 wrote.
   // M-0017: the adapter and the registry. M-0019 A: the verification runner,
-  // the evidence-files guard and the default checks file.
+  // the evidence-files guard and the default checks file. M-0020 A: the
+  // findings helper the review scripts and the evidence packet share.
+  // M-0020 B: the review policy library and its two scripts, the policy
+  // file and the list of installed files.
   const ADDED_FOR_CLAUDE = [
+    "lib/review-findings.js",
+    "lib/review-policy.js",
+    "scripts/escalation-check.js",
+    "scripts/adjudicate-delegate.js",
+    // M-0020 C: the delivery check, its library and the Stop gate.
+    "lib/delivery.js",
+    "scripts/check-delivery.js",
+    "scripts/stop-delivery-gate.js",
+    ".dos-apes/review-policy.json",
+    ".dos-apes/framework-files.json",
     "scripts/runtime-hook-adapter.js",
     "scripts/runtimes.js",
     "scripts/verify-run.js",
@@ -732,7 +890,9 @@ group("installer — runtimes (M-0017 D)", () => {
   const sha = (text) => crypto.createHash("sha256").update(lf(text)).digest("hex");
   const bytes = (text) => Buffer.byteLength(text, "utf8");
   // Files that carry the install directory's name or today's date.
-  const VARIES = [".planning/MEMORY.md", ".planning/PROJECT.md", "CLAUDE.md", "GEMINI.md"];
+  // .dos-apes/framework-files.json lists the hook file of each runtime
+  // installed, so it differs between a claude and a dual install (M-0020 B1).
+  const VARIES = [".planning/MEMORY.md", ".planning/PROJECT.md", "CLAUDE.md", "GEMINI.md", ".dos-apes/framework-files.json"];
 
   function frontmatterOf(text) {
     const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
@@ -877,7 +1037,9 @@ group("installer — runtimes (M-0017 D)", () => {
   test("CLAUDE.md is byte-identical to 4.1.1's, version stamp and project name aside", () => {
     const text = read(claudeDefault, "CLAUDE.md")
       .split(path.basename(claudeDefault)).join(MANIFEST.install_dir_name)
-      .split(`Framework v${PKG_VERSION}]`).join(`Framework v${MANIFEST.version}]`);
+      .split(`Framework v${PKG_VERSION}]`).join(`Framework v${MANIFEST.version}]`)
+      // M-0020 F: a new install adds one language line (and its blank line).
+      .replace("\n**Language:** US English only, in user-facing text, code names, comments, missions and docs.\n", "");
     assert.strictEqual(sha(text), MANIFEST.files["CLAUDE.md"]);
   });
 
@@ -886,7 +1048,7 @@ group("installer — runtimes (M-0017 D)", () => {
       projectName: path.basename(claudeDefault), description: "", projectType: "greenfield",
       frontend: "", backend: "", database: "", styling: "", testing: "", deployment: "",
       packageManager: "npm", productDescription: "A web application", deployTarget: "docker",
-      testingStrategy: ["localhost"],
+      testingStrategy: ["localhost"], language: "en-US",
     };
     assert.strictEqual(cli.generateBrainFile(config, "claude"), read(claudeDefault, "CLAUDE.md"));
     const gemini = cli.generateBrainFile(config, "agy");
@@ -972,8 +1134,10 @@ group("installer — runtimes (M-0017 D)", () => {
   // A skill is split when its SKILL.md would pass 24,000 bytes as one file,
   // and only then. That is measured on what is emitted (LF line endings, no
   // allowed-tools line), not on the source file as checked out.
-  // cross-model-review.md shows the difference: 24,256 bytes in a CRLF
-  // checkout, 23,968 with LF, and under the limit once emitted — one file.
+  // Until 4.4.0 cross-model-review.md showed the difference: 24,256 bytes in
+  // a CRLF checkout, 23,968 with LF, and under the limit once emitted. It
+  // has grown since and is split; the equality with `oversized` below is
+  // what still checks that the measure is taken on the emitted bytes.
   test("a skill is split exactly when its single-file SKILL.md would pass 24,000 bytes", () => {
     const split = ALL.filter(({ name }) => emitted(agyDir, name).parts.length > 0).map((s) => s.name).sort();
     const oversized = ALL.filter(({ name, dir }) => {
@@ -986,12 +1150,12 @@ group("installer — runtimes (M-0017 D)", () => {
       return single > MAX_BYTES;
     }).map((s) => s.name).sort();
     assert.deepStrictEqual(split, oversized);
-    assert.deepStrictEqual(split, ["apes-build", "missions"]);
-    assert.strictEqual(emitted(agyDir, "cross-model-review").parts.length, 0);
+    // M-0020 P1: cross-model-review.md grew past the limit and is split too.
+    assert.deepStrictEqual(split, ["apes-build", "cross-model-review", "missions"]);
   });
 
   test("a split SKILL.md lists every part, in order, and says to read them in full first", () => {
-    for (const name of ["apes-build", "missions"]) {
+    for (const name of ["apes-build", "cross-model-review", "missions"]) {
       const { skill, parts } = emitted(agyDir, name);
       const { callout, pointer } = stripHeader(frontmatterOf(skill).rest);
       assert.ok(pointer, `${name}: no pointer`);
@@ -1102,6 +1266,8 @@ group("installer — runtimes (M-0017 D)", () => {
     }
     assert.ok(/--mode session-start /.test(g.SessionStart[0].command));
     assert.ok(/--mode stop-review /.test(g.Stop[0].command));
+    // M-0020 C4: the Stop handler also asks the remote and GitHub.
+    assert.strictEqual(g.Stop[0].timeout, 60);
     const tenSecond = g.PreToolUse.flatMap((e) => e.hooks).find((h) => h.timeout === 10);
     const fiveSecond = g.PreToolUse.flatMap((e) => e.hooks).find((h) => h.timeout === 5);
     assert.ok(/--deadline-ms 8000$/.test(tenSecond.command), tenSecond.command);

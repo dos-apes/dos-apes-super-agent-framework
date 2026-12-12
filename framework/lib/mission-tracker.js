@@ -92,6 +92,7 @@ const { execFileSync, spawnSync } = require("child_process");
 const parser = require("./mission-parser.js");
 const schema = require("./mission-schema.js");
 const projectConfig = require("./project-config.js");
+const reviewPolicy = require("./review-policy.js");
 
 const STATES = schema.STATES;
 const MISSION_ID_REGEX = /^M-\d{4}$/;
@@ -347,7 +348,54 @@ class MissionTracker {
     const mergeGate = this._checkMergeRecordGate(m, targetState);
     if (mergeGate) return mergeGate;
 
+    const deliveryGate = this._checkDeliveryGate(m, targetState);
+    if (deliveryGate) return deliveryGate;
+
     return { allowed: true, reason: "ok" };
+  }
+
+  // The `review → done` delivery gate (M-0020 C3). Runs last, and only when
+  // the policy at the mission's merge-base asks for it (delivery.
+  // require_pushed or delivery.require_ci_green): a project with no policy
+  // file is not asked anything. The check is live (lib/delivery.js): git,
+  // the remote, and GitHub through gh. "No remote" passes and says so;
+  // "cannot verify" refuses and says how to proceed.
+  _checkDeliveryGate(mission, targetState) {
+    if (targetState !== "done") return null;
+    const id = mission.frontmatter && mission.frontmatter.id;
+    const gitRoot = this._gitRoot();
+    if (!gitRoot) return null;
+    const projectRoot = this._projectRoot(gitRoot);
+    const { head } = reviewPolicy.missionHead({ cwd: gitRoot, frontmatter: mission.frontmatter });
+    const loaded = reviewPolicy.loadPolicyFor({
+      cwd: gitRoot, projectRoot, head, merged: reviewPolicy.isMerged(mission.frontmatter),
+    });
+    if (loaded.source === "default") return null; // no policy file: nothing is asked
+    const policy = loaded.policy.delivery;
+    if (!policy.require_pushed && !policy.require_ci_green) return null;
+
+    // Required lazily: the delivery check needs scripts/codex-providers.js,
+    // and a tracker that never reaches this gate should not.
+    const delivery = require("./delivery.js");
+    let check;
+    try {
+      check = delivery.checkDelivery({ cwd: gitRoot, projectRoot, frontmatter: mission.frontmatter });
+    } catch (err) {
+      return {
+        allowed: false,
+        reason: `mission ${id}: the delivery check could not run (${err.message}) — review → done needs it`,
+      };
+    }
+    const decision = delivery.gateDecision(check, policy);
+    if (!decision.ok) {
+      return {
+        allowed: false,
+        reason:
+          `mission ${id}: ${decision.reason}. review → done needs the work delivered ` +
+          `(${reviewPolicy.POLICY_REL_PATH}). See it for yourself: node scripts/check-delivery.js ${id}`,
+      };
+    }
+    return check.result === "delivered" ? null : { allowed: true, reason: `ok — ${decision.reason}` };
   }
 
   // The `review → done` merge-record gate (M-0014 C4).
@@ -447,6 +495,11 @@ class MissionTracker {
       };
     }
 
+    const delegated = mission.frontmatter.delegated_adjudication;
+    if (delegated !== undefined && delegated !== null) {
+      return this._checkDelegatedAdjudication(mission, id);
+    }
+
     const verdict = codex.last_verdict || "none";
     return {
       allowed: false,
@@ -456,6 +509,90 @@ class MissionTracker {
         `(human_adjudication) accepting the disclosed residual findings. ` +
         `Do not rewrite last_verdict — the reviewer's conclusion is a separate fact from the human's disposition.`,
     };
+  }
+
+  // A delegate's recorded accept (M-0020 B4) opens the gate only while every
+  // condition it was written under still holds, each checked again here:
+  //   - the record validates against the live codex block;
+  //   - the policy at the merge-base is in delegate mode and names who
+  //     authorized it, and is the policy file the ruling was made under;
+  //   - the ruling file exists;
+  //   - the escalation check, recomputed now, does not require a person.
+  // Returns null when satisfied, else a refusal.
+  _checkDelegatedAdjudication(mission, id) {
+    const refuse = (why) => ({
+      allowed: false,
+      reason:
+        `${id}: delegated_adjudication does not open the gate — ${why}. This needs the owner: ` +
+        `obtain an accepted review, or have a person record their decision with ` +
+        `\`node scripts/mission-cli.js adjudicate ${id} ...\`.`,
+    });
+    const validation = schema.validateFrontmatter(mission.frontmatter);
+    if (!validation.valid) {
+      return {
+        allowed: false,
+        reason: `${id}: delegated_adjudication is present but invalid — ${validation.errors.join("; ")}`,
+      };
+    }
+    const adj = mission.frontmatter.delegated_adjudication;
+    const gitRoot = this._gitRoot();
+    if (!gitRoot) return refuse("the mission is not inside a git repository, so the policy cannot be read");
+    const projectRoot = this._projectRoot(gitRoot);
+
+    let verdict;
+    try {
+      verdict = reviewPolicy.evaluateMission({ cwd: gitRoot, projectRoot, frontmatter: mission.frontmatter });
+    } catch (err) {
+      return refuse(`the review policy could not be evaluated (${err.message})`);
+    }
+    const adjudication = verdict.policy.adjudication;
+    if (adjudication.mode !== "delegate") {
+      return refuse(
+        `the policy that judges this mission (${reviewPolicy.POLICY_REL_PATH} at the merge-base) has ` +
+          `adjudication.mode "${adjudication.mode}", not "delegate"`,
+      );
+    }
+    if (adjudication.delegate.authorized_by.trim() === "") {
+      return refuse("the policy names nobody in adjudication.delegate.authorized_by");
+    }
+    if (adj.policy_sha256 !== verdict.policy_sha256) {
+      return refuse("the ruling was made under a different policy file than the one at the merge-base now");
+    }
+    const rulingFound = [gitRoot, projectRoot].some((root) => {
+      try {
+        return fs.statSync(path.join(root, adj.ruling_path)).isFile();
+      } catch (_) {
+        return false;
+      }
+    });
+    if (!rulingFound) return refuse(`the ruling file ${adj.ruling_path} does not exist`);
+    if (verdict.must_escalate) {
+      return refuse(`the escalation check requires a person: ${verdict.reasons.join("; ")}`);
+    }
+    return null;
+  }
+
+  // Record a delegate's accept. Called only by scripts/adjudicate-delegate.js;
+  // mission-cli.js has no verb for it and refuses the field on `update`.
+  // The schema decides whether the record fits the live review: a verdict
+  // other than partial-success, or counts that do not match the reviewer's,
+  // is refused by the write.
+  setDelegatedAdjudication(id, record) {
+    if (record == null || typeof record !== "object" || Array.isArray(record)) {
+      throw new Error("setDelegatedAdjudication: the record must be a plain object");
+    }
+    const m = this.readMission(id);
+    const codex = m.frontmatter.codex;
+    if (!codex || typeof codex !== "object" || Array.isArray(codex)) {
+      throw new Error(`setDelegatedAdjudication: ${id} has no codex block — there is no reviewer verdict to adjudicate`);
+    }
+    if (codex.last_verdict !== schema.ADJUDICABLE_VERDICT) {
+      throw new Error(
+        `setDelegatedAdjudication: ${id} has verdict "${codex.last_verdict}"; a delegate accepts ` +
+          `"${schema.ADJUDICABLE_VERDICT}" only`,
+      );
+    }
+    return this.updateFrontmatter(id, { delegated_adjudication: { ...record } });
   }
 
   // Record a human adjudication of a non-`accepted` reviewer verdict (M-0007).
@@ -875,6 +1012,22 @@ class MissionTracker {
         ? m.frontmatter.codex
         : {};
     const merged = { ...existing, ...partialUpdate };
+    // A delegate's accept is a machine record of one review. When the review
+    // is run again and the verdict or the count moves, the record no longer
+    // describes anything and is dropped with the write (M-0020 B4). A
+    // person's human_adjudication is never dropped: a stale one fails the
+    // write, as it always has, so a person sees it.
+    const delegated = m.frontmatter.delegated_adjudication;
+    if (delegated !== undefined && delegated !== null) {
+      const stale = [];
+      schema.validateDelegatedAdjudication(delegated, merged, stale);
+      if (stale.length > 0) {
+        const frontmatter = { ...m.frontmatter, codex: merged, updated: todayIso() };
+        delete frontmatter.delegated_adjudication;
+        this._writeFile(m.path, { frontmatter, body: m.body });
+        return m.path;
+      }
+    }
     // Routes through updateFrontmatter so validation runs and `updated` bumps.
     return this.updateFrontmatter(id, { codex: merged });
   }

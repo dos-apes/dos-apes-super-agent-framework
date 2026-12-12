@@ -1,7 +1,7 @@
 ---
 name: cross-model-review
 description: How to consume a structured external-model review (Codex L8) and address its findings inside a feedback loop. Load when the codex-review.js output is on disk, when /apes-codex-review is invoked, or when iterating on findings.
-allowed-tools: Read, Edit, Grep, Glob, Bash(node scripts/mission-cli.js:*)
+allowed-tools: Read, Edit, Grep, Glob, Bash(node scripts/mission-cli.js:*), Bash(node scripts/adjudicate-delegate.js:*)
 ---
 
 # Cross-Model Review Skill
@@ -273,6 +273,63 @@ In every case, the original Codex review files
 (`.dos-apes/codex-reviews/*.json`) are preserved as the audit trail.
 The mission state (todo/doing/review/done/canceled) is **never**
 changed by the loop — that's the caller's responsibility.
+
+## Findings stay visible; who accepts what is left
+
+Every finding the reviewer reports stays visible, blocking or not. The loop
+writes the last review's counts to the mission (`codex.findings_critical`,
+`findings_high`, `findings_medium`, `findings_low`, `advisory_findings`),
+prints each non-blocking finding in its closing summary, and the evidence
+packet lists them under "Follow-ups (non-blocking findings)". Never report a
+review that has findings as clean.
+
+**The blocking bar** is in the prompt template (`.dos-apes/codex-review-prompt.md`,
+"Blocking bar"). Only `high` and `critical` block: a reachable failure in
+normal use with a named user impact, or an unmet acceptance criterion.
+Reachable exposure of user data, credentials or secrets is always `high` or
+`critical`. Rare cases, tooling gaps and missing tests for working behavior
+are `medium` at most: follow-ups, not fix rounds.
+
+**`.dos-apes/review-policy.json`**, read at the merge-base and never from the
+mission branch, sets the escalation rules, who adjudicates, the delivery
+gate and the evidence caps.
+
+**Must a person see this mission?** Ask the script, not yourself:
+
+```bash
+node scripts/escalation-check.js "$MISSION_ID"
+```
+
+It prints `{ "id", "must_escalate", "reasons" }`; exit 3 means yes. It
+escalates when the diff touches a file that controls agents or evidence
+(`.dos-apes/`, `.agents/hooks.json`, `.claude/settings.json`,
+`.claude/settings.local.json`, the installed `scripts/` and `lib/` files) or
+a path in `escalation.always_escalate_paths`; when the diff is larger than
+`escalation.max_diff_lines`; when the latest review has a finding in
+`escalation.finding_categories` (security and privacy by default); when the
+verdict is `exhausted`; or when the policy cannot be resolved.
+
+**Residual findings after `partial-success`.** In `owner` mode (the default)
+a person adjudicates with `mission-cli.js adjudicate`; you never run that
+verb with values a person did not give you. In `delegate` mode, and only
+then, ask for one ruling:
+
+```bash
+node scripts/adjudicate-delegate.js "$MISSION_ID" --why "<one line>"
+```
+
+Exit 3 is "needs the owner": stop and say so, with the reasons printed. The
+ruling is `accept`, `fix` (one fix round for the named findings only),
+`targeted-test` (run the named test; its result closes the question) or
+`refer-to-owner`. Do what it says and nothing more. The limits are fixed:
+the delegate cannot change acceptance criteria or accepted risk, extend the
+review budget, rewrite the reviewer's verdict or accept a security or
+privacy finding; it is refused for an `exhausted` review, for an escalated
+mission and after `max_rulings_per_mission` rulings; a disagreement with the
+reviewer about what blocks goes to the owner. An `accept` is written to the
+mission by the script as `delegated_adjudication`. Never write that field,
+the ruling file or a review record yourself. Commit the ruling file
+(`.planning/adjudication/`) with the mission.
 
 ## Cross-references
 

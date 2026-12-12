@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-**What it does:** Takes a PRD → ships complete, tested product autonomously using Claude Code Agent Teams.
+**What it does:** Takes a PRD → ships complete, tested product autonomously, run by the coding agent you already use: Claude Code by default (multi-agent orchestration through Agent Teams), or Gemini through Google's Antigravity CLI (`agy`).
 
 **Core mechanism:** 15 skills, role-based agent spawning, gate-enforced task state machine, 9-level verification pyramid (L0–L8 with opt-in cross-model review), acceptance criteria verification loop, hook-enforced quality gates.
 
@@ -611,6 +611,7 @@ Plus: `bin/cli.js`, `package.json`, `assets/banner.txt`, `README.md`, `LICENSE`
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 4.4.0 | 2026-12 | Review policy, escalation rules and delivery gate (M-0020). Findings stay visible and the prompt has a blocking bar; `.dos-apes/review-policy.json` (read at the merge-base) sets escalation, owner or delegate adjudication, the delivery gate and evidence caps; `escalation-check.js`, `adjudicate-delegate.js`, `check-delivery.js`, `stop-delivery-gate.js`; `language` in `project-config.json`. |
 | 4.3.0 | 2026-12 | Evidence integrity and CI templates (M-0019). `verify-run.js <check>` runs the checks named in `.dos-apes/verification.json`, keeps each run's output and writes one log entry whose outcome is the exit code; entries carry a `source`; `evidence-packet.js --strict` refuses an unverified `pass` and `/apes-build` uses it before review; `guard-evidence-files.sh` keeps the file tools off the log. L8 reviews are stored per mission and copied into the packet. Workflow templates take their Node version at install, `weekly-quality.yml` is opt-in and claude-only, existing workflow files are never overwritten. `--yes` asks nothing; a prompt at end of input exits 1. M-0018 closed out. |
 | 4.2.1 | 2026-12 | Hotfix (M-0018). Published packages 3.0.0, 3.3.0, 3.4.0 and 3.6.0 through 4.2.0 contain CRLF line endings, shell scripts included; bash on macOS and Linux cannot run them. `.gitattributes` (`* text=auto eol=lf`), a test over the exact npm pack file set, a `prepublishOnly` gate (`tools/check-pack-eol.js`, repository only) and an installer that writes `*.sh` with LF. The installer's "Next steps" text follows `--runtime`. M-0017 closed out. |
 | 4.2.0 | 2026-12 | Antigravity (`agy`) as a second runtime (M-0017). `--runtime claude\|agy\|both` in the installer; an agy install writes `.agents/skills/<name>/SKILL.md` (split under `references/` past 24,000 bytes), `.agents/hooks.json` and `GEMINI.md`. `runtimes.js` is the registry; `runtime-hook-adapter.js` runs the hook scripts under Antigravity's contract and fails closed for guards. The L8 loop's fixer is configurable (`fixer`, `fixer_model`) with a live guard check before each agy fix; reviewers are unchanged. `mission-cli.js adjudicate` records a human adjudication. agy evidence is for Windows, agy 1.5.25; macOS, the IDE and the desktop app are unverified. A Claude Code install gains two scripts and is otherwise unchanged. M-0016 closed out. |

@@ -75,6 +75,16 @@ const VERDICT_TO_LAST_VERDICT = Object.freeze({
   reject: "findings-reported",
 });
 
+// Optional counts on the codex block, by severity, from the final review
+// (M-0020 A1). advisory_findings is medium + low.
+const CODEX_COUNT_FIELDS = Object.freeze([
+  "findings_critical",
+  "findings_high",
+  "findings_medium",
+  "findings_low",
+  "advisory_findings",
+]);
+
 const REQUIRED_FIELDS = Object.freeze([
   "id",
   "title",
@@ -182,6 +192,19 @@ function validateFrontmatter(fm) {
 
   if (fm.human_adjudication !== undefined && fm.human_adjudication !== null) {
     validateHumanAdjudication(fm.human_adjudication, fm.codex, errors);
+  }
+
+  // How many rulings scripts/adjudicate-delegate.js has given for this
+  // mission (M-0020 B3). Kept here as well as in the ruling files, so that
+  // removing a file does not give the delegate's budget back.
+  if (fm.delegate_rulings !== undefined && fm.delegate_rulings !== null) {
+    if (!Number.isInteger(fm.delegate_rulings) || fm.delegate_rulings < 0) {
+      errors.push(`delegate_rulings must be a non-negative integer, got ${JSON.stringify(fm.delegate_rulings)}`);
+    }
+  }
+
+  if (fm.delegated_adjudication !== undefined && fm.delegated_adjudication !== null) {
+    validateDelegatedAdjudication(fm.delegated_adjudication, fm.codex, errors);
   }
 
   if (fm.merge !== undefined && fm.merge !== null) {
@@ -316,6 +339,18 @@ function validateCodexBlock(codex, errors) {
     ) {
       errors.push(
         `codex.unresolved_findings must be a non-negative integer, got ${JSON.stringify(codex.unresolved_findings)}`,
+      );
+    }
+  }
+
+  // Counts of the final review's findings (M-0020 A1). Additive and optional:
+  // flat siblings, because the block is already one level of nesting. They
+  // sit beside unresolved_findings and never replace it.
+  for (const key of CODEX_COUNT_FIELDS) {
+    if (codex[key] === undefined) continue;
+    if (!Number.isInteger(codex[key]) || codex[key] < 0) {
+      errors.push(
+        `codex.${key} must be a non-negative integer, got ${JSON.stringify(codex[key])}`,
       );
     }
   }
@@ -513,6 +548,117 @@ function validateHumanAdjudication(adj, codex, errors) {
   }
 }
 
+// ─── Delegated adjudication (M-0020 B4) ─────────────────────────────────────
+//
+// A delegate's acceptance of the low and medium findings a partial-success
+// review left open, written only by scripts/adjudicate-delegate.js under a
+// policy the owner authorized. It is a separate record from
+// human_adjudication and never stands in for one: it names the model that
+// ruled, the person whose standing authority it ruled under, the policy file
+// that was in force (by sha256) and the ruling file.
+//
+// The shape is closed. A key this list does not name is an error, so the
+// record cannot grow a field that reads like a person's statement.
+//
+// Like human_adjudication it is checked against the live codex block: it
+// accepts a partial-success verdict and nothing else (an exhausted review is
+// never accepted), and it stops validating when the review is re-run and the
+// verdict or the count moves. Whether it opens the done gate is decided by
+// MissionTracker, which also needs the policy mode, the ruling file and the
+// escalation check.
+const DELEGATED_KEYS = Object.freeze([
+  "actor", "authorized_by", "authorized_on", "policy_sha256", "ruling_path",
+  "ruling_number", "at", "remaining_low", "remaining_medium", "accepted_obligations",
+]);
+const SHA256_REGEX = /^[0-9a-f]{64}$/;
+
+function validateDelegatedAdjudication(adj, codex, errors) {
+  if (typeof adj !== "object" || Array.isArray(adj)) {
+    errors.push("delegated_adjudication must be an object");
+    return;
+  }
+  for (const key of Object.keys(adj)) {
+    if (!DELEGATED_KEYS.includes(key)) {
+      errors.push(
+        `delegated_adjudication.${key} is not a field of the record (allowed: ${DELEGATED_KEYS.join(", ")})`,
+      );
+    }
+  }
+  for (const key of ["actor", "authorized_by"]) {
+    if (typeof adj[key] !== "string" || adj[key].trim() === "") {
+      errors.push(`delegated_adjudication.${key} must be a non-empty string`);
+    }
+  }
+  if (typeof adj.authorized_on !== "string" || !ISO_DATE_REGEX.test(adj.authorized_on)) {
+    errors.push(
+      `delegated_adjudication.authorized_on must be a date (YYYY-MM-DD), got ${JSON.stringify(adj.authorized_on)}`,
+    );
+  }
+  if (typeof adj.policy_sha256 !== "string" || !SHA256_REGEX.test(adj.policy_sha256)) {
+    errors.push("delegated_adjudication.policy_sha256 must be the 64-hex sha256 of the base policy file");
+  }
+  if (
+    typeof adj.ruling_path !== "string" || adj.ruling_path === "" ||
+    /^([A-Za-z]:|[\\/])/.test(adj.ruling_path) || adj.ruling_path.split(/[\\/]/).includes("..")
+  ) {
+    errors.push(
+      `delegated_adjudication.ruling_path must be a path inside the project, got ${JSON.stringify(adj.ruling_path)}`,
+    );
+  }
+  if (!Number.isInteger(adj.ruling_number) || adj.ruling_number < 1) {
+    errors.push(
+      `delegated_adjudication.ruling_number must be a positive integer, got ${JSON.stringify(adj.ruling_number)}`,
+    );
+  }
+  if (typeof adj.at !== "string" || !ISO_DATETIME_REGEX.test(adj.at)) {
+    errors.push(
+      `delegated_adjudication.at must be an ISO 8601 datetime string, got ${JSON.stringify(adj.at)}`,
+    );
+  }
+  const counts = {};
+  for (const key of ["remaining_low", "remaining_medium"]) {
+    const v = adj[key];
+    if (!Number.isInteger(v) || v < 0) {
+      errors.push(`delegated_adjudication.${key} must be a non-negative integer, got ${JSON.stringify(v)}`);
+    } else {
+      counts[key] = v;
+    }
+  }
+  if (
+    !Array.isArray(adj.accepted_obligations) || adj.accepted_obligations.length === 0 ||
+    !adj.accepted_obligations.every((o) => typeof o === "string" && o.trim() !== "")
+  ) {
+    errors.push(
+      "delegated_adjudication.accepted_obligations must be a non-empty array of non-empty strings — " +
+        "an acceptance with no follow-up named is not a ruling",
+    );
+  }
+
+  if (!codex || typeof codex !== "object" || Array.isArray(codex)) {
+    errors.push("delegated_adjudication requires a codex block — there is no reviewer verdict to adjudicate");
+    return;
+  }
+  if (typeof codex.last_review_path !== "string" || codex.last_review_path === "") {
+    errors.push("delegated_adjudication requires codex.last_review_path — the findings being accepted must be locatable");
+  }
+  if (codex.last_verdict !== ADJUDICABLE_VERDICT) {
+    errors.push(
+      `delegated_adjudication is stale: a delegate accepts a "${ADJUDICABLE_VERDICT}" review only, but the ` +
+        `current codex.last_verdict is "${codex.last_verdict}"`,
+    );
+  }
+  if (
+    counts.remaining_low !== undefined && counts.remaining_medium !== undefined &&
+    Number.isInteger(codex.unresolved_findings) &&
+    counts.remaining_low + counts.remaining_medium !== codex.unresolved_findings
+  ) {
+    errors.push(
+      `delegated_adjudication is stale: it accepts ${counts.remaining_low} low and ${counts.remaining_medium} ` +
+        `medium finding(s) but codex.unresolved_findings is ${codex.unresolved_findings}`,
+    );
+  }
+}
+
 // ─── Migration ──────────────────────────────────────────────────────────────
 //
 // Today this is effectively a no-op: we're at v1 and there are no prior
@@ -591,9 +737,12 @@ module.exports = {
   STATES,
   LEVEL_IDS,
   CODEX_VERDICTS,
+  CODEX_COUNT_FIELDS,
   ADJUDICABLE_VERDICT,
   VERDICT_TO_LAST_VERDICT,
   validateFrontmatter,
   validateMergeBlock,
+  validateDelegatedAdjudication,
+  DELEGATED_KEYS,
   migrateFrontmatter,
 };

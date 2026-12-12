@@ -356,6 +356,40 @@ function installWorkflows({ srcDir, destDir, projectDir, runtimeIds, nodeVersion
 // ─── Verification checks (M-0019 A1) ────────────────────────────────────────
 
 // The package manager a lockfile in `dir` names, or null.
+/**
+ * The project-relative paths this installer writes that control agents or
+ * evidence: every file under scripts/ and lib/ (what copyDir copies from
+ * framework/scripts and framework/lib), plus the hook wiring of each
+ * runtime. Written to .dos-apes/framework-files.json on every install, so
+ * lib/review-policy.js can tell a framework file from a project's own file
+ * in scripts/: a mission that changes one of these always goes to a person
+ * (M-0020 B1). The list is read from the directories, never kept by hand: a
+ * script added to framework/scripts is on it without another edit.
+ *
+ *   opts.frameworkDir  default: this package's framework/
+ *   opts.runtimeIds    ["claude"], ["agy"] or both
+ *   opts.scripts       false for --no-hooks: scripts/ and lib/ are not installed
+ */
+function frameworkFileManifest({ frameworkDir = FRAMEWORK_DIR, runtimeIds = [runtimes.DEFAULT_RUNTIME], scripts = true } = {}) {
+  const walk = (dir, prefix) => {
+    if (!fs.existsSync(dir)) return [];
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) out.push(...walk(path.join(dir, entry.name), `${prefix}${entry.name}/`));
+      else out.push(`${prefix}${entry.name}`);
+    }
+    return out;
+  };
+  const files = [];
+  if (scripts) {
+    files.push(...walk(path.join(frameworkDir, "scripts"), "scripts/"));
+    files.push(...walk(path.join(frameworkDir, "lib"), "lib/"));
+  }
+  if (runtimeIds.includes("claude")) files.push(".claude/settings.json");
+  if (runtimeIds.includes("agy") && scripts) files.push(`.agents/${runtimes.RUNTIMES.agy.hooksFile}`);
+  return { version: VERSION, files: [...new Set(files)].sort() };
+}
+
 function detectPackageManager(dir) {
   if (fs.existsSync(path.join(dir, "bun.lockb")) || fs.existsSync(path.join(dir, "bun.lock"))) return "bun";
   if (fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) return "pnpm";
@@ -420,6 +454,34 @@ const BRAIN_FILE_READER = { claude: "Claude", agy: "Antigravity" };
  * for `agy` (the file name is the registry's `brainFile`). One generator for
  * both; the two differ only in the line that names the reader.
  */
+// The one line the "language" setting of .dos-apes/project-config.json adds
+// to a new brain file (M-0020 F). "en-US" has fixed wording; another value
+// names that language; null, absent or anything that is not one line of text
+// adds nothing.
+function languageLine(language) {
+  if (typeof language !== "string") return "";
+  const value = language.trim();
+  if (!value || /[\r\n]/.test(value)) return "";
+  if (value === "en-US") {
+    return "**Language:** US English only, in user-facing text, code names, comments, missions and docs.";
+  }
+  return `**Language:** ${value} only, in user-facing text, comments, missions and docs.`;
+}
+
+// The language a new brain file is written for: the project's own
+// project-config.json when it has one (no "language" key there means no
+// line), otherwise the shipped template's (a new install).
+function installLanguage(installBase) {
+  const own = path.join(installBase, ".dos-apes", "project-config.json");
+  const file = fs.existsSync(own) ? own : path.join(FRAMEWORK_DIR, "templates", "project-config.json");
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed.language : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function generateBrainFile(config, runtimeId = runtimes.DEFAULT_RUNTIME) {
   if (!runtimes.getRuntime(runtimeId) || !BRAIN_FILE_READER[runtimeId]) {
     throw new Error(`generateBrainFile: unknown runtime ${JSON.stringify(runtimeId)} — expected one of: ${runtimes.RUNTIME_IDS.join(", ")}`);
@@ -489,7 +551,7 @@ function generateBrainFile(config, runtimeId = runtimes.DEFAULT_RUNTIME) {
   let claudeMd = `# ${projectName || "Project"}
 
 > This file is read by ${reader} at the start of every session. Keep it under 2000 tokens.
-
+${languageLine(config.language) ? `\n${languageLine(config.language)}\n` : ""}
 ## Overview
 
 ${description || "[Describe what this project is and its current state]"}
@@ -969,6 +1031,9 @@ function emitAntigravitySkill(srcMarkdown, skillName, opts = {}) {
 // hook that times out does not block.
 const AGY_DEADLINE_SHARE = 0.8;
 const AGY_SESSION_HOOK_TIMEOUT_S = 10;
+// The Stop handler also runs the delivery gate (M-0020 C4), which asks the
+// remote and GitHub: it gets the longest timeout the hook set already uses.
+const AGY_STOP_HOOK_TIMEOUT_S = 60;
 
 // Antigravity tool names a Claude Code matcher token stands for, from the
 // adapter's own table (Antigravity name → the Claude name the guards are
@@ -1058,7 +1123,7 @@ function buildAntigravityHooksJson(opts = {}) {
       PreToolUse: grouped(claudeHooks.PreToolUse, "pre-guard"),
       PostToolUse: grouped(claudeHooks.PostToolUse, "post-advisory"),
       SessionStart: [handler("session-start", null, AGY_SESSION_HOOK_TIMEOUT_S)],
-      Stop: [handler("stop-review", null, AGY_SESSION_HOOK_TIMEOUT_S)],
+      Stop: [handler("stop-review", null, AGY_STOP_HOOK_TIMEOUT_S)],
     },
   };
 }
@@ -1649,6 +1714,10 @@ ${c.bold}Optional:${c.reset}
   const claudeMdPath = path.join(installBase, "CLAUDE.md");
   const claudeMdExists = fs.existsSync(claudeMdPath);
 
+  // The language line of a new brain file (M-0020 F). An existing brain
+  // file is never rewritten, on either runtime.
+  config.language = installLanguage(installBase);
+
   if (!claudeMdExists) {
     const claudeMd = generateBrainFile(config, "claude");
     fs.writeFileSync(claudeMdPath, claudeMd);
@@ -1669,6 +1738,8 @@ ${c.bold}Optional:${c.reset}
     // GEMINI.md: the project's own file once written. Never overwritten.
     const brainPath = path.join(installBase, runtimes.RUNTIMES.agy.brainFile);
     if (!fs.existsSync(brainPath)) {
+      // Set here as well: an agy-only install does not pass through step 6.
+      config.language = installLanguage(installBase);
       fs.writeFileSync(brainPath, generateBrainFile(config, "agy"));
       printStep("GEMINI.md", "Generated project brain file");
       totalFiles++;
@@ -1863,9 +1934,38 @@ _Add requirements here or run /apes-build with a PRD._
     const dest = path.join(dosApesDir, "project-config.json");
     if (fs.existsSync(src) && !fs.existsSync(dest)) {
       fs.copyFileSync(src, dest);
-      printStep("Project config", "project-config.json → .dos-apes/ (integration branch: main)");
+      printStep("Project config", "project-config.json → .dos-apes/ (integration branch: main, language: en-US)");
       totalFiles += 1;
     }
+  }
+
+  // ── 8b-2b. Review policy (.dos-apes/review-policy.json) ──
+  // Escalation rules, who adjudicates, the delivery gate and the evidence
+  // caps (M-0020). Copied only when absent: a project's policy is never
+  // overwritten. Owner mode, so adjudication behaves as it did before.
+  {
+    const src = path.join(FRAMEWORK_DIR, "templates", "review-policy.json");
+    const dest = path.join(dosApesDir, "review-policy.json");
+    if (fs.existsSync(src) && !fs.existsSync(dest)) {
+      fs.copyFileSync(src, dest);
+      printStep("Review policy", "review-policy.json → .dos-apes/ (owner adjudicates; delivery gate on)");
+      totalFiles += 1;
+    } else if (fs.existsSync(dest)) {
+      printSkip("Review policy", ".dos-apes/review-policy.json already exists — preserved");
+    }
+  }
+
+  // ── 8b-2c. Installed-file list (.dos-apes/framework-files.json) ──
+  // Framework-owned and refreshed on every install: the files a mission may
+  // not change without a person seeing it (lib/review-policy.js).
+  {
+    const manifest = frameworkFileManifest({
+      runtimeIds: [...(forClaude ? ["claude"] : []), ...(forAgy ? ["agy"] : [])],
+      scripts: !flags.noHooks,
+    });
+    fs.writeFileSync(path.join(dosApesDir, "framework-files.json"), JSON.stringify(manifest, null, 2) + "\n");
+    printStep("Installed files", `framework-files.json → .dos-apes/ (${manifest.files.length} paths that always go to a person)`);
+    totalFiles += 1;
   }
 
   // ── 8b-3. Verification checks (.dos-apes/verification.json) ──
@@ -2094,4 +2194,6 @@ module.exports = {
   // M-0019 A1
   defaultVerificationConfig,
   detectPackageManager,
+  // M-0020 B1
+  frameworkFileManifest,
 };

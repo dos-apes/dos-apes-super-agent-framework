@@ -1,0 +1,20 @@
+{
+  "escalation": {
+    "always_escalate_paths": ["package.json", "package-lock.json", ".github/workflows/"],
+    "max_diff_lines": null,
+    "finding_categories": ["security", "privacy"]
+  },
+  "adjudication": {
+    "mode": "owner",
+    "delegate": {
+      "provider": "codex",
+      "model": null,
+      "reasoning_effort": "high",
+      "max_rulings_per_mission": 2,
+      "authorized_by": "",
+      "authorized_on": ""
+    }
+  },
+  "delivery": { "require_pushed": true, "require_ci_green": true },
+  "evidence": { "max_file_mb": 10, "max_total_mb": 50 }
+}

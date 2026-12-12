@@ -128,6 +128,15 @@ Allowed transitions and their preconditions:
 - All `verification.required_levels` are green; `verification.optional_levels` are reported (pass or fail) but do not block.
 - The mission's branch has been merged to the integration branch, **and the mission records it** (see [Merge record](#merge-record)). The tracker refuses the move without a valid `merge` block.
 
+- When `.dos-apes/review-policy.json` at the merge-base sets `delivery.require_pushed` or `delivery.require_ci_green`, the work is delivered: the tracker runs the live check (`node scripts/check-delivery.js M-NNNN`) and refuses the move when the branch is not pushed, has no pull request, or CI is pending or failed. A repository with no remote passes, with the reason stated. When the check cannot be made (`gh` missing or not signed in) the move is refused: sign in with `gh auth login`, or the owner changes the policy on the integration branch.
+- Residual review findings were accepted by someone entitled to: a person (`human_adjudication`), or, when the policy's `adjudication.mode` is `"delegate"`, the delegate (`delegated_adjudication`, written only by `scripts/adjudicate-delegate.js`). See `cross-model-review.md`, "Findings stay visible; who accepts what is left".
+
+**Delivery before review ends.** A mission moved to `review` is pushed and gets a pull request in the same step (`/apes-build` Step 5). If a session stops with that half done, the Stop hook asks for it to be finished, at most 3 times per mission, then lets the session stop and prints "needs the owner". It never fires for a mission in `doing/`.
+
+**Evidence size.** `evidence-packet.js` copies a file once per sha256 and stops at `evidence.max_file_mb` (default 10) per file and `evidence.max_total_mb` (default 50) per packet. Files it does not copy are listed in the packet with name, size, sha256 and original path. Do not work around the caps by committing recordings elsewhere.
+
+**Language.** `.dos-apes/project-config.json` has a `language` key (`"en-US"` on a new install). Write missions, workpad entries and docs in that language.
+
 **Closeout order.** Four steps, in this order:
 
 1. **Merge** the mission's pull request into the integration branch (and update your local copy of that branch).

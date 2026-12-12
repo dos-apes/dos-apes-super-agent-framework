@@ -113,6 +113,7 @@ const reviewTarget = require("../lib/review-target.js");
 // Defined in mission-schema beside CODEX_VERDICTS; re-exported below for
 // existing consumers of codex-review.js (M-0011 AC-5).
 const { VERDICT_TO_LAST_VERDICT } = require("../lib/mission-schema.js");
+const reviewFindings = require("../lib/review-findings.js");
 const { loadCodexConfigFor } = require("./codex-config.js");
 const { readIntegrationBranch, resolveReviewBase, resolveRequiredReviewBase } = require("../lib/project-config.js");
 const {
@@ -1013,6 +1014,8 @@ function recordCodexReview({ missionId, mission, review, outputPath, projectRoot
       last_verdict,
       last_review_path: relativePath,
       unresolved_findings: countUnresolvedFindings(review.findings),
+      // Every finding stays counted, whatever the verdict (M-0020 A1).
+      ...reviewFindings.codexCountFields(review.findings),
       last_run_at: new Date().toISOString(),
     });
   } catch (err) {
@@ -1314,6 +1317,7 @@ function main() {
     head_sha,
     head_ref,
     prompt_chars: prompt.length,
+    findings_by_severity: reviewFindings.countBySeverity(review.data.findings),
   });
 
   const outPath = args.out ? path.resolve(PROJECT_ROOT, args.out) : defaultOutPath(args.mission);

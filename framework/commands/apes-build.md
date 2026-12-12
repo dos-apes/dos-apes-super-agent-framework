@@ -1,6 +1,6 @@
 ---
 description: Full autonomous build from PRD to shipped product
-allowed-tools: Read, Edit, Write, Grep, Glob, EnterWorktree, TaskCreate, TaskUpdate, TaskList, Bash(git checkout -b:*), Bash(git merge:*), Bash(node scripts/verify-run.js:*)
+allowed-tools: Read, Edit, Write, Grep, Glob, EnterWorktree, TaskCreate, TaskUpdate, TaskList, Bash(git checkout -b:*), Bash(git merge:*), Bash(node scripts/verify-run.js:*), Bash(git push -u origin HEAD), Bash(gh pr view:*), Bash(gh pr create:*), Bash(node scripts/check-delivery.js:*)
 ---
 
 # Build Product
@@ -353,15 +353,53 @@ git commit -m "mission(${TARGET}): doing → review"
 ```
 
 The CLI moves both the .md file and the per-mission directory, bumps
-`state` and `updated`, and stages the rename. Then clear the
-active-mission marker so the next invocation starts clean:
+`state` and `updated`, and stages the rename.
+
+**Deliver the work.** A mission in review that exists only on this machine
+is not delivered. After the move-to-review commit, from the mission's
+worktree, push the mission branch, open a pull request if there is none,
+and wait for CI:
+
+```bash
+if [ -n "$(git remote)" ]; then
+  git push -u origin HEAD
+  gh pr view >/dev/null 2>&1 || gh pr create --fill
+fi
+node scripts/check-delivery.js "$TARGET" --wait 900
+```
+
+`check-delivery.js` is a live check: it asks git, the remote and GitHub
+every time and writes no log entry. It prints one JSON object whose `result`
+is one of:
+
+| `result`        | Exit | Meaning and what to do                                                                                     |
+|-----------------|------|------------------------------------------------------------------------------------------------------------|
+| `delivered`     | 0    | Clean tree, pushed, a pull request, every CI check green. Done.                                            |
+| `no-remote`     | 0    | The repository has no remote. Delivery does not apply; say so in the summary.                              |
+| `not-pushed`    | 3    | Uncommitted work, unpushed commits, or no pull request. Commit, push, open the pull request, check again.  |
+| `ci-pending`    | 3    | CI had not finished when `--wait` ran out. Run the check again with `--wait`.                              |
+| `ci-failed`     | 3    | A check failed. Fix the cause on the mission branch, commit, push, check again.                            |
+| `cannot-verify` | 4    | The remote is unreachable, or `gh` is missing or not signed in. Do not guess: this needs the owner.        |
+
+A fix made for `ci-failed` is mission work: it is committed on the mission
+branch and pushed, and the check is run again. When delivery cannot be
+completed, stop and say "needs the owner" with the `reasons` the check
+printed; do not report the mission as delivered. The Stop hook asks for the
+same thing, at most three times, when a session ends with a mission in
+review on its branch and delivery incomplete. `review → done` runs this
+check again when `.dos-apes/review-policy.json` asks for it
+(`delivery.require_pushed`, `delivery.require_ci_green`).
+
+Then clear the active-mission marker so the next invocation starts clean:
 
 ```bash
 node scripts/mission-cli.js clear-active
 ```
 
-Print a completion summary with the mission ID, branch, and the path to
-the evidence packet (`.planning/missions/review/${TARGET}/evidence/summary.md`).
+Print a completion summary with the mission ID, branch, the path to
+the evidence packet (`.planning/missions/review/${TARGET}/evidence/summary.md`),
+the delivery `result`, and the pull request URL (`pull_request.url` in the
+check's output; "none" when there is no remote).
 
 ### Step 6 — Continue the loop (Ralph mode only)
 

@@ -9,8 +9,13 @@
 #     (.../missions/<state>/M-NNNN/verification/..., and the copy under
 #     .../M-NNNN/evidence/verification/...): the output files verify-run.js
 #     writes.
-# These files are written by scripts/verify-run.js, the check scripts and
-# scripts/evidence-packet.js, never by hand. A level that was skipped is
+#   - anything at or under .dos-apes/codex-reviews/ (the L8 review records)
+#     and .planning/adjudication/ (delegate packets and rulings): the
+#     escalation check, the delegate and the done gate read them to decide
+#     whether a person must see a mission (M-0020 B).
+# These files are written by scripts/verify-run.js, the check scripts,
+# scripts/evidence-packet.js, the L8 scripts and
+# scripts/adjudicate-delegate.js, never by hand. A level that was skipped is
 # recorded with: node scripts/log-verification.js <level> skip "<reason>"
 #
 # The target is made canonical before it is matched, so a path that names
@@ -66,6 +71,8 @@ function verdict(p) {
   const c = canonical(p);
   if (c === "verification.jsonl" || c.endsWith("/verification.jsonl")) return "log";
   if (/(^|\/)missions\/[^\/]+\/m-[0-9]+\/(evidence\/)?verification(\/|$)/.test(c)) return "output";
+  if (/(^|\/)\.dos-apes\/codex-reviews(\/|$)/.test(c)) return "review";
+  if (/(^|\/)\.planning\/adjudication(\/|$)/.test(c)) return "ruling";
   return "allow";
 }
 
@@ -93,6 +100,12 @@ case "$VERDICT" in
     ;;
   output)
     block "Files under a mission's verification/ directory are the output of scripts/verify-run.js and are never edited. Re-run the check: node scripts/verify-run.js <check>."
+    ;;
+  review)
+    block "Files under .dos-apes/codex-reviews/ are review records written by scripts/codex-review-loop.js and scripts/codex-review.js and are never edited. Run the review again: node scripts/codex-review-loop.js --mission <id>."
+    ;;
+  ruling)
+    block "Files under .planning/adjudication/ are written by scripts/adjudicate-delegate.js and are never edited. Ask for a ruling: node scripts/adjudicate-delegate.js <id> --why <one line>. Anything else needs the owner."
     ;;
   unknown)
     block "The target path could not be resolved, so it cannot be shown to be outside a mission's verification evidence (scripts/verify-run.js writes those files)."

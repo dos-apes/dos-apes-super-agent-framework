@@ -2,12 +2,18 @@
 id: M-0019
 schema_version: 2
 title: Verification runner, review paths, CI templates
-state: review
+state: done
 created: 2026-12-10
-updated: 2026-12-10
+updated: 2026-12-12
 workspace:
   branch: feat/m-0019-verification-runner-review-paths-ci-templates
   worktree: .worktrees/M-0019
+merge:
+  merged: true
+  commit: a241335f727cd04d17dafe8714d69e26591cf150
+  branch_tip: 0542776b82ef41823e59d1d58db8021d20aee994
+  integration_branch: main
+  merged_at: 2026-12-12T16:40:00.008Z
 ---
 
 ## Context
@@ -133,3 +139,8 @@ CPO rulings on PR #37 applied (F1 to F4).
 - F3: CLAUDE.md says a brief that runs end to end lifts the two stop-and-approve rules for its mission; merge, tag and publish stay with the maintainer.
 - F4: gate report has "CPO rulings 2026-12-10" and the parked follow-ups.
 - npm test: exit 0, 28 suites, 1204 passed. Tarball re-inspected (100 files, no CR) and deleted.
+
+### 2026-12-12 16:40
+2026-12-12 Reviewer confirmation (CPO review, Claude Desktop; approved by Allen).
+Merged as a241335, PR #37. Published as 4.3.0; registry tarball checked: 100 files, no CR
+bytes, forgery reproduction refused.

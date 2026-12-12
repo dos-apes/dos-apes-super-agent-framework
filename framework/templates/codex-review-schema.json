@@ -15,7 +15,7 @@
         "required": ["severity", "category", "file", "line_range", "explanation", "suggested_fix"],
         "properties": {
           "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
-          "category": { "type": "string", "enum": ["correctness", "performance", "security", "maintainability", "dx", "testing"] },
+          "category": { "type": "string", "enum": ["correctness", "performance", "security", "privacy", "maintainability", "dx", "testing"] },
           "file": { "type": "string" },
           "line_range": {
             "type": "object",

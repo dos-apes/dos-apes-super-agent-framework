@@ -24,6 +24,42 @@ inclusive) that falls within the diff. Inaccurate citations cause findings to
 be rejected by the loop and waste an iteration. If you cannot pin a finding
 to specific lines, do not include it.
 
+## Blocking bar
+
+A finding blocks the change only when it is rated `high` or `critical`. Before
+you rate a finding `high` or `critical`, its `explanation` must answer two
+questions:
+
+1. **Who is hurt, and how?** Name the user-visible result.
+2. **How does it happen in normal use?** Give the ordinary steps, or the
+   realistic attacker action. Chains of rare timing, unusual device states or
+   future edits are not normal use.
+
+Then apply the bar:
+
+- **`critical` / `high`**: a reachable failure in normal use with a named user
+  impact, or an acceptance criterion that is not met.
+- **Security and privacy** are the exception to "normal use": any reachable
+  exposure of user data, credentials or secrets is `high` or `critical` even
+  when uncommon. Never downgrade these.
+- **`medium` at most**: rare or theoretical cases, gaps in test or build
+  tooling, checks that might miss a future change, developer-machine
+  configuration risks, missing tests for behavior that already works.
+  These are follow-ups, not fix rounds.
+- **`low`**: documentation, naming, polish.
+
+Report at most five findings, most important first. If nothing meets the bar,
+return `accept`. Listing `medium` or `low` follow-ups with an `accept` is
+expected.
+
+### Project examples
+
+<!-- For the project to fill in. List this product's own customer-visible
+     failures: the kinds of result that are always high or critical here, in
+     one line each, written as what the user sees. Leave this subsection empty
+     until the project has its own; do not copy examples from another
+     product. -->
+
 ## Severity definitions
 
 Use these definitions strictly. The reviewer loop only re-iterates on
@@ -39,7 +75,9 @@ Use these definitions strictly. The reviewer loop only re-iterates on
 ## Categories
 
 Pick the single best-fit `category` per finding:
-`correctness`, `performance`, `security`, `maintainability`, `dx`, `testing`.
+`correctness`, `performance`, `security`, `privacy`, `maintainability`, `dx`,
+`testing`. Use `privacy` for exposure of personal or user data, `security` for
+every other security issue.
 
 ## Required final block
 

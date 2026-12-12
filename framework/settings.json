@@ -89,6 +89,11 @@
       {
         "hooks": [
           {
+            "type": "command",
+            "command": "node scripts/stop-delivery-gate.js",
+            "timeout": 60
+          },
+          {
             "type": "agent",
             "prompt": "IMPORTANT: Your ENTIRE response must be a single JSON object — nothing else.\nNo text before it, no text after it, no markdown code fences, no explanation.\n\nValid responses (pick exactly one):\n  {\"ok\": true}\n  {\"ok\": false, \"reason\": \"description of issues\"}\n\nIf stop_hook_active is true in the hook input, respond: {\"ok\": true}\n\nSteps:\n1. Read .planning/.modified-files.txt — if it does not exist or is empty, respond: {\"ok\": true}\n   Do NOT read any other files until step 1 succeeds with content.\n2. Read .claude/skills/review.md for review guidelines.\n3. Review each modified file. Only flag issues with confidence >= 80.\n4. No issues >= 80: {\"ok\": true}\n5. Issues found: {\"ok\": false, \"reason\": \"Fix: [file:line - category (N) - desc] ...\"}\n\nCRITICAL: Output ONLY the JSON object. No prose. No markdown. No fences.",
             "timeout": 180
@@ -173,6 +178,7 @@
       "Bash(git worktree list)",
       "Bash(git merge-base *)",
       "Bash(git config --get *)",
+      "Bash(git remote)",
       "Bash(git remote -v)",
       "Bash(git fetch *)",
       "Bash(rg *)",
@@ -188,6 +194,12 @@
       "Bash(node scripts/mission-worktree.js *)",
       "Bash(node scripts/evidence-packet.js *)",
       "Bash(node scripts/verify-run.js *)",
+      "Bash(node scripts/check-delivery.js)",
+      "Bash(node scripts/check-delivery.js *)",
+      "Bash(node scripts/escalation-check.js *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr list *)",
+      "Bash(gh pr checks *)",
       "Bash(node scripts/log-verification.js *)",
       "Bash(node scripts/codex-check.js *)",
       "Bash(node scripts/codex-review.js *)",
@@ -287,7 +299,11 @@
       "Edit(**/verification.jsonl)",
       "Write(**/verification.jsonl)",
       "Edit(.planning/missions/*/*/verification/**)",
-      "Write(.planning/missions/*/*/verification/**)"
+      "Write(.planning/missions/*/*/verification/**)",
+      "Edit(.dos-apes/codex-reviews/**)",
+      "Write(.dos-apes/codex-reviews/**)",
+      "Edit(.planning/adjudication/**)",
+      "Write(.planning/adjudication/**)"
     ]
   },
 

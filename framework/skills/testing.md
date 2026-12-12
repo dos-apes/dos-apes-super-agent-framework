@@ -130,6 +130,11 @@ entry says where the app was exercised. Define the run as an L4 check in
 `.dos-apes/verification.json` and run it through the runner where it has a
 command.
 
+For an Expo or React Native project the end-to-end check is whatever
+`.dos-apes/verification.json` defines for it; a Maestro run is typical.
+Nothing in the framework requires Playwright. The Playwright sections below
+apply to web projects.
+
 ## Verification Logs
 
 Every verification run is appended as one line to a JSON-Lines log under the active mission's directory. This log is the source of truth for "did this mission pass" and is consumed by the evidence-packet generator and the status dashboard.

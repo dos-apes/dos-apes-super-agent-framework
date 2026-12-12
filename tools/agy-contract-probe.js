@@ -442,7 +442,12 @@ async function main() {
   process.stdout.write(JSON.stringify(summary, null, 2) + "\n");
 }
 
-main().catch((err) => {
-  process.stdout.write(JSON.stringify({ error: String((err && err.stack) || err), stop: true }, null, 2) + "\n");
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    process.stdout.write(JSON.stringify({ error: String((err && err.stack) || err), stop: true }, null, 2) + "\n");
+    process.exit(1);
+  });
+}
+
+// Shared with tools/agy-g0-probe.js (M-0020 G0).
+module.exports = { findAgy, quoteForCmd, runAgy, readLog, real, samePath, tail, note };

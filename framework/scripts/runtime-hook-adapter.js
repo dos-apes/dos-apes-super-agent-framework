@@ -54,7 +54,12 @@
 //                              of turn with files listed in
 //                              .planning/.modified-files.txt it clears the
 //                              list and prints {"decision":"continue"} with
-//                              the files; otherwise {}.
+//                              the files; otherwise {}. Before that it asks
+//                              the delivery gate (lib/delivery.js stopGate):
+//                              a mission in review on this branch whose
+//                              delivery is incomplete also answers
+//                              {"decision":"continue"}, at most three times
+//                              per mission.
 //
 // An unknown runtime prints deny in pre-guard and {} elsewhere. An unknown or
 // missing mode prints deny: the adapter cannot tell which event it is wired
@@ -307,9 +312,31 @@ function modeSessionStart(raw) {
   };
 }
 
-function modeStopReview(runtime, raw) {
+// The delivery gate (M-0020 C4): lib/delivery.js decides. Asked first, on a
+// normal end of turn only. It keeps its own count of reminders per mission
+// and does not read continuationActive: agy 1.5.25 on Windows reported
+// continuationActive false on the stop that followed a "continue" (M-0020
+// G0), so that field cannot bound anything. Any error lets the stop through.
+function deliveryStop(payload, deadlineMs) {
+  try {
+    const { stopGate } = require("../lib/delivery.js");
+    const timeoutMs = Math.max(1500, Math.floor((Number(deadlineMs) || 8000) / 3));
+    const answer = stopGate({ cwd: workspaceRoot(payload), timeoutMs });
+    if (answer.fire) return { decision: "continue", reason: answer.message };
+    if (answer.capped) diag(answer.message);
+  } catch (err) {
+    diag(`stop-review: delivery gate: ${(err && err.message) || err}`);
+  }
+  return null;
+}
+
+function modeStopReview(runtime, raw, deadlineMs) {
   const payload = parsePayload(raw);
   if (!payload) return {};
+  if (payload.terminationReason === runtime.stopNormalReason) {
+    const held = deliveryStop(payload, deadlineMs);
+    if (held) return held;
+  }
   // A stop this hook already asked to continue, or one that is not a normal
   // end of turn: let it stop. Asking again would loop.
   if (payload.continuationActive === true) return {};
@@ -346,7 +373,7 @@ function workerAnswer(args, raw) {
     case "pre-guard": return modePreGuard(runtime, args.script, raw);
     case "post-advisory": return modePostAdvisory(runtime, args.script, raw);
     case "session-start": return modeSessionStart(raw);
-    case "stop-review": return modeStopReview(runtime, raw);
+    case "stop-review": return modeStopReview(runtime, raw, args.deadlineRaw);
     default: return deny(`unknown adapter mode ${JSON.stringify(args.mode)}`);
   }
 }

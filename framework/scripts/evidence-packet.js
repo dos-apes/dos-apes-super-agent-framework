@@ -74,6 +74,8 @@ const path = require("path");
 const { MissionTracker } = require("../lib/mission-tracker.js");
 const { resolveIntegrationRef, getIntegrationBranch } = require("../lib/project-config.js");
 const { entrySource, findProjectRoot } = require("../lib/review-target.js");
+const reviewFindings = require("../lib/review-findings.js");
+const reviewPolicy = require("../lib/review-policy.js");
 
 const PREFIX = "evidence-packet:";
 
@@ -569,21 +571,106 @@ function findCodexReview(root, frontmatter) {
 
 // ─── Tree copy (no shell, no deps) ──────────────────────────────────────────
 
-function copyTree(src, dst) {
-  if (!fs.existsSync(src)) return 0;
-  fs.mkdirSync(dst, { recursive: true });
-  let count = 0;
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dst, entry.name);
-    if (entry.isDirectory()) {
-      count += copyTree(s, d);
-    } else if (entry.isFile()) {
-      fs.copyFileSync(s, d);
-      count++;
+// ─── Evidence size: one copy per sha256, and two caps (M-0020 E) ────────────
+//
+// A recording used to be committed several times over. The packet copied
+// every file under <state>/<id>/screenshots/ and <state>/<id>/verification/
+// into review/<id>/evidence/, so a file was in git once at its original path
+// and once more in the packet; two captures with the same bytes (a retry, the
+// same recording saved under screenshots/ and verification/) were each
+// copied again. Now:
+//   - a file is copied once per sha256; a later file with the same content is
+//     listed as a duplicate of the first, not copied
+//   - a file over evidence.max_file_mb is not copied
+//   - once evidence.max_total_mb of copies is reached, no further file is
+//     copied
+// A file that is not copied is listed with its name, size, sha256 and
+// original path (summary.md and files-not-copied.json), so the evidence is
+// still identified. The original is never touched. The caps come from
+// .dos-apes/review-policy.json at the mission's merge-base (10 and 50 MB when
+// there is no file); null means no cap.
+
+const MB = 1024 * 1024;
+
+// evidence section of a policy → { maxFileBytes, maxTotalBytes }
+function evidenceCaps(evidence) {
+  const bytes = (mb) => (typeof mb === "number" && Number.isFinite(mb) && mb > 0 ? Math.floor(mb * MB) : Infinity);
+  const e = evidence || {};
+  return { maxFileBytes: bytes(e.max_file_mb), maxTotalBytes: bytes(e.max_total_mb) };
+}
+
+// Every file under `dir`, as packet-relative names (`<prefix>/<path>`),
+// sorted, each with its size, sha256 and original path.
+function listEvidenceFiles(dir, prefix, root) {
+  const out = [];
+  const walk = (abs, rel) => {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const a = path.join(abs, entry.name);
+      const r = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) walk(a, r);
+      else if (entry.isFile()) {
+        out.push({
+          rel: r,
+          abs: a,
+          size: fs.statSync(a).size,
+          sha256: sha256File(a),
+          original: path.relative(root, a).split(path.sep).join("/"),
+        });
+      }
+    }
+  };
+  if (fs.existsSync(dir)) walk(dir, prefix);
+  return out.sort((x, y) => (x.rel < y.rel ? -1 : x.rel > y.rel ? 1 : 0));
+}
+
+// entries in order → { copy: [...], skipped: [{...entry, why, duplicate_of}], copiedBytes }
+// why: "duplicate" | "over-max-file" | "total-reached". Once the total has
+// been reached nothing further is copied, whatever its size. A duplicate
+// costs nothing.
+function planEvidenceCopies(entries, caps) {
+  const maxFile = caps && caps.maxFileBytes !== undefined ? caps.maxFileBytes : Infinity;
+  const maxTotal = caps && caps.maxTotalBytes !== undefined ? caps.maxTotalBytes : Infinity;
+  const first = new Map(); // sha256 → rel of the copy
+  const copy = [];
+  const skipped = [];
+  let copiedBytes = 0;
+  let reached = false;
+  for (const e of entries) {
+    if (first.has(e.sha256)) {
+      skipped.push({ ...e, why: "duplicate", duplicate_of: first.get(e.sha256) });
+    } else if (e.size > maxFile) {
+      skipped.push({ ...e, why: "over-max-file", duplicate_of: null });
+    } else if (reached || copiedBytes + e.size > maxTotal) {
+      reached = true;
+      skipped.push({ ...e, why: "total-reached", duplicate_of: null });
+    } else {
+      first.set(e.sha256, e.rel);
+      copy.push(e);
+      copiedBytes += e.size;
     }
   }
-  return count;
+  return { copy, skipped, copiedBytes };
+}
+
+function notCopiedLines(plan, evidence) {
+  if (plan.skipped.length === 0) return ["Every evidence file was copied into this packet."];
+  const why = (f) => {
+    if (f.why === "duplicate") return `duplicate of \`${f.duplicate_of}\``;
+    if (f.why === "over-max-file") return `over evidence.max_file_mb (${evidence.max_file_mb} MB)`;
+    return `evidence.max_total_mb (${evidence.max_total_mb} MB) was reached`;
+  };
+  const lines = [
+    "These files are evidence for this mission and were not copied here. Each is identified by its sha256 and is at its original path.",
+    "",
+    "| File | Size | sha256 | Original path | Why |",
+    "|---|---|---|---|---|",
+  ];
+  for (const f of plan.skipped) {
+    lines.push(`| \`${cell(f.rel)}\` | ${f.size} bytes | \`${f.sha256}\` | \`${cell(f.original)}\` | ${why(f)} |`);
+  }
+  lines.push("");
+  lines.push("Machine-readable: [`files-not-copied.json`](./files-not-copied.json)");
+  return lines;
 }
 
 // ─── Summary builder ────────────────────────────────────────────────────────
@@ -598,7 +685,133 @@ function cell(value) {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
 }
 
-function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations }) {
+// The medium and low findings of the review at codex.last_review_path, one
+// line each. They did not block the review; they are what is left to follow
+// up, and an accepted review can carry them.
+function followUpLines(codexReview) {
+  if (!codexReview || !codexReview.recorded) {
+    return ["_No L8 review is recorded for this mission, so there are no follow-ups to list._"];
+  }
+  if (!codexReview.file) {
+    return [`_The review at \`${codexReview.rel}\` is not in this packet, so its follow-ups cannot be listed._`];
+  }
+  let findings = [];
+  try {
+    findings = JSON.parse(codexReview.text.replace(/^\uFEFF/, "")).findings;
+  } catch (_) {
+    /* findCodexReview already parsed it; an unreadable copy lists nothing */
+  }
+  const counts = reviewFindings.countBySeverity(findings);
+  const advisory = reviewFindings.advisoryFindings(findings);
+  if (advisory.length === 0) {
+    return ["_None: the final review has no medium or low findings._"];
+  }
+  const out = [
+    `The final review (\`${codexReview.rel}\`) carries ${counts.medium} medium, ${counts.low} low ` +
+      "finding(s) that did not block it:",
+    "",
+  ];
+  for (const f of advisory) out.push(`- ${cell(reviewFindings.findingLine(f))}`);
+  return out;
+}
+
+// The ruling file a delegated_adjudication record names (M-0020 B4).
+//   null                              the mission has no such record
+//   { rel, file, text }               found: `text` is what to copy
+//   { rel, file: null, why }          not found, or not a ruling file
+// The path comes from frontmatter and the packet is committed, so the same
+// care as for the review applies: relative, no "..", a regular file inside
+// the checkout, and plainly an adjudication packet.
+const RULING_MAX_BYTES = 2 * 1024 * 1024;
+const RULING_FIRST_LINE = "# Adjudication packet:";
+
+function findDelegatedRuling(root, frontmatter) {
+  const adj = frontmatter && frontmatter.delegated_adjudication;
+  if (!adj || typeof adj !== "object" || Array.isArray(adj)) return null;
+  const rel = adj.ruling_path;
+  if (typeof rel !== "string" || rel === "" || path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel) ||
+      rel.split(/[\\/]/).includes("..")) {
+    return { rel: String(rel), file: null, why: "the path is not inside the project" };
+  }
+  const roots = [root];
+  try {
+    const projectRoot = findProjectRoot(root);
+    if (projectRoot && path.resolve(projectRoot) !== path.resolve(root)) roots.push(projectRoot);
+  } catch (_) {
+    /* the invoking checkout is the only root */
+  }
+  let why = "the ruling file is missing";
+  for (const base of roots) {
+    const file = path.join(base, rel);
+    try {
+      if (!isOwnFileOf(base, file)) {
+        why = "the path is a symlink, is not a regular file, or resolves outside the project";
+        continue;
+      }
+      if (fs.statSync(file).size > RULING_MAX_BYTES) {
+        why = "the file is too large to be a ruling";
+        continue;
+      }
+      const text = fs.readFileSync(file, "utf8");
+      if (!text.startsWith(RULING_FIRST_LINE)) {
+        why = "the file is not an adjudication packet";
+        continue;
+      }
+      return { rel, file, text };
+    } catch (_) {
+      continue; // not in this checkout: try the next root
+    }
+  }
+  return { rel, file: null, why };
+}
+
+// Who accepted the findings the review left open: a person, a delegate under
+// a person's standing authority, or nobody.
+function acceptedByLines(frontmatter, delegatedRuling) {
+  const fm = frontmatter || {};
+  const codex = fm.codex && typeof fm.codex === "object" ? fm.codex : null;
+  const human = fm.human_adjudication;
+  const delegated = fm.delegated_adjudication;
+  const obligations = (list) =>
+    (Array.isArray(list) && list.length > 0
+      ? ["", "Accepted obligations:", "", ...list.map((o) => `- ${cell(o)}`)]
+      : []);
+  if (human && typeof human === "object") {
+    return [
+      `The residual findings were accepted by a person: ${cell(human.actor)}, at ${cell(human.at)} ` +
+        `(${human.remaining_medium} medium, ${human.remaining_low} low). Rationale: \`${cell(human.rationale_ref)}\`.`,
+      ...obligations(human.accepted_obligations),
+    ];
+  }
+  if (delegated && typeof delegated === "object") {
+    const out = [
+      `The residual findings were accepted by a delegate (${cell(delegated.actor)}) under standing authority from ` +
+        `${cell(delegated.authorized_by)} (authorized ${cell(delegated.authorized_on)}), at ${cell(delegated.at)} ` +
+        `(${delegated.remaining_medium} medium, ${delegated.remaining_low} low; ruling ${delegated.ruling_number}). ` +
+        "No person reviewed these findings.",
+      "",
+    ];
+    if (delegatedRuling && delegatedRuling.file) {
+      out.push(`Ruling: \`${delegatedRuling.rel}\`. Local copy: [\`delegated-ruling.md\`](./delegated-ruling.md)`);
+    } else {
+      out.push(
+        `**The ruling is not in this packet.** The record names \`${delegatedRuling ? delegatedRuling.rel : ""}\`, ` +
+          `but ${delegatedRuling ? delegatedRuling.why : "no path is recorded"}.`
+      );
+    }
+    out.push(`Policy file sha256: \`${cell(delegated.policy_sha256)}\`.`);
+    return [...out, ...obligations(delegated.accepted_obligations)];
+  }
+  if (!codex || codex.last_verdict === undefined || codex.last_verdict === "none") {
+    return ["_No L8 review is recorded, so there were no residual findings to accept._"];
+  }
+  if (codex.last_verdict === "accepted") {
+    return ["_The reviewer accepted the change. Nobody had to accept residual findings._"];
+  }
+  return [`_Nobody has accepted them: the review verdict is \`${cell(codex.last_verdict)}\` and no adjudication is recorded._`];
+}
+
+function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations, frontmatter, delegatedRuling, copyPlan, evidencePolicy }) {
   const lines = [];
   lines.push(`# Evidence Packet: ${meta.id} — ${meta.title || "(no title)"}`);
   lines.push("");
@@ -688,6 +901,18 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
   }
   lines.push("");
 
+  // Follow-ups: the findings of that review that did not block (M-0020 A1).
+  lines.push("## Follow-ups (non-blocking findings)");
+  lines.push("");
+  for (const line of followUpLines(codexReview)) lines.push(line);
+  lines.push("");
+
+  // Who accepted them (M-0020 B4).
+  lines.push("## Who accepted the residual findings");
+  lines.push("");
+  for (const line of acceptedByLines(frontmatter, delegatedRuling)) lines.push(line);
+  lines.push("");
+
   // Screenshots
   lines.push("## Screenshots");
   lines.push("");
@@ -696,6 +921,12 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
   } else {
     lines.push("_No L7 visual artifacts captured for this mission._");
   }
+  lines.push("");
+
+  // Files not copied (M-0020 E)
+  lines.push("## Files not copied");
+  lines.push("");
+  for (const line of notCopiedLines(copyPlan || { skipped: [] }, evidencePolicy || {})) lines.push(line);
   lines.push("");
 
   // Verification log
@@ -800,6 +1031,8 @@ function cmdGenerate(id, { strict = false } = {}) {
 
   // Find the L8 review the mission records.
   const codexReview = findCodexReview(root, fm);
+  // And the ruling file, when a delegate accepted its residual findings.
+  const delegatedRuling = findDelegatedRuling(root, fm);
 
   // Locate per-mission directory (may live under any state).
   const perMissionDir = path.join(root, ".planning", "missions", mission.state, id);
@@ -832,6 +1065,19 @@ function cmdGenerate(id, { strict = false } = {}) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
+  // Which evidence files are copied (M-0020 E): once per sha256, inside the
+  // caps of the policy at the mission's merge-base.
+  const evidencePolicy = reviewPolicy.loadPolicyFor({
+    cwd: root,
+    projectRoot: findProjectRoot(root),
+    head: reviewPolicy.missionHead({ cwd: root, frontmatter: fm }).head,
+    merged: reviewPolicy.isMerged(fm),
+  }).policy.evidence;
+  const copyPlan = planEvidenceCopies(
+    [...listEvidenceFiles(screenshotsSrc, "screenshots", root), ...listEvidenceFiles(outputsSrc, "verification", root)],
+    evidenceCaps(evidencePolicy)
+  );
+
   // 1. summary.md
   fs.writeFileSync(
     path.join(outDir, "summary.md"),
@@ -842,12 +1088,14 @@ function cmdGenerate(id, { strict = false } = {}) {
       diff,
       autoReviewPath,
       codexReview,
-      screenshotCount: fs.existsSync(screenshotsSrc)
-        ? fs.readdirSync(screenshotsSrc).length
-        : 0,
+      screenshotCount: copyPlan.copy.filter((e) => e.rel.startsWith("screenshots/")).length,
+      copyPlan,
+      evidencePolicy,
       rows,
       strict,
       violations,
+      frontmatter: fm,
+      delegatedRuling,
     })
   );
 
@@ -878,16 +1126,45 @@ function cmdGenerate(id, { strict = false } = {}) {
     fs.writeFileSync(path.join(outDir, "codex-review.json"), codexReview.text);
   }
 
-  // 6. screenshots/
-  let shots = 0;
-  if (fs.existsSync(screenshotsSrc)) {
-    shots = copyTree(screenshotsSrc, path.join(outDir, "screenshots"));
+  // 5c. delegated-ruling.md
+  if (delegatedRuling && delegatedRuling.file) {
+    fs.writeFileSync(path.join(outDir, "delegated-ruling.md"), delegatedRuling.text);
   }
 
+  // 6. screenshots/
   // 7. verification/ (the runner's output files) + verification-status.json
+  // Both from the copy plan: one copy per sha256, inside the caps.
+  let shots = 0;
   let outputs = 0;
-  if (fs.existsSync(outputsSrc)) {
-    outputs = copyTree(outputsSrc, path.join(outDir, "verification"));
+  for (const e of copyPlan.copy) {
+    const dst = path.join(outDir, ...e.rel.split("/"));
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(e.abs, dst);
+    if (e.rel.startsWith("screenshots/")) shots++;
+    else outputs++;
+  }
+  if (copyPlan.skipped.length > 0) {
+    fs.writeFileSync(
+      path.join(outDir, "files-not-copied.json"),
+      JSON.stringify(
+        {
+          mission: id,
+          max_file_mb: evidencePolicy.max_file_mb,
+          max_total_mb: evidencePolicy.max_total_mb,
+          files: copyPlan.skipped.map((f) => ({
+            name: f.rel,
+            size: f.size,
+            sha256: f.sha256,
+            original_path: f.original,
+            why: f.why,
+            duplicate_of: f.duplicate_of,
+          })),
+        },
+        null,
+        2
+      ) + "\n"
+    );
+    info(`  ${copyPlan.skipped.length} evidence file${copyPlan.skipped.length === 1 ? "" : "s"} not copied (listed in summary.md and files-not-copied.json)`);
   }
   fs.writeFileSync(
     path.join(outDir, "verification-status.json"),
@@ -945,8 +1222,12 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (err) {
-  fail(err && err.message ? err.message : String(err));
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    fail(err && err.message ? err.message : String(err));
+  }
 }
+
+module.exports = { evidenceCaps, planEvidenceCopies, listEvidenceFiles };
