@@ -356,6 +356,40 @@ function installWorkflows({ srcDir, destDir, projectDir, runtimeIds, nodeVersion
 // ─── Verification checks (M-0019 A1) ────────────────────────────────────────
 
 // The package manager a lockfile in `dir` names, or null.
+/**
+ * The project-relative paths this installer writes that control agents or
+ * evidence: every file under scripts/ and lib/ (what copyDir copies from
+ * framework/scripts and framework/lib), plus the hook wiring of each
+ * runtime. Written to .dos-apes/framework-files.json on every install, so
+ * lib/review-policy.js can tell a framework file from a project's own file
+ * in scripts/: a mission that changes one of these always goes to a person
+ * (M-0020 B1). The list is read from the directories, never kept by hand: a
+ * script added to framework/scripts is on it without another edit.
+ *
+ *   opts.frameworkDir  default: this package's framework/
+ *   opts.runtimeIds    ["claude"], ["agy"] or both
+ *   opts.scripts       false for --no-hooks: scripts/ and lib/ are not installed
+ */
+function frameworkFileManifest({ frameworkDir = FRAMEWORK_DIR, runtimeIds = [runtimes.DEFAULT_RUNTIME], scripts = true } = {}) {
+  const walk = (dir, prefix) => {
+    if (!fs.existsSync(dir)) return [];
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) out.push(...walk(path.join(dir, entry.name), `${prefix}${entry.name}/`));
+      else out.push(`${prefix}${entry.name}`);
+    }
+    return out;
+  };
+  const files = [];
+  if (scripts) {
+    files.push(...walk(path.join(frameworkDir, "scripts"), "scripts/"));
+    files.push(...walk(path.join(frameworkDir, "lib"), "lib/"));
+  }
+  if (runtimeIds.includes("claude")) files.push(".claude/settings.json");
+  if (runtimeIds.includes("agy") && scripts) files.push(`.agents/${runtimes.RUNTIMES.agy.hooksFile}`);
+  return { version: VERSION, files: [...new Set(files)].sort() };
+}
+
 function detectPackageManager(dir) {
   if (fs.existsSync(path.join(dir, "bun.lockb")) || fs.existsSync(path.join(dir, "bun.lock"))) return "bun";
   if (fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) return "pnpm";
@@ -1868,6 +1902,35 @@ _Add requirements here or run /apes-build with a PRD._
     }
   }
 
+  // ── 8b-2b. Review policy (.dos-apes/review-policy.json) ──
+  // Escalation rules, who adjudicates, the delivery gate and the evidence
+  // caps (M-0020). Copied only when absent: a project's policy is never
+  // overwritten. Owner mode, so adjudication behaves as it did before.
+  {
+    const src = path.join(FRAMEWORK_DIR, "templates", "review-policy.json");
+    const dest = path.join(dosApesDir, "review-policy.json");
+    if (fs.existsSync(src) && !fs.existsSync(dest)) {
+      fs.copyFileSync(src, dest);
+      printStep("Review policy", "review-policy.json → .dos-apes/ (owner adjudicates; delivery gate on)");
+      totalFiles += 1;
+    } else if (fs.existsSync(dest)) {
+      printSkip("Review policy", ".dos-apes/review-policy.json already exists — preserved");
+    }
+  }
+
+  // ── 8b-2c. Installed-file list (.dos-apes/framework-files.json) ──
+  // Framework-owned and refreshed on every install: the files a mission may
+  // not change without a person seeing it (lib/review-policy.js).
+  {
+    const manifest = frameworkFileManifest({
+      runtimeIds: [...(forClaude ? ["claude"] : []), ...(forAgy ? ["agy"] : [])],
+      scripts: !flags.noHooks,
+    });
+    fs.writeFileSync(path.join(dosApesDir, "framework-files.json"), JSON.stringify(manifest, null, 2) + "\n");
+    printStep("Installed files", `framework-files.json → .dos-apes/ (${manifest.files.length} paths that always go to a person)`);
+    totalFiles += 1;
+  }
+
   // ── 8b-3. Verification checks (.dos-apes/verification.json) ──
   // The named checks scripts/verify-run.js runs. Written only when absent:
   // a project's own checks are never overwritten.
@@ -2094,4 +2157,6 @@ module.exports = {
   // M-0019 A1
   defaultVerificationConfig,
   detectPackageManager,
+  // M-0020 B1
+  frameworkFileManifest,
 };

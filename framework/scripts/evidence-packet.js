@@ -629,7 +629,103 @@ function followUpLines(codexReview) {
   return out;
 }
 
-function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations }) {
+// The ruling file a delegated_adjudication record names (M-0020 B4).
+//   null                              the mission has no such record
+//   { rel, file, text }               found: `text` is what to copy
+//   { rel, file: null, why }          not found, or not a ruling file
+// The path comes from frontmatter and the packet is committed, so the same
+// care as for the review applies: relative, no "..", a regular file inside
+// the checkout, and plainly an adjudication packet.
+const RULING_MAX_BYTES = 2 * 1024 * 1024;
+const RULING_FIRST_LINE = "# Adjudication packet:";
+
+function findDelegatedRuling(root, frontmatter) {
+  const adj = frontmatter && frontmatter.delegated_adjudication;
+  if (!adj || typeof adj !== "object" || Array.isArray(adj)) return null;
+  const rel = adj.ruling_path;
+  if (typeof rel !== "string" || rel === "" || path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel) ||
+      rel.split(/[\\/]/).includes("..")) {
+    return { rel: String(rel), file: null, why: "the path is not inside the project" };
+  }
+  const roots = [root];
+  try {
+    const projectRoot = findProjectRoot(root);
+    if (projectRoot && path.resolve(projectRoot) !== path.resolve(root)) roots.push(projectRoot);
+  } catch (_) {
+    /* the invoking checkout is the only root */
+  }
+  let why = "the ruling file is missing";
+  for (const base of roots) {
+    const file = path.join(base, rel);
+    try {
+      if (!isOwnFileOf(base, file)) {
+        why = "the path is a symlink, is not a regular file, or resolves outside the project";
+        continue;
+      }
+      if (fs.statSync(file).size > RULING_MAX_BYTES) {
+        why = "the file is too large to be a ruling";
+        continue;
+      }
+      const text = fs.readFileSync(file, "utf8");
+      if (!text.startsWith(RULING_FIRST_LINE)) {
+        why = "the file is not an adjudication packet";
+        continue;
+      }
+      return { rel, file, text };
+    } catch (_) {
+      continue; // not in this checkout: try the next root
+    }
+  }
+  return { rel, file: null, why };
+}
+
+// Who accepted the findings the review left open: a person, a delegate under
+// a person's standing authority, or nobody.
+function acceptedByLines(frontmatter, delegatedRuling) {
+  const fm = frontmatter || {};
+  const codex = fm.codex && typeof fm.codex === "object" ? fm.codex : null;
+  const human = fm.human_adjudication;
+  const delegated = fm.delegated_adjudication;
+  const obligations = (list) =>
+    (Array.isArray(list) && list.length > 0
+      ? ["", "Accepted obligations:", "", ...list.map((o) => `- ${cell(o)}`)]
+      : []);
+  if (human && typeof human === "object") {
+    return [
+      `The residual findings were accepted by a person: ${cell(human.actor)}, at ${cell(human.at)} ` +
+        `(${human.remaining_medium} medium, ${human.remaining_low} low). Rationale: \`${cell(human.rationale_ref)}\`.`,
+      ...obligations(human.accepted_obligations),
+    ];
+  }
+  if (delegated && typeof delegated === "object") {
+    const out = [
+      `The residual findings were accepted by a delegate (${cell(delegated.actor)}) under standing authority from ` +
+        `${cell(delegated.authorized_by)} (authorized ${cell(delegated.authorized_on)}), at ${cell(delegated.at)} ` +
+        `(${delegated.remaining_medium} medium, ${delegated.remaining_low} low; ruling ${delegated.ruling_number}). ` +
+        "No person reviewed these findings.",
+      "",
+    ];
+    if (delegatedRuling && delegatedRuling.file) {
+      out.push(`Ruling: \`${delegatedRuling.rel}\`. Local copy: [\`delegated-ruling.md\`](./delegated-ruling.md)`);
+    } else {
+      out.push(
+        `**The ruling is not in this packet.** The record names \`${delegatedRuling ? delegatedRuling.rel : ""}\`, ` +
+          `but ${delegatedRuling ? delegatedRuling.why : "no path is recorded"}.`
+      );
+    }
+    out.push(`Policy file sha256: \`${cell(delegated.policy_sha256)}\`.`);
+    return [...out, ...obligations(delegated.accepted_obligations)];
+  }
+  if (!codex || codex.last_verdict === undefined || codex.last_verdict === "none") {
+    return ["_No L8 review is recorded, so there were no residual findings to accept._"];
+  }
+  if (codex.last_verdict === "accepted") {
+    return ["_The reviewer accepted the change. Nobody had to accept residual findings._"];
+  }
+  return [`_Nobody has accepted them: the review verdict is \`${cell(codex.last_verdict)}\` and no adjudication is recorded._`];
+}
+
+function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations, frontmatter, delegatedRuling }) {
   const lines = [];
   lines.push(`# Evidence Packet: ${meta.id} — ${meta.title || "(no title)"}`);
   lines.push("");
@@ -723,6 +819,12 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
   lines.push("## Follow-ups (non-blocking findings)");
   lines.push("");
   for (const line of followUpLines(codexReview)) lines.push(line);
+  lines.push("");
+
+  // Who accepted them (M-0020 B4).
+  lines.push("## Who accepted the residual findings");
+  lines.push("");
+  for (const line of acceptedByLines(frontmatter, delegatedRuling)) lines.push(line);
   lines.push("");
 
   // Screenshots
@@ -837,6 +939,8 @@ function cmdGenerate(id, { strict = false } = {}) {
 
   // Find the L8 review the mission records.
   const codexReview = findCodexReview(root, fm);
+  // And the ruling file, when a delegate accepted its residual findings.
+  const delegatedRuling = findDelegatedRuling(root, fm);
 
   // Locate per-mission directory (may live under any state).
   const perMissionDir = path.join(root, ".planning", "missions", mission.state, id);
@@ -885,6 +989,8 @@ function cmdGenerate(id, { strict = false } = {}) {
       rows,
       strict,
       violations,
+      frontmatter: fm,
+      delegatedRuling,
     })
   );
 
@@ -913,6 +1019,11 @@ function cmdGenerate(id, { strict = false } = {}) {
   if (codexReview.file) {
     // Written from the bytes that were checked, not re-read from the path.
     fs.writeFileSync(path.join(outDir, "codex-review.json"), codexReview.text);
+  }
+
+  // 5c. delegated-ruling.md
+  if (delegatedRuling && delegatedRuling.file) {
+    fs.writeFileSync(path.join(outDir, "delegated-ruling.md"), delegatedRuling.text);
   }
 
   // 6. screenshots/

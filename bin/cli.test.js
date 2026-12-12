@@ -614,6 +614,85 @@ group("installer — project config (M-0014 A4)", () => {
   });
 });
 
+// ─── Installer — review policy (M-0020 B1) ───────────────────────────────────
+//
+// .dos-apes/review-policy.json is the project's: written when absent, never
+// overwritten. .dos-apes/framework-files.json is the framework's: the list of
+// installed files a mission may not change without a person seeing it,
+// rewritten on every install.
+
+group("installer — review policy (M-0020 B1)", () => {
+  const { spawnSync } = require("child_process");
+  const CLI = path.join(__dirname, "cli.js");
+  const cli = require("./cli.js");
+  const TEMPLATE = path.join(REAL_FRAMEWORK_DIR, "templates", "review-policy.json");
+
+  function runInstaller(extra = [], dir) {
+    if (!dir) {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "dos-apes-cli-rp-"));
+      tmpRoots.push(dir);
+      spawnSync("git", ["init", "-q"], { cwd: dir });
+    }
+    const res = spawnSync(process.execPath,
+      [CLI, "--local", "--yes", "--greenfield", "--no-ci", ...extra],
+      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    assert.strictEqual(res.status, 0, `installer failed: ${res.stderr || res.stdout}`);
+    return dir;
+  }
+
+  test("a fresh install receives the policy template unchanged: owner mode", () => {
+    const dir = runInstaller();
+    const installed = path.join(dir, ".dos-apes", "review-policy.json");
+    assert.ok(fs.readFileSync(installed).equals(fs.readFileSync(TEMPLATE)));
+    assert.strictEqual(JSON.parse(fs.readFileSync(installed, "utf8")).adjudication.mode, "owner");
+  });
+
+  test("an existing policy is left byte-identical", () => {
+    const dir = runInstaller();
+    const file = path.join(dir, ".dos-apes", "review-policy.json");
+    const existing = Buffer.from('{ "adjudication": { "mode": "delegate" } }\n');
+    fs.writeFileSync(file, existing);
+    runInstaller([], dir);
+    assert.ok(fs.readFileSync(file).equals(existing), "the installer rewrote a project's review policy");
+  });
+
+  test("framework-files.json lists every installed script and library file, and is refreshed", () => {
+    const dir = runInstaller();
+    const file = path.join(dir, ".dos-apes", "framework-files.json");
+    const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+    const installed = [
+      ...fs.readdirSync(path.join(dir, "scripts"), { recursive: true, withFileTypes: true })
+        .filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath || e.path, e.name)).split(path.sep).join("/")),
+      ...fs.readdirSync(path.join(dir, "lib")).map((f) => `lib/${f}`),
+    ];
+    assert.ok(installed.length > 40, `only ${installed.length} installed files found`);
+    for (const rel of installed) assert.ok(manifest.files.includes(rel), `${rel} is installed but not listed`);
+    assert.ok(manifest.files.includes(".claude/settings.json"));
+    assert.ok(!manifest.files.includes(".agents/hooks.json"), "agy was not installed");
+    assert.deepStrictEqual(manifest, cli.frameworkFileManifest({ runtimeIds: ["claude"] }));
+
+    fs.writeFileSync(file, '{ "files": [] }\n');
+    runInstaller([], dir);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")), manifest, "the list was not refreshed");
+  });
+
+  test("an agy install lists .agents/hooks.json; --no-hooks lists no script", () => {
+    const agy = JSON.parse(fs.readFileSync(path.join(runInstaller(["--runtime", "agy"]), ".dos-apes", "framework-files.json"), "utf8"));
+    assert.ok(agy.files.includes(".agents/hooks.json"));
+    assert.ok(!agy.files.includes(".claude/settings.json"));
+    const bare = JSON.parse(fs.readFileSync(path.join(runInstaller(["--no-hooks"]), ".dos-apes", "framework-files.json"), "utf8"));
+    assert.deepStrictEqual(bare.files, [".claude/settings.json"]);
+  });
+
+  test("the policy library, its scripts and the template are in the package files whitelist", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+    for (const f of ["framework/lib/review-policy.js", "framework/templates/review-policy.json",
+      "framework/scripts/escalation-check.js", "framework/scripts/adjudicate-delegate.js"]) {
+      assert.ok(pkg.files.includes(f), `missing from files: ${f}`);
+    }
+  });
+});
+
 // ─── Installer — runtimes (M-0017 D) ─────────────────────────────────────────
 //
 // --runtime chooses which agent runtime(s) the install is for: claude (the
@@ -644,8 +723,15 @@ group("installer — runtimes (M-0017 D)", () => {
   // M-0017: the adapter and the registry. M-0019 A: the verification runner,
   // the evidence-files guard and the default checks file. M-0020 A: the
   // findings helper the review scripts and the evidence packet share.
+  // M-0020 B: the review policy library and its two scripts, the policy
+  // file and the list of installed files.
   const ADDED_FOR_CLAUDE = [
     "lib/review-findings.js",
+    "lib/review-policy.js",
+    "scripts/escalation-check.js",
+    "scripts/adjudicate-delegate.js",
+    ".dos-apes/review-policy.json",
+    ".dos-apes/framework-files.json",
     "scripts/runtime-hook-adapter.js",
     "scripts/runtimes.js",
     "scripts/verify-run.js",
@@ -734,7 +820,9 @@ group("installer — runtimes (M-0017 D)", () => {
   const sha = (text) => crypto.createHash("sha256").update(lf(text)).digest("hex");
   const bytes = (text) => Buffer.byteLength(text, "utf8");
   // Files that carry the install directory's name or today's date.
-  const VARIES = [".planning/MEMORY.md", ".planning/PROJECT.md", "CLAUDE.md", "GEMINI.md"];
+  // .dos-apes/framework-files.json lists the hook file of each runtime
+  // installed, so it differs between a claude and a dual install (M-0020 B1).
+  const VARIES = [".planning/MEMORY.md", ".planning/PROJECT.md", "CLAUDE.md", "GEMINI.md", ".dos-apes/framework-files.json"];
 
   function frontmatterOf(text) {
     const m = /^---\n([\s\S]*?)\n---\n/.exec(text);

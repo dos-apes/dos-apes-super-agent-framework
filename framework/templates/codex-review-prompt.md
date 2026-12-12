@@ -75,7 +75,9 @@ Use these definitions strictly. The reviewer loop only re-iterates on
 ## Categories
 
 Pick the single best-fit `category` per finding:
-`correctness`, `performance`, `security`, `maintainability`, `dx`, `testing`.
+`correctness`, `performance`, `security`, `privacy`, `maintainability`, `dx`,
+`testing`. Use `privacy` for exposure of personal or user data, `security` for
+every other security issue.
 
 ## Required final block
 
