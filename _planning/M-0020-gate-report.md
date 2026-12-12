@@ -23,7 +23,9 @@ Branch `feat/m-0020-review-policy-escalation-delivery-gate`, from
 | C (fix) | `02c3074` | Count the delivery wait from the end of the first check |
 | P (fix) | `cc773b8` | Grant the cross-model-review skill the delegate command it runs |
 | P (fix) | `264920f` | Expect cross-model-review among the split agy skills |
-| P | (this commit) | Move M-0020 to review and file the gate report |
+| P | `bf726bf` | Move M-0020 to review and file the gate report |
+| B (fix, after the first push) | `ebba5f3` | Refuse a merge-base that is the head of an unmerged mission |
+| P | (this commit) | Update the gate report after the first CI run |
 
 The brief says one commit per part. Part B has three, Part F has two and
 Parts C and P have later fixes; see "Flagged", items 1, 2 and 17.
@@ -378,3 +380,57 @@ README sentences that said "Claude" where the runtime is meant:
       `bin/cli.test.js`, "a skill is split exactly when ...". It pins the
       list of split agy skills; `cross-model-review` is now split, as the
       brief expected. Fixed in `264920f` (the pinned list and a comment).
+
+## After the first push
+
+The branch was pushed and pull request #38 opened at the mission-move
+commit. Two things came back, and both changed code.
+
+**1. A real hole in the base pinning (fifth automated security review).**
+The integration branch's name is read from `.dos-apes/project-config.json`
+in the checkout. A mission branch that named itself there got a merge-base
+equal to its own head: an empty diff, and the policy read from its own
+copy. I reproduced it in a scratch project before changing anything:
+
+| Case | `escalation-check.js` before the fix |
+|---|---|
+| Branch turns delegate mode on in its own policy | exit 3, must escalate (correct) |
+| Same, plus `integration_branch` set to the branch, not committed | exit 0, no escalation |
+| Same, committed | exit 0, no escalation |
+
+Fixed in `ebba5f3`: a merge-base that is the mission head is refused unless
+the mission has recorded its merge. The policy is then "unresolved", which
+means owner mode, the strict defaults and "must escalate". Red first: the
+two new tests in `review-policy.test.js` failed (61 passed, 2 failed), then
+63 passed.
+
+What this does not close: an agent with a shell can create another ref
+behind its head and name that as the integration branch. That is the same
+limit stated for the rest of this mission (a control against drift, not
+against a hostile agent with a shell), and the same setting the required
+L8 review has trusted since 4.1.0. Whether the integration branch's name
+should be pinned somewhere a branch cannot write is a decision for the
+maintainer.
+
+A side effect to know about: a mission branch with no commit of its own
+now reports "must escalate" (its base cannot be told apart from its head).
+It has nothing to adjudicate or deliver at that point.
+
+The same review repeated two findings already listed under "Flagged"
+(items 8 and 12): the review file and the delegated record are read from
+the work tree and can be forged from a shell. Not changed.
+
+**2. CodeQL failed on the pull request: one high alert.**
+`js/incomplete-multi-character-sanitization` at `lib/review-policy.js`, the
+line that strips the placeholder HTML comment from the blocking bar. The
+text goes into a prompt for a model, not into HTML, so it is not an
+injection. A nested comment could still survive one pass, so comments are
+now removed until none is left. Fixed in `ebba5f3`, with a test. That test
+was written with the fix, not before it.
+
+**CI on the first push** (the mission-move commit): `npm test` passed on
+ubuntu-latest and windows-latest, Node 22 and 24. "Analyze (actions)" and
+"Analyze (javascript-typescript)" passed. The "CodeQL" check failed with
+the alert above.
+
+**After the fix:** FINAL_PLACEHOLDER

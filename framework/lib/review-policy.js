@@ -270,11 +270,14 @@ function missionHead({ cwd, frontmatter }) {
   return { head: "HEAD", head_source: "checkout" };
 }
 
-// Has the mission recorded a merge? Only then may its head lie on the
-// integration branch (see resolveBase).
+// The branch tip a mission's merge record names, or null. Only a head that
+// IS that tip may lie on the integration branch (see resolveBase): a merge
+// block alone does not lift the rule.
 function isMerged(frontmatter) {
   const merge = isObject(frontmatter) ? frontmatter.merge : undefined;
-  return isObject(merge) && typeof merge.branch_tip === "string" && /^[0-9a-f]{40,64}$/.test(merge.branch_tip);
+  return isObject(merge) && typeof merge.branch_tip === "string" && /^[0-9a-f]{40,64}$/.test(merge.branch_tip)
+    ? merge.branch_tip
+    : null;
 }
 
 // The integration branch (from the project root's config, local then origin)
@@ -285,11 +288,12 @@ function isMerged(frontmatter) {
 // read from .dos-apes/project-config.json in the checkout, so a branch that
 // names itself there (or any ref at its own tip) would get a merge-base equal
 // to its head: an empty diff, and its own copy of the policy. So a merge-base
-// that IS the head is refused unless the mission has recorded its merge
-// (`merged`), which is the one case where the head is expected to be on the
-// integration branch. A mission branch with no commit of its own is refused
+// that IS the head is refused unless the mission has recorded its merge and
+// the recorded branch tip is that very head (`merged` is the recorded tip),
+// which is the one case where the head is expected to be on the integration
+// branch. A mission branch with no commit of its own is refused
 // the same way; it has nothing to judge yet.
-function resolveBase({ cwd, projectRoot, head = "HEAD", merged = false }) {
+function resolveBase({ cwd, projectRoot, head = "HEAD", merged = null }) {
   const root = projectRoot || projectRootOf(cwd);
   const ref = resolveIntegrationRef(root, { cwd });
   if (!ref) throw new Error("the integration branch does not resolve (neither the local branch nor origin's exists)");
@@ -299,7 +303,7 @@ function resolveBase({ cwd, projectRoot, head = "HEAD", merged = false }) {
   if (!mb.ok || !mb.stdout.trim()) {
     throw new Error(`no merge-base between ${ref.ref} and ${head}`);
   }
-  if (mb.stdout.trim() === headSha && !merged) {
+  if (mb.stdout.trim() === headSha && merged !== headSha) {
     throw new Error(
       `the merge-base is the mission head itself (${ref.ref} contains ${head}): the mission branch has no commit of ` +
         "its own, or the integration_branch setting points at the mission's own branch"
@@ -315,7 +319,7 @@ function resolveBase({ cwd, projectRoot, head = "HEAD", merged = false }) {
 //                        mode and the strictest defaults, with `problems`
 //   source "unresolved"  no merge-base, or a merge-base that is the head of
 //                        an unmerged mission: the same strict fallback
-function loadPolicyFor({ cwd, projectRoot, head = "HEAD", merged = false }) {
+function loadPolicyFor({ cwd, projectRoot, head = "HEAD", merged = null }) {
   let base;
   try {
     base = resolveBase({ cwd, projectRoot, head, merged });

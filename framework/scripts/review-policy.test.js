@@ -298,8 +298,16 @@ group("escalation-check.js", () => {
     execFileSync("git", ["branch", "-f", "main", tip], { cwd: proj.root }); // a fast-forward merge
     const unmerged = reviewPolicy.loadPolicyFor({ cwd: proj.root, projectRoot: proj.root, head: tip });
     assert.strictEqual(unmerged.source, "unresolved");
-    const merged = reviewPolicy.loadPolicyFor({ cwd: proj.root, projectRoot: proj.root, head: tip, merged: true });
+    // A merge block alone does not lift the rule: the recorded tip must be this head.
+    const other = execFileSync("git", ["rev-parse", `${tip}~1`], { cwd: proj.root, encoding: "utf8" }).trim();
+    for (const merged of [true, other, reviewPolicy.isMerged({ merge: { branch_tip: other } })]) {
+      assert.strictEqual(reviewPolicy.loadPolicyFor({ cwd: proj.root, projectRoot: proj.root, head: tip, merged }).source, "unresolved");
+    }
+    const merged = reviewPolicy.loadPolicyFor({
+      cwd: proj.root, projectRoot: proj.root, head: tip, merged: reviewPolicy.isMerged({ merge: { branch_tip: tip } }),
+    });
     assert.strictEqual(merged.source, "base");
+    assert.strictEqual(reviewPolicy.isMerged({ merge: {} }), null);
   });
 
   test("a branch that turns delegate mode on escalates", () => {
