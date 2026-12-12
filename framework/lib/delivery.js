@@ -304,9 +304,11 @@ function sleepSync(ms) {
 // check reported yet is polled for a short grace period first: checks take a
 // few seconds to register after a push.
 function waitForDelivery(options, { waitSeconds = 0, pollMs = 10000, graceMs = 30000, sleep = sleepSync } = {}) {
+  let check = checkDelivery(options);
+  // The wait is counted from the end of the first check, so a slow first
+  // check cannot use up the whole wait before anything is polled.
   const started = Date.now();
   const deadline = started + Math.max(0, waitSeconds) * 1000;
-  let check = checkDelivery(options);
   for (;;) {
     const noChecksYet = check.result === "delivered" && check.ci.state === "none" &&
       Date.now() - started < Math.min(graceMs, waitSeconds * 1000);
