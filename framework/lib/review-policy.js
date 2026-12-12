@@ -270,10 +270,26 @@ function missionHead({ cwd, frontmatter }) {
   return { head: "HEAD", head_source: "checkout" };
 }
 
+// Has the mission recorded a merge? Only then may its head lie on the
+// integration branch (see resolveBase).
+function isMerged(frontmatter) {
+  const merge = isObject(frontmatter) ? frontmatter.merge : undefined;
+  return isObject(merge) && typeof merge.branch_tip === "string" && /^[0-9a-f]{40,64}$/.test(merge.branch_tip);
+}
+
 // The integration branch (from the project root's config, local then origin)
 // and its merge-base with `head`. Throws with a plain message when either
 // does not resolve.
-function resolveBase({ cwd, projectRoot, head = "HEAD" }) {
+//
+// A branch must not choose its own base. The integration branch's name is
+// read from .dos-apes/project-config.json in the checkout, so a branch that
+// names itself there (or any ref at its own tip) would get a merge-base equal
+// to its head: an empty diff, and its own copy of the policy. So a merge-base
+// that IS the head is refused unless the mission has recorded its merge
+// (`merged`), which is the one case where the head is expected to be on the
+// integration branch. A mission branch with no commit of its own is refused
+// the same way; it has nothing to judge yet.
+function resolveBase({ cwd, projectRoot, head = "HEAD", merged = false }) {
   const root = projectRoot || projectRootOf(cwd);
   const ref = resolveIntegrationRef(root, { cwd });
   if (!ref) throw new Error("the integration branch does not resolve (neither the local branch nor origin's exists)");
@@ -283,6 +299,12 @@ function resolveBase({ cwd, projectRoot, head = "HEAD" }) {
   if (!mb.ok || !mb.stdout.trim()) {
     throw new Error(`no merge-base between ${ref.ref} and ${head}`);
   }
+  if (mb.stdout.trim() === headSha && !merged) {
+    throw new Error(
+      `the merge-base is the mission head itself (${ref.ref} contains ${head}): the mission branch has no commit of ` +
+        "its own, or the integration_branch setting points at the mission's own branch"
+    );
+  }
   return { base_ref: ref.ref, base_sha: mb.stdout.trim(), head, head_sha: headSha };
 }
 
@@ -291,11 +313,12 @@ function resolveBase({ cwd, projectRoot, head = "HEAD" }) {
 //   source "default"     no file at the merge-base: 4.3.0 behavior
 //   source "invalid"     a file at the merge-base that is unusable: owner
 //                        mode and the strictest defaults, with `problems`
-//   source "unresolved"  no merge-base: the same strict fallback
-function loadPolicyFor({ cwd, projectRoot, head = "HEAD" }) {
+//   source "unresolved"  no merge-base, or a merge-base that is the head of
+//                        an unmerged mission: the same strict fallback
+function loadPolicyFor({ cwd, projectRoot, head = "HEAD", merged = false }) {
   let base;
   try {
-    base = resolveBase({ cwd, projectRoot, head });
+    base = resolveBase({ cwd, projectRoot, head, merged });
   } catch (err) {
     return { policy: DEFAULT_POLICY, source: "unresolved", base_sha: null, sha256: sha256(""), problems: [err.message] };
   }
@@ -421,7 +444,14 @@ function blockingBarFor({ cwd, baseSha }) {
     if (m) {
       // The template's placeholder comment is not part of the bar; a
       // "Project examples" heading with nothing under it is dropped.
-      const body = m[1].replace(/<!--[\s\S]*?-->/g, "").replace(/\n### Project examples\s*$/, "\n").trim();
+      // Comments are removed until none is left, so that removing one
+      // cannot put another together from the text around it.
+      let bar = m[1];
+      for (let previous = null; previous !== bar; ) {
+        previous = bar;
+        bar = bar.replace(/<!--[\s\S]*?-->/g, "");
+      }
+      const body = bar.replace(/\n### Project examples\s*$/, "\n").trim();
       if (body !== "") return body;
     }
   }
@@ -434,7 +464,7 @@ function evaluateMission({ cwd, projectRoot, frontmatter, scriptsDir }) {
   const fm = frontmatter || {};
   const root = projectRoot || projectRootOf(cwd);
   const { head } = missionHead({ cwd, frontmatter: fm });
-  const loaded = loadPolicyFor({ cwd, projectRoot: root, head });
+  const loaded = loadPolicyFor({ cwd, projectRoot: root, head, merged: isMerged(fm) });
   const policy = loaded.policy;
   const reasons = [];
   const out = {
@@ -505,6 +535,7 @@ function evaluateMission({ cwd, projectRoot, frontmatter, scriptsDir }) {
 }
 
 module.exports = {
+  isMerged,
   POLICY_REL_PATH,
   MANIFEST_REL_PATH,
   DEFAULT_POLICY,

@@ -24,6 +24,7 @@ const h = require("./fixtures/policy/harness.js");
 const { MissionTracker } = require("../lib/mission-tracker.js");
 const schema = require("../lib/mission-schema.js");
 const policyLib = require("../lib/review-policy.js");
+const reviewPolicy = policyLib;
 
 const { test, group, finish } = h.suite();
 
@@ -266,6 +267,39 @@ group("escalation-check.js", () => {
       assert.strictEqual(res.status, 3, `${file}: ${h.describe(res)}`);
       assert.ok(res.json.reasons.some((r) => r.includes(file)), `${file}: ${res.stdout}`);
     }
+  });
+
+  // A branch must not be able to choose its own base. Naming the mission
+  // branch as the integration branch makes the merge-base the head itself:
+  // an empty diff, and the branch's own policy. That fails closed.
+  test("a branch that names itself the integration branch escalates, committed or not", () => {
+    const { execFileSync } = require("child_process");
+    for (const commit of [false, true]) {
+      const proj = h.makeProject({ policy: policyWith({ adjudication: { mode: "owner" } }) });
+      const branch = execFileSync("git", ["branch", "--show-current"], { cwd: proj.root, encoding: "utf8" }).trim();
+      fs.writeFileSync(path.join(proj.root, ".dos-apes", "review-policy.json"), JSON.stringify(DELEGATE_POLICY));
+      h.commitAll(proj.root, "turn delegate mode on from the branch");
+      fs.writeFileSync(path.join(proj.root, ".dos-apes", "project-config.json"), JSON.stringify({ integration_branch: branch }));
+      if (commit) h.commitAll(proj.root, "name this branch the integration branch");
+      const res = check(proj);
+      assert.strictEqual(res.status, 3, `commit=${commit}: ${h.describe(res)}`);
+      assert.ok(res.json.reasons.some((r) => /merge-base is the mission head/.test(r)), res.stdout);
+      const loaded = reviewPolicy.loadPolicyFor({ cwd: proj.root, projectRoot: proj.root, head: `refs/heads/${branch}` });
+      assert.strictEqual(loaded.source, "unresolved");
+      assert.strictEqual(loaded.policy.adjudication.mode, "owner", "the branch's own policy was used");
+    }
+  });
+
+  test("a merged mission whose tip is on the integration branch still resolves its base", () => {
+    const proj = h.makeProject({ policy: policyWith({ adjudication: { mode: "owner" } }) });
+    const { execFileSync } = require("child_process");
+    const branch = execFileSync("git", ["branch", "--show-current"], { cwd: proj.root, encoding: "utf8" }).trim();
+    const tip = execFileSync("git", ["rev-parse", branch], { cwd: proj.root, encoding: "utf8" }).trim();
+    execFileSync("git", ["branch", "-f", "main", tip], { cwd: proj.root }); // a fast-forward merge
+    const unmerged = reviewPolicy.loadPolicyFor({ cwd: proj.root, projectRoot: proj.root, head: tip });
+    assert.strictEqual(unmerged.source, "unresolved");
+    const merged = reviewPolicy.loadPolicyFor({ cwd: proj.root, projectRoot: proj.root, head: tip, merged: true });
+    assert.strictEqual(merged.source, "base");
   });
 
   test("a branch that turns delegate mode on escalates", () => {
@@ -727,6 +761,22 @@ group("the done gate and a delegated accept", () => {
 });
 
 group("the blocking bar the delegate is given", () => {
+  test("a comment put together by removing another one is removed too", () => {
+    const proj = h.makeProject({ policy: DELEGATE_POLICY });
+    const { execFileSync } = require("child_process");
+    const git = (...a) => execFileSync("git", a, { cwd: proj.root, encoding: "utf8" }).trim();
+    const branch = git("branch", "--show-current");
+    git("checkout", "-q", "main");
+    fs.writeFileSync(path.join(proj.root, ".dos-apes", "codex-review-prompt.md"),
+      "## Blocking bar\n\nOnly high blocks.\n<!<!-- a -->-- hidden -->\n\n## Next\n");
+    h.commitAll(proj.root, "a prompt with a nested comment");
+    const base = git("rev-parse", "HEAD");
+    git("checkout", "-q", branch);
+    const bar = reviewPolicy.blockingBarFor({ cwd: proj.root, baseSha: base });
+    assert.ok(/Only high blocks\./.test(bar), bar);
+    assert.ok(!/<!--/.test(bar) && !/hidden/.test(bar), bar);
+  });
+
   test("the built-in text is the default prompt's section", () => {
     const template = fs.readFileSync(path.join(h.TEMPLATES, "codex-review-prompt.md"), "utf8");
     const section = template.split("## Blocking bar")[1].split("\n### Project examples")[0].trim();

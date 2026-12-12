@@ -367,7 +367,9 @@ class MissionTracker {
     if (!gitRoot) return null;
     const projectRoot = this._projectRoot(gitRoot);
     const { head } = reviewPolicy.missionHead({ cwd: gitRoot, frontmatter: mission.frontmatter });
-    const loaded = reviewPolicy.loadPolicyFor({ cwd: gitRoot, projectRoot, head });
+    const loaded = reviewPolicy.loadPolicyFor({
+      cwd: gitRoot, projectRoot, head, merged: reviewPolicy.isMerged(mission.frontmatter),
+    });
     if (loaded.source === "default") return null; // no policy file: nothing is asked
     const policy = loaded.policy.delivery;
     if (!policy.require_pushed && !policy.require_ci_green) return null;

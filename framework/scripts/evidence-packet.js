@@ -1071,6 +1071,7 @@ function cmdGenerate(id, { strict = false } = {}) {
     cwd: root,
     projectRoot: findProjectRoot(root),
     head: reviewPolicy.missionHead({ cwd: root, frontmatter: fm }).head,
+    merged: reviewPolicy.isMerged(fm),
   }).policy.evidence;
   const copyPlan = planEvidenceCopies(
     [...listEvidenceFiles(screenshotsSrc, "screenshots", root), ...listEvidenceFiles(outputsSrc, "verification", root)],
