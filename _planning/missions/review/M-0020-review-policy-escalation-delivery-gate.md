@@ -100,3 +100,6 @@ builder (Claude Code session). All parts built on feat/m-0020-review-policy-esca
 - Evidence: npm test exit 0 on 264920f, 32 suites (four earlier attempts failed and were fixed; see the report, item 17). Tarball built and inspected at 264920f, then deleted.
 - P is complete only once the branch is pushed, the pull request is open and CI has been watched; that follows this commit and its result is reported in the pull request, not here.
 - Not done, by the brief: merge, tag, publish.
+
+### 2026-12-12 21:22
+builder (Claude Code session). After the first push (PR #38): CodeQL raised one high alert and an automated security review found that a branch naming itself the integration branch got an empty diff and its own policy. Both reproduced and fixed in ebba5f3 and bbf2a81. npm test exit 0 on bbf2a81, 32 suites; tarball rebuilt and inspected there. Details: _planning/M-0020-gate-report.md, "After the first push".

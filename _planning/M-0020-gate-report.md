@@ -25,6 +25,7 @@ Branch `feat/m-0020-review-policy-escalation-delivery-gate`, from
 | P (fix) | `264920f` | Expect cross-model-review among the split agy skills |
 | P | `bf726bf` | Move M-0020 to review and file the gate report |
 | B (fix, after the first push) | `ebba5f3` | Refuse a merge-base that is the head of an unmerged mission |
+| B (fix, after the first push) | `bbf2a81` | Lift the base rule only for the head the merge record names |
 | P | (this commit) | Update the gate report after the first CI run |
 
 The brief says one commit per part. Part B has three, Part F has two and
@@ -404,6 +405,12 @@ means owner mode, the strict defaults and "must escalate". Red first: the
 two new tests in `review-policy.test.js` failed (61 passed, 2 failed), then
 63 passed.
 
+A sixth review then pointed out that my fix took "has recorded its merge"
+from the mission file alone. Tightened in `bbf2a81`: the rule is lifted only
+when the branch tip named in the merge record is the very head being judged.
+(`bbf2a81` also carries an earlier draft of this section of the report; it
+was staged when I committed. Nothing else is mixed in.)
+
 What this does not close: an agent with a shell can create another ref
 behind its head and name that as the integration branch. That is the same
 limit stated for the rest of this mission (a control against drift, not
@@ -433,4 +440,12 @@ ubuntu-latest and windows-latest, Node 22 and 24. "Analyze (actions)" and
 "Analyze (javascript-typescript)" passed. The "CodeQL" check failed with
 the alert above.
 
-**After the fix:** FINAL_PLACEHOLDER
+**After the fix:** `npm test` on `bbf2a81`: exit 0, 32 suites, no failures (the
+review-policy suite is now 64 passed; every other count is as in the table
+above). An earlier run on `ebba5f3` was stopped by me before it finished,
+so that I would not edit files under it. The tarball was rebuilt and read
+at `bbf2a81`: 108 files, the eight new shipped files present, no test file
+or fixture, nothing under `_planning/` or `tools/`, no CR byte, version
+4.4.0; deleted afterwards. This supersedes "Flagged" item 16: the last
+commit that changes code is `bbf2a81`, and the commit after it changes only
+`_planning/`. CI on the final head is reported in the pull request.
