@@ -454,6 +454,34 @@ const BRAIN_FILE_READER = { claude: "Claude", agy: "Antigravity" };
  * for `agy` (the file name is the registry's `brainFile`). One generator for
  * both; the two differ only in the line that names the reader.
  */
+// The one line the "language" setting of .dos-apes/project-config.json adds
+// to a new brain file (M-0020 F). "en-US" has fixed wording; another value
+// names that language; null, absent or anything that is not one line of text
+// adds nothing.
+function languageLine(language) {
+  if (typeof language !== "string") return "";
+  const value = language.trim();
+  if (!value || /[\r\n]/.test(value)) return "";
+  if (value === "en-US") {
+    return "**Language:** US English only, in user-facing text, code names, comments, missions and docs.";
+  }
+  return `**Language:** ${value} only, in user-facing text, comments, missions and docs.`;
+}
+
+// The language a new brain file is written for: the project's own
+// project-config.json when it has one (no "language" key there means no
+// line), otherwise the shipped template's (a new install).
+function installLanguage(installBase) {
+  const own = path.join(installBase, ".dos-apes", "project-config.json");
+  const file = fs.existsSync(own) ? own : path.join(FRAMEWORK_DIR, "templates", "project-config.json");
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed.language : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function generateBrainFile(config, runtimeId = runtimes.DEFAULT_RUNTIME) {
   if (!runtimes.getRuntime(runtimeId) || !BRAIN_FILE_READER[runtimeId]) {
     throw new Error(`generateBrainFile: unknown runtime ${JSON.stringify(runtimeId)} — expected one of: ${runtimes.RUNTIME_IDS.join(", ")}`);
@@ -523,7 +551,7 @@ function generateBrainFile(config, runtimeId = runtimes.DEFAULT_RUNTIME) {
   let claudeMd = `# ${projectName || "Project"}
 
 > This file is read by ${reader} at the start of every session. Keep it under 2000 tokens.
-
+${languageLine(config.language) ? `\n${languageLine(config.language)}\n` : ""}
 ## Overview
 
 ${description || "[Describe what this project is and its current state]"}
@@ -1686,6 +1714,10 @@ ${c.bold}Optional:${c.reset}
   const claudeMdPath = path.join(installBase, "CLAUDE.md");
   const claudeMdExists = fs.existsSync(claudeMdPath);
 
+  // The language line of a new brain file (M-0020 F). An existing brain
+  // file is never rewritten, on either runtime.
+  config.language = installLanguage(installBase);
+
   if (!claudeMdExists) {
     const claudeMd = generateBrainFile(config, "claude");
     fs.writeFileSync(claudeMdPath, claudeMd);
@@ -1900,7 +1932,7 @@ _Add requirements here or run /apes-build with a PRD._
     const dest = path.join(dosApesDir, "project-config.json");
     if (fs.existsSync(src) && !fs.existsSync(dest)) {
       fs.copyFileSync(src, dest);
-      printStep("Project config", "project-config.json → .dos-apes/ (integration branch: main)");
+      printStep("Project config", "project-config.json → .dos-apes/ (integration branch: main, language: en-US)");
       totalFiles += 1;
     }
   }

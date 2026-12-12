@@ -569,8 +569,66 @@ group("installer — project config (M-0014 A4)", () => {
     return res;
   }
 
-  test("the shipped template sets integration_branch to \"main\" and nothing else", () => {
-    assert.deepStrictEqual(JSON.parse(fs.readFileSync(TEMPLATE, "utf8")), { integration_branch: "main" });
+  test("the shipped template sets integration_branch to \"main\", language to \"en-US\", and nothing else", () => {
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(TEMPLATE, "utf8")), { integration_branch: "main", language: "en-US" });
+  });
+
+  // ── M-0020 F: the language setting ──
+  const cli = require("./cli.js");
+  const BRAIN_CONFIG = { projectName: "p", packageManager: "npm" };
+  const EN_US_LINE = "**Language:** US English only, in user-facing text, code names, comments, missions and docs.";
+  const languageLines = (text) => text.split("\n").filter((l) => /^\*\*Language:\*\*/.test(l));
+
+  test("language en-US: the brain file gains exactly one line, the US English rule", () => {
+    for (const runtime of ["claude", "agy"]) {
+      const withIt = cli.generateBrainFile({ ...BRAIN_CONFIG, language: "en-US" }, runtime);
+      assert.deepStrictEqual(languageLines(withIt), [EN_US_LINE]);
+      const without = cli.generateBrainFile(BRAIN_CONFIG, runtime);
+      assert.strictEqual(withIt.split("\n").filter((l) => l !== EN_US_LINE).join("\n").replace(/\n\n\n/, "\n\n"), without);
+    }
+  });
+
+  test("another language value: the one line names that language", () => {
+    const text = cli.generateBrainFile({ ...BRAIN_CONFIG, language: "fr-FR" }, "claude");
+    assert.deepStrictEqual(languageLines(text),
+      ["**Language:** fr-FR only, in user-facing text, comments, missions and docs."]);
+    assert.ok(!/US English/.test(text));
+  });
+
+  test("language null or absent: no line", () => {
+    const base = cli.generateBrainFile(BRAIN_CONFIG, "claude");
+    assert.deepStrictEqual(languageLines(base), []);
+    for (const language of [null, undefined, "", "   ", 7, "two\nlines"]) {
+      assert.strictEqual(cli.generateBrainFile({ ...BRAIN_CONFIG, language }, "claude"), base, JSON.stringify(language));
+    }
+  });
+
+  test("a new install writes the en-US line; a project config without language gets none", () => {
+    const fresh = install();
+    runInstaller(fresh);
+    assert.deepStrictEqual(languageLines(fs.readFileSync(path.join(fresh, "CLAUDE.md"), "utf8")), [EN_US_LINE]);
+
+    const older = install();
+    fs.mkdirSync(path.join(older, ".dos-apes"), { recursive: true });
+    fs.writeFileSync(path.join(older, ".dos-apes", "project-config.json"), '{\n  "integration_branch": "develop"\n}\n');
+    runInstaller(older);
+    assert.deepStrictEqual(languageLines(fs.readFileSync(path.join(older, "CLAUDE.md"), "utf8")), []);
+    assert.strictEqual(fs.readFileSync(path.join(older, ".dos-apes", "project-config.json"), "utf8"),
+      '{\n  "integration_branch": "develop"\n}\n', "an existing project config must not be rewritten");
+
+    const french = install();
+    fs.mkdirSync(path.join(french, ".dos-apes"), { recursive: true });
+    fs.writeFileSync(path.join(french, ".dos-apes", "project-config.json"), '{ "language": "fr-FR" }\n');
+    runInstaller(french);
+    assert.deepStrictEqual(languageLines(fs.readFileSync(path.join(french, "CLAUDE.md"), "utf8")),
+      ["**Language:** fr-FR only, in user-facing text, comments, missions and docs."]);
+  });
+
+  test("an existing brain file is never rewritten", () => {
+    const dir = install();
+    fs.writeFileSync(path.join(dir, "CLAUDE.md"), "# mine\n");
+    runInstaller(dir);
+    assert.strictEqual(fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8"), "# mine\n");
   });
 
   test("a fresh install receives the template unchanged", () => {
@@ -971,7 +1029,9 @@ group("installer — runtimes (M-0017 D)", () => {
   test("CLAUDE.md is byte-identical to 4.1.1's, version stamp and project name aside", () => {
     const text = read(claudeDefault, "CLAUDE.md")
       .split(path.basename(claudeDefault)).join(MANIFEST.install_dir_name)
-      .split(`Framework v${PKG_VERSION}]`).join(`Framework v${MANIFEST.version}]`);
+      .split(`Framework v${PKG_VERSION}]`).join(`Framework v${MANIFEST.version}]`)
+      // M-0020 F: a new install adds one language line (and its blank line).
+      .replace("\n**Language:** US English only, in user-facing text, code names, comments, missions and docs.\n", "");
     assert.strictEqual(sha(text), MANIFEST.files["CLAUDE.md"]);
   });
 
@@ -980,7 +1040,7 @@ group("installer — runtimes (M-0017 D)", () => {
       projectName: path.basename(claudeDefault), description: "", projectType: "greenfield",
       frontend: "", backend: "", database: "", styling: "", testing: "", deployment: "",
       packageManager: "npm", productDescription: "A web application", deployTarget: "docker",
-      testingStrategy: ["localhost"],
+      testingStrategy: ["localhost"], language: "en-US",
     };
     assert.strictEqual(cli.generateBrainFile(config, "claude"), read(claudeDefault, "CLAUDE.md"));
     const gemini = cli.generateBrainFile(config, "agy");

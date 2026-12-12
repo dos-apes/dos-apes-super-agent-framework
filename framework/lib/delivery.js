@@ -200,7 +200,7 @@ function checkDelivery({ cwd, projectRoot, frontmatter, env = process.env, timeo
   const tip = git(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${out.branch}^{commit}`], gitOpts);
   if (tip.ok) {
     out.head = tip.stdout.trim();
-  } else if (isObject(fm.merge) && typeof fm.merge.branch_tip === "string") {
+  } else if (isObject(fm.merge) && typeof fm.merge.branch_tip === "string" && /^[0-9a-f]{40,64}$/.test(fm.merge.branch_tip)) {
     out.head = fm.merge.branch_tip; // the local branch is gone after a merge
   }
 
