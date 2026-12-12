@@ -484,6 +484,9 @@ group("A3 — settings.json launches the two guards through the runner", () => {
       "bash scripts/hook-test-related.sh 2>/dev/null || true",
       "bash scripts/track-modified-files.sh 2>/dev/null || true",
       "bash scripts/metrics-update.sh 2>/dev/null || true",
+      // M-0020 C4: the delivery Stop gate. It always exits 0 and holds a stop
+      // back only through its JSON answer, so it needs no launcher.
+      "node scripts/stop-delivery-gate.js",
     ]);
   });
 });
