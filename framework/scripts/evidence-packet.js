@@ -75,6 +75,7 @@ const { MissionTracker } = require("../lib/mission-tracker.js");
 const { resolveIntegrationRef, getIntegrationBranch } = require("../lib/project-config.js");
 const { entrySource, findProjectRoot } = require("../lib/review-target.js");
 const reviewFindings = require("../lib/review-findings.js");
+const reviewPolicy = require("../lib/review-policy.js");
 
 const PREFIX = "evidence-packet:";
 
@@ -570,21 +571,106 @@ function findCodexReview(root, frontmatter) {
 
 // ─── Tree copy (no shell, no deps) ──────────────────────────────────────────
 
-function copyTree(src, dst) {
-  if (!fs.existsSync(src)) return 0;
-  fs.mkdirSync(dst, { recursive: true });
-  let count = 0;
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dst, entry.name);
-    if (entry.isDirectory()) {
-      count += copyTree(s, d);
-    } else if (entry.isFile()) {
-      fs.copyFileSync(s, d);
-      count++;
+// ─── Evidence size: one copy per sha256, and two caps (M-0020 E) ────────────
+//
+// A recording used to be committed several times over. The packet copied
+// every file under <state>/<id>/screenshots/ and <state>/<id>/verification/
+// into review/<id>/evidence/, so a file was in git once at its original path
+// and once more in the packet; two captures with the same bytes (a retry, the
+// same recording saved under screenshots/ and verification/) were each
+// copied again. Now:
+//   - a file is copied once per sha256; a later file with the same content is
+//     listed as a duplicate of the first, not copied
+//   - a file over evidence.max_file_mb is not copied
+//   - once evidence.max_total_mb of copies is reached, no further file is
+//     copied
+// A file that is not copied is listed with its name, size, sha256 and
+// original path (summary.md and files-not-copied.json), so the evidence is
+// still identified. The original is never touched. The caps come from
+// .dos-apes/review-policy.json at the mission's merge-base (10 and 50 MB when
+// there is no file); null means no cap.
+
+const MB = 1024 * 1024;
+
+// evidence section of a policy → { maxFileBytes, maxTotalBytes }
+function evidenceCaps(evidence) {
+  const bytes = (mb) => (typeof mb === "number" && Number.isFinite(mb) && mb > 0 ? Math.floor(mb * MB) : Infinity);
+  const e = evidence || {};
+  return { maxFileBytes: bytes(e.max_file_mb), maxTotalBytes: bytes(e.max_total_mb) };
+}
+
+// Every file under `dir`, as packet-relative names (`<prefix>/<path>`),
+// sorted, each with its size, sha256 and original path.
+function listEvidenceFiles(dir, prefix, root) {
+  const out = [];
+  const walk = (abs, rel) => {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const a = path.join(abs, entry.name);
+      const r = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) walk(a, r);
+      else if (entry.isFile()) {
+        out.push({
+          rel: r,
+          abs: a,
+          size: fs.statSync(a).size,
+          sha256: sha256File(a),
+          original: path.relative(root, a).split(path.sep).join("/"),
+        });
+      }
+    }
+  };
+  if (fs.existsSync(dir)) walk(dir, prefix);
+  return out.sort((x, y) => (x.rel < y.rel ? -1 : x.rel > y.rel ? 1 : 0));
+}
+
+// entries in order → { copy: [...], skipped: [{...entry, why, duplicate_of}], copiedBytes }
+// why: "duplicate" | "over-max-file" | "total-reached". Once the total has
+// been reached nothing further is copied, whatever its size. A duplicate
+// costs nothing.
+function planEvidenceCopies(entries, caps) {
+  const maxFile = caps && caps.maxFileBytes !== undefined ? caps.maxFileBytes : Infinity;
+  const maxTotal = caps && caps.maxTotalBytes !== undefined ? caps.maxTotalBytes : Infinity;
+  const first = new Map(); // sha256 → rel of the copy
+  const copy = [];
+  const skipped = [];
+  let copiedBytes = 0;
+  let reached = false;
+  for (const e of entries) {
+    if (first.has(e.sha256)) {
+      skipped.push({ ...e, why: "duplicate", duplicate_of: first.get(e.sha256) });
+    } else if (e.size > maxFile) {
+      skipped.push({ ...e, why: "over-max-file", duplicate_of: null });
+    } else if (reached || copiedBytes + e.size > maxTotal) {
+      reached = true;
+      skipped.push({ ...e, why: "total-reached", duplicate_of: null });
+    } else {
+      first.set(e.sha256, e.rel);
+      copy.push(e);
+      copiedBytes += e.size;
     }
   }
-  return count;
+  return { copy, skipped, copiedBytes };
+}
+
+function notCopiedLines(plan, evidence) {
+  if (plan.skipped.length === 0) return ["Every evidence file was copied into this packet."];
+  const why = (f) => {
+    if (f.why === "duplicate") return `duplicate of \`${f.duplicate_of}\``;
+    if (f.why === "over-max-file") return `over evidence.max_file_mb (${evidence.max_file_mb} MB)`;
+    return `evidence.max_total_mb (${evidence.max_total_mb} MB) was reached`;
+  };
+  const lines = [
+    "These files are evidence for this mission and were not copied here. Each is identified by its sha256 and is at its original path.",
+    "",
+    "| File | Size | sha256 | Original path | Why |",
+    "|---|---|---|---|---|",
+  ];
+  for (const f of plan.skipped) {
+    lines.push(`| \`${cell(f.rel)}\` | ${f.size} bytes | \`${f.sha256}\` | \`${cell(f.original)}\` | ${why(f)} |`);
+  }
+  lines.push("");
+  lines.push("Machine-readable: [`files-not-copied.json`](./files-not-copied.json)");
+  return lines;
 }
 
 // ─── Summary builder ────────────────────────────────────────────────────────
@@ -725,7 +811,7 @@ function acceptedByLines(frontmatter, delegatedRuling) {
   return [`_Nobody has accepted them: the review verdict is \`${cell(codex.last_verdict)}\` and no adjudication is recorded._`];
 }
 
-function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations, frontmatter, delegatedRuling }) {
+function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexReview, screenshotCount, rows, strict, violations, frontmatter, delegatedRuling, copyPlan, evidencePolicy }) {
   const lines = [];
   lines.push(`# Evidence Packet: ${meta.id} — ${meta.title || "(no title)"}`);
   lines.push("");
@@ -835,6 +921,12 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
   } else {
     lines.push("_No L7 visual artifacts captured for this mission._");
   }
+  lines.push("");
+
+  // Files not copied (M-0020 E)
+  lines.push("## Files not copied");
+  lines.push("");
+  for (const line of notCopiedLines(copyPlan || { skipped: [] }, evidencePolicy || {})) lines.push(line);
   lines.push("");
 
   // Verification log
@@ -973,6 +1065,18 @@ function cmdGenerate(id, { strict = false } = {}) {
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
+  // Which evidence files are copied (M-0020 E): once per sha256, inside the
+  // caps of the policy at the mission's merge-base.
+  const evidencePolicy = reviewPolicy.loadPolicyFor({
+    cwd: root,
+    projectRoot: findProjectRoot(root),
+    head: reviewPolicy.missionHead({ cwd: root, frontmatter: fm }).head,
+  }).policy.evidence;
+  const copyPlan = planEvidenceCopies(
+    [...listEvidenceFiles(screenshotsSrc, "screenshots", root), ...listEvidenceFiles(outputsSrc, "verification", root)],
+    evidenceCaps(evidencePolicy)
+  );
+
   // 1. summary.md
   fs.writeFileSync(
     path.join(outDir, "summary.md"),
@@ -983,9 +1087,9 @@ function cmdGenerate(id, { strict = false } = {}) {
       diff,
       autoReviewPath,
       codexReview,
-      screenshotCount: fs.existsSync(screenshotsSrc)
-        ? fs.readdirSync(screenshotsSrc).length
-        : 0,
+      screenshotCount: copyPlan.copy.filter((e) => e.rel.startsWith("screenshots/")).length,
+      copyPlan,
+      evidencePolicy,
       rows,
       strict,
       violations,
@@ -1027,15 +1131,39 @@ function cmdGenerate(id, { strict = false } = {}) {
   }
 
   // 6. screenshots/
-  let shots = 0;
-  if (fs.existsSync(screenshotsSrc)) {
-    shots = copyTree(screenshotsSrc, path.join(outDir, "screenshots"));
-  }
-
   // 7. verification/ (the runner's output files) + verification-status.json
+  // Both from the copy plan: one copy per sha256, inside the caps.
+  let shots = 0;
   let outputs = 0;
-  if (fs.existsSync(outputsSrc)) {
-    outputs = copyTree(outputsSrc, path.join(outDir, "verification"));
+  for (const e of copyPlan.copy) {
+    const dst = path.join(outDir, ...e.rel.split("/"));
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(e.abs, dst);
+    if (e.rel.startsWith("screenshots/")) shots++;
+    else outputs++;
+  }
+  if (copyPlan.skipped.length > 0) {
+    fs.writeFileSync(
+      path.join(outDir, "files-not-copied.json"),
+      JSON.stringify(
+        {
+          mission: id,
+          max_file_mb: evidencePolicy.max_file_mb,
+          max_total_mb: evidencePolicy.max_total_mb,
+          files: copyPlan.skipped.map((f) => ({
+            name: f.rel,
+            size: f.size,
+            sha256: f.sha256,
+            original_path: f.original,
+            why: f.why,
+            duplicate_of: f.duplicate_of,
+          })),
+        },
+        null,
+        2
+      ) + "\n"
+    );
+    info(`  ${copyPlan.skipped.length} evidence file${copyPlan.skipped.length === 1 ? "" : "s"} not copied (listed in summary.md and files-not-copied.json)`);
   }
   fs.writeFileSync(
     path.join(outDir, "verification-status.json"),
@@ -1093,8 +1221,12 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (err) {
-  fail(err && err.message ? err.message : String(err));
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    fail(err && err.message ? err.message : String(err));
+  }
 }
+
+module.exports = { evidenceCaps, planEvidenceCopies, listEvidenceFiles };
