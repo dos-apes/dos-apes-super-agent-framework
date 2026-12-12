@@ -1134,8 +1134,10 @@ group("installer — runtimes (M-0017 D)", () => {
   // A skill is split when its SKILL.md would pass 24,000 bytes as one file,
   // and only then. That is measured on what is emitted (LF line endings, no
   // allowed-tools line), not on the source file as checked out.
-  // cross-model-review.md shows the difference: 24,256 bytes in a CRLF
-  // checkout, 23,968 with LF, and under the limit once emitted — one file.
+  // Until 4.4.0 cross-model-review.md showed the difference: 24,256 bytes in
+  // a CRLF checkout, 23,968 with LF, and under the limit once emitted. It
+  // has grown since and is split; the equality with `oversized` below is
+  // what still checks that the measure is taken on the emitted bytes.
   test("a skill is split exactly when its single-file SKILL.md would pass 24,000 bytes", () => {
     const split = ALL.filter(({ name }) => emitted(agyDir, name).parts.length > 0).map((s) => s.name).sort();
     const oversized = ALL.filter(({ name, dir }) => {
@@ -1148,12 +1150,12 @@ group("installer — runtimes (M-0017 D)", () => {
       return single > MAX_BYTES;
     }).map((s) => s.name).sort();
     assert.deepStrictEqual(split, oversized);
-    assert.deepStrictEqual(split, ["apes-build", "missions"]);
-    assert.strictEqual(emitted(agyDir, "cross-model-review").parts.length, 0);
+    // M-0020 P1: cross-model-review.md grew past the limit and is split too.
+    assert.deepStrictEqual(split, ["apes-build", "cross-model-review", "missions"]);
   });
 
   test("a split SKILL.md lists every part, in order, and says to read them in full first", () => {
-    for (const name of ["apes-build", "missions"]) {
+    for (const name of ["apes-build", "cross-model-review", "missions"]) {
       const { skill, parts } = emitted(agyDir, name);
       const { callout, pointer } = stripHeader(frontmatterOf(skill).rest);
       assert.ok(pointer, `${name}: no pointer`);
