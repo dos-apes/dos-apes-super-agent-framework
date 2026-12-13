@@ -346,6 +346,8 @@ function markEntries(entries, missionDir, checksByLevel = new Map(), ctx = null)
       skipReason: entry.outcome === "skip" ? skipReason(entry) : "",
       summary: typeof entry.summary === "string" ? entry.summary : "",
       output_path: typeof entry.output_path === "string" ? entry.output_path : null,
+      // Declared retries (M-0021 F): which attempt of how many this run was.
+      ...attemptOf(entry),
     };
   });
   const ran = (r) => r.status === "verified" && (r.outcome === "pass" || r.outcome === "fail");
@@ -874,11 +876,20 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
     const entry = levels.get(lvl);
     const required = meta.requiredLevels.includes(lvl) ? "yes" : (meta.optionalLevels.includes(lvl) ? "optional" : "no");
     const listed = rows.some((r) => r.level === lvl);
-    const outcome = entry ? entry.outcome : (listed ? "(no verified run)" : "(no run)");
+    const outcome = entry ? outcomeWithAttempt(entry) : (listed ? "(no verified run)" : "(no run)");
     const summary = entry ? (entry.summary || "") : (listed ? "only unverified entries; see the table below" : "");
     lines.push(`| ${cell(lvl)} | ${required} | ${outcome} | ${cell(summary)} |`);
   }
   lines.push("");
+  if (rows.some((r) => r.attempt > 1)) {
+    lines.push(
+      "A check marked \"attempt k of n\" has retries declared in `.dos-apes/verification.json`. " +
+        "Each attempt is a full run with its own entry and output file below; the failed attempts stay in the log. " +
+        "Retries are for an environment that can fail to start (a simulator, an emulator), not for a test that sometimes fails: " +
+        "read the failed attempt's output before accepting the pass."
+    );
+    lines.push("");
+  }
 
   // Diff stats
   lines.push("## Diff stats");
@@ -973,7 +984,7 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
     lines.push("| # | Level | Check | Outcome | Source | Status | Note |");
     lines.push("|---|---|---|---|---|---|---|");
     for (const r of rows) {
-      const note = `${r.reason}${r.superseded ? "; superseded by a later verified entry" : ""}`;
+      const note = `${r.attempt ? `attempt ${r.attempt} of ${r.attempts_allowed}; ` : ""}${r.reason}${r.superseded ? "; superseded by a later verified entry" : ""}`;
       lines.push(
         `| ${r.index} | ${cell(r.level)} | ${cell(r.check)} | ${cell(r.outcome)} | ${cell(r.source)} | ${r.status} | ${cell(note)} |`
       );
@@ -992,6 +1003,26 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
   lines.push("");
 
   return lines.join("\n");
+}
+
+// ─── Declared retries (M-0021 F) ────────────────────────────────────────────
+
+// { attempt, attempts_allowed } of a runner entry whose check declares
+// retries in .dos-apes/verification.json; {} for every other entry.
+function attemptOf(entry) {
+  const k = entry && entry.attempt;
+  const n = entry && entry.attempts_allowed;
+  if (!Number.isInteger(k) || !Number.isInteger(n) || n < 2 || k < 1 || k > n) return {};
+  return { attempt: k, attempts_allowed: n };
+}
+
+// The outcome as the summary shows it. A pass on a later attempt is never a
+// bare "pass": the reader has to see that the first run failed.
+function outcomeWithAttempt(entry) {
+  const { attempt, attempts_allowed: allowed } = attemptOf(entry);
+  if (!attempt) return entry.outcome;
+  if (entry.outcome === "pass" && attempt > 1) return `passed on attempt ${attempt} of ${allowed}`;
+  return `${entry.outcome} (attempt ${attempt} of ${allowed})`;
 }
 
 // ─── Attempts (M-0021 D) ────────────────────────────────────────────────────

@@ -720,6 +720,77 @@ group("--strict (M-0019 A4)", () => {
   });
 });
 
+// ─── Declared retries in the summary (M-0021 F) ─────────────────────────────
+
+group("a check that passed on a retry is never shown as a bare pass (M-0021 F)", () => {
+  const summaryOf = (proj) => fs.readFileSync(path.join(proj.evidenceDir, "summary.md"), "utf8");
+  const levelRow = (proj, level) => summaryOf(proj).split("\n").find((l) => l.startsWith(`| ${level} |`));
+  function attemptEntry(proj, level, outcome, attempt, allowed) {
+    const { entry, abs } = runnerEntry(proj, { level, check: "sim", outcome, text: `attempt ${attempt}\n` });
+    // runnerEntry has appended the entry; rewrite the last line with the attempt fields.
+    const log = path.join(companionDir(proj), "verification.jsonl");
+    const lines = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
+    lines[lines.length - 1] = JSON.stringify({ ...entry, attempt, attempts_allowed: allowed });
+    fs.writeFileSync(log, lines.join("\n") + "\n");
+    return abs;
+  }
+
+  test("fail then pass: the level reads 'passed on attempt 2 of 2', and the failure stays in the table", () => {
+    const proj = makeProject();
+    attemptEntry(proj, "L6", "fail", 1, 2);
+    attemptEntry(proj, "L6", "pass", 2, 2);
+    assert.strictEqual(generateRaw(proj).status, 0);
+    const row = levelRow(proj, "L6");
+    assert.ok(/\| passed on attempt 2 of 2 \|/.test(row), row);
+    assert.ok(!/\| pass \|/.test(row), row);
+    const st = status(proj);
+    assert.deepStrictEqual(st.entries.map((e) => [e.outcome, e.status, e.attempt, e.attempts_allowed]),
+      [["fail", "verified", 1, 2], ["pass", "verified", 2, 2]]);
+    const table = summaryOf(proj).split("## Verification entries")[1];
+    assert.ok(/\| fail \|[^\n]*attempt 1 of 2/.test(table), table);
+    assert.ok(/\| pass \|[^\n]*attempt 2 of 2/.test(table), table);
+  });
+
+  test("third attempt of three: 'passed on attempt 3 of 3'", () => {
+    const proj = makeProject();
+    attemptEntry(proj, "L6", "fail", 1, 3);
+    attemptEntry(proj, "L6", "fail", 2, 3);
+    attemptEntry(proj, "L6", "pass", 3, 3);
+    generateRaw(proj);
+    assert.ok(/\| passed on attempt 3 of 3 \|/.test(levelRow(proj, "L6")), levelRow(proj, "L6"));
+  });
+
+  test("a pass on the first of two attempts is a pass, with the attempt shown", () => {
+    const proj = makeProject();
+    attemptEntry(proj, "L6", "pass", 1, 2);
+    generateRaw(proj);
+    assert.ok(/\| pass \(attempt 1 of 2\) \|/.test(levelRow(proj, "L6")), levelRow(proj, "L6"));
+  });
+
+  test("every attempt failed: 'fail (attempt 2 of 2)'", () => {
+    const proj = makeProject();
+    attemptEntry(proj, "L6", "fail", 1, 2);
+    attemptEntry(proj, "L6", "fail", 2, 2);
+    generateRaw(proj);
+    assert.ok(/\| fail \(attempt 2 of 2\) \|/.test(levelRow(proj, "L6")), levelRow(proj, "L6"));
+  });
+
+  test("a check without retries is still a plain pass", () => {
+    const proj = makeProject();
+    runnerEntry(proj, { level: "L6", check: "sim" });
+    generateRaw(proj);
+    assert.ok(/\| pass \|/.test(levelRow(proj, "L6")), levelRow(proj, "L6"));
+  });
+
+  test("the summary says what a retry is when one was used", () => {
+    const proj = makeProject();
+    attemptEntry(proj, "L6", "fail", 1, 2);
+    attemptEntry(proj, "L6", "pass", 2, 2);
+    generateRaw(proj);
+    assert.ok(/declared in `?\.dos-apes\/verification\.json`?/.test(summaryOf(proj)), summaryOf(proj));
+  });
+});
+
 // ─── Teardown ───────────────────────────────────────────────────────────────
 
 for (const c of cleanups) {

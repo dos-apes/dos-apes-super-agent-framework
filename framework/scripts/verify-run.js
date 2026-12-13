@@ -135,13 +135,27 @@ function loadChecks(invokingRoot, projectRoot) {
     if (typeof def.command !== "string" || def.command.trim() === "") {
       throw new Error(`${CONFIG_REL}: check "${name}" needs a non-empty command string`);
     }
-    checks.set(name, { level: def.level, command: def.command });
+    // Declared retries (M-0021 F): 0, 1 or 2 extra attempts after a failure.
+    // For a check whose environment can fail to start (a simulator, an
+    // emulator), not for a test that sometimes fails.
+    let retries = 0;
+    if (Object.prototype.hasOwnProperty.call(def, "retries")) {
+      if (!Number.isInteger(def.retries) || def.retries < 0 || def.retries > MAX_RETRIES) {
+        throw new Error(
+          `${CONFIG_REL}: check "${name}" has retries ${JSON.stringify(def.retries)}; it must be 0, 1 or 2 (the number of extra attempts after a failure)`
+        );
+      }
+      retries = def.retries;
+    }
+    checks.set(name, { level: def.level, command: def.command, retries });
   }
   if (checks.size === 0) {
     throw new Error(`${CONFIG_REL}: no checks defined`);
   }
   return { file, checks };
 }
+
+const MAX_RETRIES = 2;
 
 // ─── Output file ────────────────────────────────────────────────────────────
 
@@ -271,7 +285,7 @@ async function main() {
   if (arg === "--list") {
     for (const name of names) {
       const c = config.checks.get(name);
-      process.stdout.write(`${name}\t${c.level}\t${c.command}\n`);
+      process.stdout.write(`${name}\t${c.level}\t${c.command}${c.retries > 0 ? `\tretries=${c.retries}` : ""}\n`);
     }
     return 0;
   }
@@ -295,6 +309,30 @@ async function main() {
   const env = { ...process.env };
   delete env.DOS_APES_VERIFY_HANDOFF;
 
+  // One run, or with declared retries up to `allowed` runs: each attempt is
+  // a run of its own, with its own output file and its own entry. The first
+  // pass ends it; a failed attempt stays in the log.
+  const allowed = check.retries + 1;
+  let exitCode = 1;
+  for (let attempt = 1; attempt <= allowed; attempt++) {
+    exitCode = await runAttempt({ arg, check, mission, invokingRoot, env, attempt, allowed });
+    if (allowed === 1) break;
+    if (exitCode === 0) {
+      say(`${arg}: passed on attempt ${attempt} of ${allowed}`);
+      break;
+    }
+    say(
+      `${arg}: attempt ${attempt} of ${allowed} failed (exit ${exitCode})` +
+        (attempt < allowed ? ` — running it again (${CONFIG_REL} declares retries: ${check.retries})` : " — no attempts left")
+    );
+  }
+  return exitCode;
+}
+
+// One run of the check. With a mission: output file and entry. → exit code.
+async function runAttempt({ arg, check, mission, invokingRoot, env: baseEnv, attempt, allowed }) {
+  const env = { ...baseEnv };
+  const nth = allowed > 1 ? ` (attempt ${attempt} of ${allowed})` : "";
   if (!mission) {
     return runCommand(check.command, invokingRoot, env, null);
   }
@@ -340,9 +378,9 @@ async function main() {
     if (typeof reported.level === "string") details.reported_level = reported.level;
   }
   const summary =
-    reported && typeof reported.summary === "string" && reported.summary !== ""
+    (reported && typeof reported.summary === "string" && reported.summary !== ""
       ? reported.summary
-      : `${arg}: ${check.command} exited ${exitCode}`;
+      : `${arg}: ${check.command} exited ${exitCode}`) + nth;
 
   let outputSha = null;
   try {
@@ -351,6 +389,20 @@ async function main() {
     say(`could not hash ${out.rel}: ${err.message}`);
   }
 
+  const extra = {
+    check: arg,
+    command: check.command,
+    exit_code: exitCode,
+    started_at: startedAt.toISOString(),
+    ended_at: endedAt.toISOString(),
+    output_path: out.rel,
+    output_sha256: outputSha,
+  };
+  // Only a check that declares retries records which attempt this was.
+  if (allowed > 1) {
+    extra.attempt = attempt;
+    extra.attempts_allowed = allowed;
+  }
   const record = reviewTarget.buildVerificationRecord({
     level: check.level,
     outcome,
@@ -358,20 +410,12 @@ async function main() {
     details,
     durationMs: endedAt.getTime() - startedAt.getTime(),
     source: "runner",
-    extra: {
-      check: arg,
-      command: check.command,
-      exit_code: exitCode,
-      started_at: startedAt.toISOString(),
-      ended_at: endedAt.toISOString(),
-      output_path: out.rel,
-      output_sha256: outputSha,
-    },
+    extra,
   });
 
   try {
     reviewTarget.appendVerificationRecord(mission, record);
-    say(`${check.level} ${arg}: ${outcome} (exit ${exitCode}) — entry written for ${mission.id}, output in ${out.rel}`);
+    say(`${check.level} ${arg}: ${outcome} (exit ${exitCode})${nth} — entry written for ${mission.id}, output in ${out.rel}`);
   } catch (err) {
     say(`could not append to ${reviewTarget.verificationLogPath(mission)}: ${err.message}`);
   }
