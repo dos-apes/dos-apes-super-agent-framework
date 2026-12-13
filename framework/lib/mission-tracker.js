@@ -244,16 +244,16 @@ class MissionTracker {
     if (top.spawn) return { ok: false, why: "git could not be run" };
     if (!top.ok || !top.stdout.trim()) return { ok: false, why: "not inside a git repository" };
 
+    // Where the missions root is inside the repository, as git says it
+    // (--show-prefix). Comparing two absolute paths instead goes wrong when
+    // they name one directory two ways: a Windows 8.3 short name
+    // (C:\Users\RUNNER~1\...), a symlinked temp directory, a different case.
     // Every later git call runs from the top of the checkout: ls-tree reads
     // paths relative to its working directory.
-    let rel;
-    let topReal;
-    try {
-      topReal = fs.realpathSync(top.stdout.trim());
-      rel = path.relative(topReal, path.join(fs.realpathSync(dir), ...tail)).split(path.sep).join("/");
-    } catch (_) {
-      return { ok: false, why: "the missions root could not be placed inside the repository" };
-    }
+    const topReal = top.stdout.trim();
+    const prefix = run(dir, ["rev-parse", "--show-prefix"]);
+    if (!prefix.ok) return { ok: false, why: "the missions root could not be placed inside the repository" };
+    const rel = [...prefix.stdout.trim().split("/"), ...tail].filter(Boolean).join("/");
     if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
       return { ok: false, why: "the missions root is not inside the repository" };
     }

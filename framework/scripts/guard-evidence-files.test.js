@@ -121,6 +121,32 @@ for (const target of BLOCKED) {
   });
 }
 
+// An earlier packet kept after a rejection (M-0021 D) is evidence too.
+const EARLIER_PACKETS = [
+  ".planning/missions/review/M-0001/evidence/attempt-1/summary.md",
+  ".planning/missions/review/M-0001/evidence/attempt-2/diff.patch",
+  ".planning/missions/doing/M-0001/evidence/attempt-1/verification-status.json",
+  ".planning/missions/review/M-0001/evidence/Attempt-1/summary.md",
+  ".planning/missions/review/M-0001/evidence/attempt-1",
+  "_planning/missions/review/M-0021/evidence/attempt-1/new-file.md",
+];
+for (const target of EARLIER_PACKETS) {
+  test(`blocked, earlier packet: ${JSON.stringify(target)}`, () => {
+    const r = claude(target);
+    assert.strictEqual(r.status, 2, `exit ${r.status}`);
+    assert.ok(/earlier packet/.test(r.stderr) && /evidence-packet\.js/.test(r.stderr), r.stderr);
+  });
+}
+for (const target of [
+  ".planning/missions/review/M-0001/evidence/summary.md",
+  ".planning/missions/review/M-0001/evidence/attempt-notes.md",
+  "src/evidence/attempt-1/x.js",
+]) {
+  test(`allowed, not an earlier packet: ${JSON.stringify(target)}`, () => {
+    assert.strictEqual(claude(target).status, 0);
+  });
+}
+
 test("blocked for Edit as well as Write", () => {
   assert.strictEqual(claude(BLOCKED[0], "Edit").status, 2);
 });

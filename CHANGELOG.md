@@ -95,6 +95,8 @@ anything is written.
   `evidence-packet.js generate` moves the earlier packet to
   `review/<id>/evidence/attempt-<n>/`; the new `summary.md` has an
   **Attempt** line and links each earlier packet.
+  `guard-evidence-files.sh` denies the file tools on
+  `evidence/attempt-<n>/`.
 - **`--dry-run`** on the installer: prints the hook upgrade and writes
   nothing. It previews the hook upgrade only.
 - **Declared retries.** A check may set `"retries": 1` or `2`. Each attempt

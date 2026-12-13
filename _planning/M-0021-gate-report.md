@@ -18,7 +18,8 @@ Not merged, not tagged, not published.
 | E | `863a643` | Upgrade framework hooks in place on re-install |
 | F | `8d0b2f5` | Let a verification check declare up to two retries |
 | G + P | `82b31d5` | Document 4.5.0 and bump the version |
-| P | (this commit) | Move M-0021 to review and file the gate report |
+| P | `a672677` | Move M-0021 to review and file the gate report |
+| C, D, E (fixes, after the first push) | (this commit) | Guard earlier packets; place the missions root by git; fix two test defects |
 
 Part A has three commits: two fixes followed security reviews of the cleanup
 commands (Flagged, items 1 and 2). Part G changed no code, so it has no
@@ -35,9 +36,10 @@ commit of its own; its README text is in `82b31d5`.
 
 ## Tests
 
-`npm test` on `82b31d5`, the last commit that changes code: **exit 0, 1528
-passed, 0 failed** (Windows 11, Node 24.19). The commit after it changes only
-`_planning/`.
+`npm test` on `82b31d5`: **exit 0, 1528 passed, 0 failed** (Windows 11, Node
+24.19). The fix commit after the first push changes code again; its result
+is CI's, on the pull request (see the PR's checks), plus the local runs
+named in Flagged, items 14 and 15.
 
 New suites, all wired into `npm test`:
 
@@ -250,5 +252,30 @@ clean worktree; duplicate numbers now stop the tracker.
     package has 114 (108 before this mission). The heading was corrected;
     the tree under it was extended only for the new `lib/` files and was
     not otherwise audited.
-14. **The github MCP server failed to connect** in this session; `gh` was
+14. **Earlier packets are guarded, by the hook only.** A security review
+    after the first push noted that `evidence/attempt-<n>/` was kept but
+    not protected. `guard-evidence-files.sh` now denies the file tools
+    there on both runtimes (9 tests, red first: 57 passed, 6 failed; then
+    63 passed). Not done: `deny` rules in `framework/settings.json` for the
+    same paths, and a check of each attempt against the committed packet
+    before it is moved. The guard does not stop a shell; the committed
+    packet in git is the record.
+15. **The first CI run on the pull request failed; three fixes followed.**
+    (a) Windows, both Node versions: `mission-numbers.test.js` 17 passed, 8
+    failed. The runner's temp directory is reached through an 8.3 short
+    name (`RUNNER~1`); the tracker compared that path with git's long one
+    and concluded "the missions root is not inside the repository". The
+    location is now taken from `git rev-parse --show-prefix`. Checked
+    locally by running the new suites with `TEMP` set to a short-name path:
+    all pass. The failing state was not reproduced locally before the fix.
+    Because `npm test` stops at the first failing suite, the suites after
+    it had not run on Windows CI in that first run.
+    (b) ubuntu, Node 22: one `hook-upgrade.test.js` assertion compared a
+    file time to the millisecond and met a rounding difference of 0.001 ms.
+    The two such assertions now allow for rounding. A test defect, not a
+    code defect.
+    (c) CodeQL: one alert, `js/incomplete-sanitization`, in a test file
+    (`bin/hook-upgrade.test.js`), where a version string was escaped for a
+    regular expression. The test now compares strings.
+16. **The github MCP server failed to connect** in this session; `gh` was
     used instead.

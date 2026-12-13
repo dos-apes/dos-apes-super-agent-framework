@@ -368,7 +368,7 @@ Take the number from `create`. A hand-written file with a number chosen by eye i
 
 ### Resubmitting after a rejection
 
-A mission sent back from review (`review → doing`) is fixed and submitted again the usual way: fix, verify, `evidence-packet.js generate <id> --strict`, move to review. The packet of the earlier submission is kept, whole and unchanged, in `review/<id>/evidence/attempt-1/` (then `attempt-2/`, and so on); the new packet is written beside it. The new `summary.md` says which attempt it is and links each earlier one.
+A mission sent back from review (`review → doing`) is fixed and submitted again the usual way: fix, verify, `evidence-packet.js generate <id> --strict`, move to review. The packet of the earlier submission is kept, whole and unchanged, in `review/<id>/evidence/attempt-1/` (then `attempt-2/`, and so on); the new packet is written beside it. The new `summary.md` says which attempt it is and links each earlier one. The file tools are denied on `evidence/attempt-<n>/` by `scripts/guard-evidence-files.sh` on both runtimes; like the other evidence guards this stops hand-edits, not a shell, and the committed packet in git history is the record to compare against.
 
 ### Delivering a mission
 

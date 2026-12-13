@@ -106,8 +106,8 @@ for (const era of ["4.2.1", "4.3.0", "4.4.0"]) {
     assert.deepStrictEqual(agyHandlers(read(dir, ".agents/hooks.json")), agyHandlers(FRESH_AGY));
     assert.strictEqual(read(dir, ".agents/hooks.json"), FRESH_AGY);
     // 4.5.0 changed no hook: a 4.4.0 file is already this version's.
-    const expected = era === "4.4.0" ? /up to date/ : new RegExp(`upgraded from (4\\.2\\.0 / )?${era.replace(/\./g, "\\.")}`);
-    assert.ok(expected.test(out), out);
+    if (era === "4.4.0") assert.ok(/up to date/.test(out), out);
+    else assert.ok(out.includes(`upgraded from ${era} to `) || out.includes(`upgraded from 4.2.0 / ${era} to `), out);
   });
 }
 
@@ -166,7 +166,7 @@ test("a hooks.json that is already this version's is not rewritten", () => {
   fs.utimesSync(file, old, old);
   const out = install(dir, ["--runtime", "agy"]);
   assert.strictEqual(read(dir, ".agents/hooks.json"), FRESH_AGY);
-  assert.strictEqual(fs.statSync(file).mtimeMs, old.getTime());
+  assert.ok(Math.abs(fs.statSync(file).mtimeMs - old.getTime()) < 2000, "the file was written again");
   assert.ok(/up to date/.test(out), out);
 });
 
@@ -293,7 +293,7 @@ test("a settings.json already at this version is not rewritten", () => {
   fs.utimesSync(file, old, old);
   install(dir, []);
   assert.strictEqual(fs.readFileSync(file, "utf8"), before);
-  assert.strictEqual(fs.statSync(file).mtimeMs, old.getTime());
+  assert.ok(Math.abs(fs.statSync(file).mtimeMs - old.getTime()) < 2000, "the file was written again");
 });
 
 test("--dry-run on a claude install prints the upgrade and writes nothing", () => {
