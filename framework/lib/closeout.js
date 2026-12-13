@@ -20,6 +20,14 @@
 //      removed. Their output goes to `log`. A failing command is recorded
 //      and the next one still runs.
 //
+//      Which list runs: the one COMMITTED on the integration branch, read
+//      through git, never the file in the work tree. These strings are run
+//      by a shell, so only a list that was merged (project-config.json is an
+//      always-escalate path: a person saw the change) is run. A list that
+//      exists only as an uncommitted edit, or only on another branch, is
+//      reported and not run. When the integration branch does not resolve,
+//      nothing is run.
+//
 // Nothing here throws for a failed step: the mission is already done, and a
 // closeout problem is a thing to report, not a reason to undo the move.
 // The framework ships no cleanup command and deletes nothing outside the
@@ -28,7 +36,8 @@
 // Exports:
 //   closeout({ projectRoot, id, frontmatter, cwd, log })
 //       → { worktree: { action, path, reason, command, size_bytes },
-//           cleanup: [{ command, ok, exit, error }], cleanup_error }
+//           cleanup: [{ command, ok, exit, error }], cleanup_error,
+//           cleanup_note }
 //     action is "removed" | "kept" | "absent".
 //   worktreeStep(...)  cleanupStep(...)   the two steps on their own
 //
@@ -124,17 +133,56 @@ function worktreeStep({ projectRoot, id, frontmatter, cwd = process.cwd() }) {
   return { action: "removed", path: rel, reason: "merge recorded, clean, HEAD is the recorded branch tip", command: null };
 }
 
-function cleanupStep({ projectRoot, log = () => {} }) {
-  let commands;
+// The cleanup_commands committed on the integration branch.
+// → { commands, ref } | { commands: [], note } ; throws on a malformed list.
+function committedCleanupCommands(projectRoot) {
+  const integration = projectConfig.resolveIntegrationRef(projectRoot); // throws on an unsafe name
+  if (!integration) {
+    return {
+      commands: [],
+      note: `the integration branch "${projectConfig.getIntegrationBranch(projectRoot)}" does not resolve, so no committed cleanup_commands could be read`,
+    };
+  }
+  const shown = git(projectRoot, ["show", `${integration.ref}:${projectConfig.PROJECT_CONFIG_REL_PATH}`]);
+  let committed = {};
+  if (shown.ok) {
+    try {
+      committed = JSON.parse(shown.stdout.replace(/^\uFEFF/, ""));
+    } catch (_) {
+      committed = {};
+    }
+  }
+  const commands = projectConfig.cleanupCommandsOf(committed);
+  let working = [];
   try {
-    commands = projectConfig.getCleanupCommands(projectRoot);
+    working = projectConfig.getCleanupCommands(projectRoot);
+  } catch (_) {
+    working = null;
+  }
+  const differs = working === null || JSON.stringify(working) !== JSON.stringify(commands);
+  return {
+    commands,
+    ref: integration.ref,
+    note: differs
+      ? `cleanup_commands in the work tree's ${projectConfig.PROJECT_CONFIG_REL_PATH} differ from the list committed on ` +
+        `${integration.ref}; only the committed list is run (${commands.length} command${commands.length === 1 ? "" : "s"})`
+      : "",
+  };
+}
+
+function cleanupStep({ projectRoot, log = () => {} }) {
+  let source;
+  try {
+    source = committedCleanupCommands(projectRoot);
   } catch (err) {
     log(`closeout: ${err.message} — no cleanup command was run`);
     return { cleanup: [], cleanup_error: err.message };
   }
+  if (source.note) log(`closeout: ${source.note}`);
+  const commands = source.commands;
   const results = [];
   for (const command of commands) {
-    log(`closeout: running cleanup command: ${command}`);
+    log(`closeout: running cleanup command (committed on ${source.ref}): ${command}`);
     const r = spawnSync(command, {
       cwd: projectRoot, shell: true, encoding: "utf8", windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"], timeout: CLEANUP_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024,
@@ -149,7 +197,9 @@ function cleanupStep({ projectRoot, log = () => {} }) {
     }
     results.push(entry);
   }
-  return { cleanup: results };
+  const out = { cleanup: results };
+  if (source.note) out.cleanup_note = source.note;
+  return out;
 }
 
 function closeout({ projectRoot, id, frontmatter, cwd = process.cwd(), log = () => {} }) {

@@ -23,6 +23,7 @@
 //   getMinFreeGb(root)             → number of GB (default 5). A key that is
 //                                  present must be a finite number >= 0;
 //                                  anything else throws INVALID_MIN_FREE_GB.
+//   cleanupCommandsOf(config)      the same, for a parsed config object
 //   getCleanupCommands(root)       → [string] (default []). A key that is
 //                                  present must be an array of non-empty
 //                                  strings; anything else throws
@@ -213,7 +214,12 @@ function getMinFreeGb(root) {
 }
 
 function getCleanupCommands(root) {
-  const config = readProjectConfig(root);
+  return cleanupCommandsOf(readProjectConfig(root));
+}
+
+// The cleanup_commands of an already parsed config object. Same rules.
+function cleanupCommandsOf(config) {
+  if (config === null || typeof config !== "object" || Array.isArray(config)) return [];
   if (!Object.prototype.hasOwnProperty.call(config, "cleanup_commands")) return [];
   const value = config.cleanup_commands;
   const ok = Array.isArray(value) && value.every((c) => typeof c === "string" && c.trim() !== "");
@@ -233,6 +239,7 @@ module.exports = {
   readProjectConfig,
   getMinFreeGb,
   getCleanupCommands,
+  cleanupCommandsOf,
   DEFAULT_INTEGRATION_BRANCH,
   INTEGRATION_BRANCH_RE,
   readIntegrationBranch,

@@ -416,6 +416,41 @@ group("closeout: cleanup_commands", () => {
     assert.deepStrictEqual(res.json.closeout.cleanup, []);
   });
 
+  test("a list that is only an uncommitted edit is not run, and the brief says why", () => {
+    const proj = merged();
+    recordMerge(proj);
+    writeConfig(proj, { cleanup_commands: [touch("uncommitted.txt")] });
+    const res = moveDone(proj);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.deepStrictEqual(res.json.closeout.cleanup, []);
+    assert.ok(!fs.existsSync(path.join(proj.root, "uncommitted.txt")), "an uncommitted command was run");
+    assert.ok(/only the committed list is run/.test(res.stderr), res.stderr);
+  });
+
+  test("an uncommitted edit does not replace the committed list: the committed one runs", () => {
+    const proj = merged();
+    writeConfig(proj, { cleanup_commands: [touch("committed.txt")] });
+    h.commitAll(proj.root, "cleanup commands");
+    recordMerge(proj);
+    writeConfig(proj, { cleanup_commands: [touch("swapped.txt")] });
+    const res = moveDone(proj);
+    assert.deepStrictEqual(res.json.closeout.cleanup.map((c) => c.ok), [true], h.describe(res));
+    assert.ok(fs.existsSync(path.join(proj.root, "committed.txt")));
+    assert.ok(!fs.existsSync(path.join(proj.root, "swapped.txt")));
+  });
+
+  test("a list committed only on another branch is not run", () => {
+    const proj = merged();
+    recordMerge(proj);
+    h.git(proj.root, "checkout", "-q", "-b", "side");
+    writeConfig(proj, { cleanup_commands: [touch("side.txt")] });
+    h.commitAll(proj.root, "cleanup commands on a side branch");
+    const res = moveDone(proj);
+    assert.strictEqual(res.status, 0, h.describe(res));
+    assert.deepStrictEqual(res.json.closeout.cleanup, []);
+    assert.ok(!fs.existsSync(path.join(proj.root, "side.txt")));
+  });
+
   test("none configured: none run, and the framework's template ships none", () => {
     const proj = merged();
     recordMerge(proj);
