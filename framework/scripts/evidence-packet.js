@@ -1230,4 +1230,8 @@ if (require.main === module) {
   }
 }
 
-module.exports = { evidenceCaps, planEvidenceCopies, listEvidenceFiles };
+module.exports = {
+  evidenceCaps, planEvidenceCopies, listEvidenceFiles,
+  // The rules that decide a level's result, shared with lib/resume.js.
+  markEntries, latestByLevel, rowCounts, configuredChecks, findCodexReview,
+};

@@ -796,6 +796,8 @@ group("installer — runtimes (M-0017 D)", () => {
     "lib/disk.js",
     "lib/closeout.js",
     "scripts/check-disk.js",
+    // M-0021 B: the resume brief.
+    "lib/resume.js",
     "lib/review-findings.js",
     "lib/review-policy.js",
     "scripts/escalation-check.js",

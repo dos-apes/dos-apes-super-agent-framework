@@ -84,6 +84,12 @@
 //                                   neither can be passed.
 //   record-merge <id> --none --reason "<text>"
 //                                   record that the mission closed without a merge
+//   resume-brief <id>               where an interrupted mission stands and which
+//                                   apes-build mission-mode step to continue
+//                                   from (lib/resume.js). Read-only. The JSON
+//                                   object goes to stdout and a readable summary
+//                                   to stderr. Exit 2 when the mission does not
+//                                   exist, 3 when it is not in doing/ or review/.
 //   deps <id>                       { id, unmet, cycle } — unmet deps + cycle paths
 //   active                          { active: <id> | null } from .planning/active-mission
 //   set-active <id>                 write .planning/active-mission
@@ -607,6 +613,29 @@ function cmdAdjudicate(args) {
   return EXIT_OK;
 }
 
+// Thin verb over lib/resume.js (M-0021 B1). Read-only.
+function cmdResumeBrief(args) {
+  const { positional, flags } = parseArgs(args);
+  const id = positional[0];
+  if (!id) die(EXIT_INVALID_INPUT, "resume-brief: mission ID is required");
+  requireValidIdFor("resume-brief", id);
+  if (positional.length > 1) die(EXIT_INVALID_INPUT, `resume-brief: unexpected argument "${positional[1]}"`);
+  if (Object.keys(flags).length > 0) {
+    die(EXIT_INVALID_INPUT, `resume-brief: unsupported flag --${Object.keys(flags)[0]} — the verb takes a mission ID and nothing else`);
+  }
+  if (!findRepoRoot(process.cwd())) die(EXIT_INVALID_INPUT, "not inside a git repository");
+  const resume = require("../lib/resume.js");
+  const result = resume.resumeBrief({ id, cwd: process.cwd(), env: process.env });
+  if (!result.found) die(EXIT_NOT_FOUND, `resume-brief: mission ${id} not found`);
+  if (!result.resumable) {
+    die(EXIT_PRECONDITION,
+      `resume-brief: mission ${id} is in ${result.state} — only a mission in doing/ or review/ can be resumed`);
+  }
+  process.stderr.write(resume.renderBrief(result.brief).join("\n") + "\n");
+  emit(result.brief);
+  return EXIT_OK;
+}
+
 function cmdDeps(args) {
   const { positional } = parseArgs(args);
   const id = positional[0];
@@ -716,6 +745,7 @@ const VERBS = {
   "update":          cmdUpdate,
   "record-merge":    cmdRecordMerge,
   "adjudicate":      cmdAdjudicate,
+  "resume-brief":    cmdResumeBrief,
   "deps":            cmdDeps,
   "active":          cmdActive,
   "set-active":      cmdSetActive,
@@ -745,6 +775,8 @@ function usage() {
     "                                  record a human's acceptance of a partial-success review.",
     "                                  A person's verb: do not use it to record a delegate's ruling",
     "                                  (scripts/adjudicate-delegate.js writes that record itself)",
+    "  resume-brief <id>               where an interrupted mission stands and the step to",
+    "                                  continue from (read-only; JSON on stdout, summary on stderr)",
     "  deps <id>                       dependencies, unmet deps, cycles",
     "  active                          read .planning/active-mission",
     "  set-active <id>                 write .planning/active-mission",

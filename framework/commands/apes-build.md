@@ -10,6 +10,7 @@ allowed-tools: Read, Edit, Write, Grep, Glob, EnterWorktree, TaskCreate, TaskUpd
 ```bash
 /apes-build                                  # Pick the highest-priority unblocked mission and build it
 /apes-build --mission M-0001                 # Build one specific mission
+/apes-build --mission M-0001 --resume        # Continue a mission that was interrupted mid-build
 /apes-build --prd requirements.md --ralph    # Generate missions from a PRD, then build them in priority order
 /apes-build --idea "..." --ralph             # Same, from a one-line idea
 ```
@@ -17,6 +18,7 @@ allowed-tools: Read, Edit, Write, Grep, Glob, EnterWorktree, TaskCreate, TaskUpd
 ## Arguments
 
 - `--mission <M-NNNN>` — Build a specific mission. Mutually exclusive with `--prd` and `--idea`.
+- `--resume` — Only with `--mission`. Continue a mission that is already in `doing/` or `review/` from where it stopped (a crash, a full disk, a closed session). See [Step R](#step-r--resume-an-interrupted-mission---resume).
 - `--prd <file>` — Generate missions from a PRD, then (with `--ralph`) build them in priority order.
 - `--idea "<text>"` — Generate missions from a one-line idea, then (with `--ralph`) build them.
 - `--ralph` — After mission generation, iterate through the generated missions. Without `--ralph` the command stops after generating missions to `todo/` so a human can review them first.
@@ -29,6 +31,7 @@ allowed-tools: Read, Edit, Write, Grep, Glob, EnterWorktree, TaskCreate, TaskUpd
 |--------------------------------|-------------------------------------------------------------------------------------------|
 | (none)                         | Pick highest-priority unblocked mission from `todo/`, build it. Refuse if `todo/` is empty. |
 | `--mission M-NNNN`             | Build that mission. Refuse if mission is missing, already in `doing`/`review`, or has unmet deps. |
+| `--mission M-NNNN --resume`    | Continue that mission from the step `resume-brief` names. Refuse if the mission is missing or is not in `doing`/`review`. Never combined with `--fresh`. |
 | `--prd file.md`                | Generate missions to `todo/` from the PRD. Stop. Human reviews; runs `/apes-build` later. |
 | `--prd file.md --ralph`        | Generate missions, then build them sequentially in priority order until `todo/` is drained or a mission fails. |
 | `--idea "..."`                 | Same as `--prd` but with a one-line input.                                                |
@@ -69,6 +72,62 @@ of truth for what work exists and where it lives. The `.planning/active-mission`
 file (single line, `M-NNNN`) marks which mission this session is currently
 executing — verification scripts read it to log to the right place.
 
+### Step R — Resume an interrupted mission (`--resume`)
+
+Only when `--mission <id> --resume` was given. It replaces Steps 1 to 3: the
+mission is already in `doing/` or `review/`, and its branch and usually its
+worktree already exist. `--resume` without `--mission`, or with `--fresh`,
+`--prd` or `--idea`, is an error: say so and stop.
+
+Run the brief first, and show its summary to the user before doing anything
+else:
+
+```bash
+node scripts/mission-cli.js resume-brief "$MISSION_ARG"
+```
+
+The command is read-only. It prints one JSON object on stdout and a readable
+summary on stderr: the mission's state and file, the worktree and whether it
+exists, the branch with its HEAD, upstream and ahead/behind counts, the
+uncommitted and untracked files, the last workpad entries, the latest
+verified result per level and the required levels that still lack a verified
+pass, the `codex` block, the delivery check, the disk check, and `next_step`.
+Exit 2 means the mission does not exist; exit 3 means it is not in `doing/`
+or `review/` (a mission in `todo/` is started without `--resume`). In both
+cases print the message and stop.
+
+Then continue from `next_step.step`, doing what `next_step.actions` lists:
+
+| `next_step.step` | Continue at                                                                 |
+|------------------|-----------------------------------------------------------------------------|
+| `3`              | Step 3 (check disk space, create the worktree on the existing branch), then Step 4. |
+| `4`              | Step 4: mark the mission active, enter the existing worktree, finish the work, run the checks. |
+| `4.5`            | Step 4.5: the L8 review loop.                                               |
+| `5`              | Step 5: in `doing`, generate the packet and submit; in `review`, deliver the work (push, pull request, `check-delivery.js`). |
+| `none`           | The mission is in review and delivered. Report the brief and stop.          |
+| `stop`           | The facts do not fit a rule. Report the brief and stop.                     |
+
+Rules for a resumed mission. They hold for the whole run:
+
+- **Never discard, stash away or reset uncommitted work.** No `git stash`,
+  `git reset --hard`, `git checkout -- <file>`, `git restore` or `git clean`
+  in the mission's worktree. The files listed under `uncommitted` and
+  `untracked` are the interrupted session's work: read them, then continue
+  from them. Commit them on the mission branch once they are coherent.
+- **Never re-create a worktree that exists.** When `worktree.exists` is true,
+  enter it. Do not remove it and do not run `mission-worktree.js create`.
+- **Re-run a check instead of trusting a result that predates the uncommitted
+  changes.** Every level in `verification.predates_uncommitted` is run again
+  through `node scripts/verify-run.js <check>`. After you change a file, run
+  again the checks that cover it, whatever the log says.
+- **If the brief and the tree disagree in a way these rules do not cover,
+  stop and report.** Examples: the worktree is on another branch, the branch
+  is behind its upstream, files changed in a mission that is already in
+  review. Say what you found and wait for the owner; do not pick a side.
+
+Append a workpad entry that says the mission was resumed and from which
+step, then go on.
+
 ### Step 1 — Resolve the target mission
 
 Mission lookup, dependency resolution, and FSM checks all go through
@@ -91,7 +150,7 @@ if [ -n "$MISSION_ARG" ]; then
 
   case "$CURRENT_STATE" in
     doing|review)
-      echo "apes-build: mission $TARGET is already in $CURRENT_STATE; inspect with /apes-mission show or /apes-status" >&2
+      echo "apes-build: mission $TARGET is already in $CURRENT_STATE; to continue it run /apes-build --mission $TARGET --resume (inspect with /apes-mission show or /apes-status)" >&2
       exit 1
       ;;
     done|canceled)
@@ -449,7 +508,9 @@ Specific failure messages, all exit non-zero:
 | Condition                                              | Message                                                        | Cleanup                                  |
 |--------------------------------------------------------|----------------------------------------------------------------|------------------------------------------|
 | `--mission` ID does not match any mission file         | `apes-build: mission <id> not found`                           | active-mission untouched (was never set) |
-| Mission already in `doing/` or `review/`               | `apes-build: mission <id> is already in <state>`               | unchanged                                |
+| Mission already in `doing/` or `review/`, no `--resume` | `apes-build: mission <id> is already in <state>; to continue it run /apes-build --mission <id> --resume` | unchanged                                |
+| `--resume` on a mission not in `doing/` or `review/`   | what `resume-brief` printed (exit 3)                           | unchanged                                |
+| `--resume` and `next_step.step` is `stop`              | `apes-build: mission <id> cannot be resumed by rule — needs the owner`, with the brief | unchanged; nothing was modified          |
 | Mission in `done/` or `canceled/`                      | `apes-build: mission <id> is in <state>; immutable`            | unchanged                                |
 | Unmet dependencies                                     | `apes-build: mission <id> blocked by: M-XXXX, M-YYYY`          | unchanged                                |
 | Not enough free disk space (`check-disk.js` exit 3)     | `apes-build: not enough free disk space for mission <id>`, followed by what `check-disk.js` printed | mission stays in `doing/`, no worktree created; active-mission untouched (was never set) |
@@ -465,8 +526,9 @@ When a run aborts mid-flight, the user can recover by:
    blockers remain.
 2. Inspecting `.planning/missions/doing/<id>/verification.jsonl` for the
    most recent failures.
-3. Either fixing the issue and re-running `/apes-build --mission <id>`,
-   or transitioning the mission to `canceled/` via
+3. Either fixing the issue and running `/apes-build --mission <id> --resume`,
+   which continues from the step `resume-brief` names and keeps the
+   uncommitted work, or transitioning the mission to `canceled/` via
    `/apes-mission move <id> canceled`.
 
 ---
