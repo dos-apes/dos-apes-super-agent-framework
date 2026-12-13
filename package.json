@@ -9,7 +9,7 @@
   "scripts": {
     "test": "npm run test:lib && npm run test:cli",
     "test:lib": "node framework/lib/mission-parser.test.js && node framework/lib/mission-tracker.test.js && node framework/lib/mission-numbers.test.js && node framework/lib/merge-provenance.test.js && node framework/scripts/integration-branch.test.js && node framework/scripts/review-target.test.js && node framework/scripts/codex-review.test.js && node framework/scripts/codex-review-hardening.test.js && node framework/scripts/codex-review-providers.test.js && node framework/scripts/codex-review-contract.test.js && node framework/scripts/codex-review-loop.test.js && node framework/scripts/codex-review-paths.test.js && node framework/scripts/codex-review-findings.test.js && node framework/scripts/review-policy.test.js && node framework/scripts/check-delivery.test.js && node framework/scripts/check-disk.test.js && node framework/scripts/resume-brief.test.js && node framework/scripts/codex-review-cwd-equivalence.test.js && node framework/scripts/codex-config.test.js && node framework/scripts/evidence-packet.test.js && node framework/scripts/evidence-size.test.js && node framework/scripts/evidence-resubmit.test.js && node framework/scripts/verify-run.test.js && node framework/scripts/guard-evidence-files.test.js && node framework/scripts/run-hook.test.js && node framework/scripts/runtimes.test.js && node framework/scripts/runtime-hook-adapter.test.js && node framework/scripts/guard-forbidden-commands.test.js && node framework/scripts/guard-main-branch.test.js && node framework/scripts/allowed-tools-guard.test.js && node framework/scripts/claude-md-rules.test.js && node framework/scripts/repo-ci.test.js && node framework/scripts/mission-closeout.test.js && node framework/scripts/mission-cli-adjudicate.test.js && node tools/check-pack-eol.test.js",
-    "test:cli": "node bin/cli.test.js",
+    "test:cli": "node bin/cli.test.js && node bin/hook-upgrade.test.js",
     "prepublishOnly": "node tools/check-pack-eol.js"
   },
   "keywords": [
@@ -39,6 +39,8 @@
   },
   "files": [
     "bin/cli.js",
+    "bin/hook-upgrade.js",
+    "bin/hook-history.json",
     "framework/commands/",
     "framework/skills/",
     "framework/claude-desktop-skills/",

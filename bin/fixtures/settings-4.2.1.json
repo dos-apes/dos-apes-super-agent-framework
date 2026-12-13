@@ -1,0 +1,285 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo '🦍 Dos Apes session started. Branch: '$(git branch --show-current)'. Tasks:' && cat .planning/ROADMAP.md 2>/dev/null | head -5 || echo 'No roadmap yet'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash scripts/metrics-init.sh 2>/dev/null || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/run-hook.js --blocking scripts/guard-main-branch.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/run-hook.js --blocking scripts/guard-forbidden-commands.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/hook-format-and-stage.sh 2>/dev/null || true",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash scripts/hook-typecheck.sh 2>/dev/null || true",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash scripts/check-structure.sh 2>/dev/null || true",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash scripts/hook-test-related.sh 2>/dev/null || true",
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "bash scripts/track-modified-files.sh 2>/dev/null || true",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash scripts/metrics-update.sh 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "agent",
+            "prompt": "IMPORTANT: Your ENTIRE response must be a single JSON object — nothing else.\nNo text before it, no text after it, no markdown code fences, no explanation.\n\nValid responses (pick exactly one):\n  {\"ok\": true}\n  {\"ok\": false, \"reason\": \"description of issues\"}\n\nIf stop_hook_active is true in the hook input, respond: {\"ok\": true}\n\nSteps:\n1. Read .planning/.modified-files.txt — if it does not exist or is empty, respond: {\"ok\": true}\n   Do NOT read any other files until step 1 succeeds with content.\n2. Read .claude/skills/review.md for review guidelines.\n3. Review each modified file. Only flag issues with confidence >= 80.\n4. No issues >= 80: {\"ok\": true}\n5. Issues found: {\"ok\": false, \"reason\": \"Fix: [file:line - category (N) - desc] ...\"}\n\nCRITICAL: Output ONLY the JSON object. No prose. No markdown. No fences.",
+            "timeout": 180
+          }
+        ]
+      }
+    ]
+  },
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": [
+        "@playwright/mcp@latest",
+        "--headless"
+      ]
+    }
+  },
+  "permissions": {
+    "allow": [
+      "Skill(apes-board)",
+      "Skill(apes-board *)",
+      "Skill(apes-build)",
+      "Skill(apes-build *)",
+      "Skill(apes-codex-review)",
+      "Skill(apes-codex-review *)",
+      "Skill(apes-evidence)",
+      "Skill(apes-evidence *)",
+      "Skill(apes-feature)",
+      "Skill(apes-feature *)",
+      "Skill(apes-fix)",
+      "Skill(apes-fix *)",
+      "Skill(apes-gc)",
+      "Skill(apes-gc *)",
+      "Skill(apes-help)",
+      "Skill(apes-help *)",
+      "Skill(apes-map)",
+      "Skill(apes-map *)",
+      "Skill(apes-metrics)",
+      "Skill(apes-metrics *)",
+      "Skill(apes-mission)",
+      "Skill(apes-mission *)",
+      "Skill(apes-refactor)",
+      "Skill(apes-refactor *)",
+      "Skill(apes-security-scan)",
+      "Skill(apes-security-scan *)",
+      "Skill(apes-status)",
+      "Skill(apes-status *)",
+      "Skill(apes-test-a11y)",
+      "Skill(apes-test-a11y *)",
+      "Skill(apes-test-e2e)",
+      "Skill(apes-test-e2e *)",
+      "Skill(apes-test-visual)",
+      "Skill(apes-test-visual *)",
+      "Skill(apes-verify)",
+      "Skill(apes-verify *)",
+      "Skill(architecture)",
+      "Skill(backend)",
+      "Skill(browser-verification)",
+      "Skill(cross-model-review)",
+      "Skill(design-integration)",
+      "Skill(devops)",
+      "Skill(evidence-packets)",
+      "Skill(frontend)",
+      "Skill(missions)",
+      "Skill(observability)",
+      "Skill(orchestration)",
+      "Skill(product)",
+      "Skill(review)",
+      "Skill(testing)",
+      "Skill(worktrees)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git rev-parse *)",
+      "Bash(git describe *)",
+      "Bash(git branch)",
+      "Bash(git branch --show-current)",
+      "Bash(git branch -l *)",
+      "Bash(git branch -a)",
+      "Bash(git tag -l *)",
+      "Bash(git stash list)",
+      "Bash(git worktree list)",
+      "Bash(git merge-base *)",
+      "Bash(git config --get *)",
+      "Bash(git remote -v)",
+      "Bash(git fetch *)",
+      "Bash(rg *)",
+      "Bash(date *)",
+      "Bash(sort *)",
+      "Bash(uniq *)",
+      "Bash(tr *)",
+      "Bash(cut *)",
+      "Bash(mkdir *)",
+      "Bash(touch *)",
+      "Bash(cp *)",
+      "Bash(node scripts/mission-cli.js *)",
+      "Bash(node scripts/mission-worktree.js *)",
+      "Bash(node scripts/evidence-packet.js *)",
+      "Bash(node scripts/log-verification.js *)",
+      "Bash(node scripts/codex-check.js *)",
+      "Bash(node scripts/codex-review.js *)",
+      "Bash(node scripts/codex-review-loop.js *)",
+      "Bash(node scripts/json-field.js *)",
+      "Bash(node scripts/mission-next.js)",
+      "Bash(node scripts/mission-filter.js *)",
+      "Bash(node scripts/mission-dashboard.js)",
+      "Bash(node scripts/metrics-summary.js *)",
+      "Bash(node scripts/codex-envelope.js)",
+      "Bash(bash scripts/check-coverage.sh *)",
+      "Bash(bash scripts/check-secrets.sh *)",
+      "Bash(bash scripts/check-structure.sh *)",
+      "Bash(bash scripts/check-doc-drift.sh *)",
+      "Bash(bash scripts/check-task-gates.sh *)",
+      "Bash(npm run build)",
+      "Bash(npm run build *)",
+      "Bash(npm run dev)",
+      "Bash(npm run dev *)",
+      "Bash(npm run preview)",
+      "Bash(npm run preview *)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run typecheck *)",
+      "Bash(npm run lint)",
+      "Bash(npm run lint *)",
+      "Bash(npm run lint:fix)",
+      "Bash(npm run format)",
+      "Bash(npm run test:watch)",
+      "Bash(npm run test:e2e)",
+      "Bash(npm run test:e2e *)",
+      "Bash(npm run test:integration)",
+      "Bash(npm run test:integration *)",
+      "Bash(npm test *)",
+      "Bash(npm ci)",
+      "Bash(npm audit)",
+      "Bash(npm install *)",
+      "Bash(npx playwright *)",
+      "Bash(npx semgrep *)",
+      "Bash(tsc *)",
+      "Bash(tsx *)",
+      "Bash(vitest *)",
+      "Bash(jest *)",
+      "Bash(eslint *)",
+      "Bash(prettier *)",
+      "Bash(gitleaks *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git checkout -b *)",
+      "Bash(git switch -c *)",
+      "Bash(git merge *)",
+      "Bash(git pull)",
+      "Bash(git pull origin *)",
+      "Bash(git stash *)",
+      "Bash(git worktree add *)",
+      "Bash(git worktree prune)",
+      "Bash(git mv .planning/missions/*)",
+      "Bash(codex login)",
+      "Bash(codex --version)",
+      "Read",
+      "Edit",
+      "Write",
+      "Grep",
+      "Glob",
+      "EnterWorktree"
+    ],
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git branch -d *)",
+      "Bash(git branch -D *)",
+      "Bash(git switch main)",
+      "Bash(git tag -a *)",
+      "Bash(git tag -d *)",
+      "Bash(git reset --hard *)",
+      "Bash(git worktree remove *)",
+      "Bash(rm *)",
+      "Bash(npm audit fix *)"
+    ],
+    "deny": [
+      "Bash(npm publish)",
+      "Bash(npm publish *)",
+      "Bash(npm version)",
+      "Bash(npm version *)",
+      "Bash(npm dist-tag *)",
+      "Bash(npm unpublish *)",
+      "Bash(npm deprecate *)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push origin --delete *)",
+      "Bash(git push --delete *)",
+      "Bash(rm -rf /*)",
+      "Bash(rm -rf ~*)",
+      "Bash(rm -rf ..*)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Edit(.claude/settings.json)",
+      "Write(.claude/settings.json)"
+    ]
+  },
+  "env": {
+    "DOS_APES_FRAMEWORK": "true",
+    "DOS_APES_VERSION": "4.2.1",
+    "DOS_APES_GATE_SCRIPT": "scripts/check-task-gates.sh"
+  }
+}

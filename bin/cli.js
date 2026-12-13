@@ -8,6 +8,7 @@ const FRAMEWORK_DIR = path.join(__dirname, "..", "framework");
 const { version: VERSION } = require("../package.json");
 const runtimes = require("../framework/scripts/runtimes.js");
 const hookAdapter = require("../framework/scripts/runtime-hook-adapter.js");
+const hookUpgrade = require("./hook-upgrade.js");
 
 // ─── ANSI Colors ────────────────────────────────────────────────────────────
 
@@ -1170,6 +1171,86 @@ function installAntigravitySkills(agyDir, { agyOnly, frameworkDir = FRAMEWORK_DI
   return { skills: emitted.length, files };
 }
 
+// ─── Hook upgrade on re-install (M-0021 E) ──────────────────────────────────
+//
+// The rules are in bin/hook-upgrade.js. These two functions read the file,
+// print what the upgrade does, and write it unless `dryRun`. Both return true
+// when the file was (or, in a dry run, would be) changed.
+
+function hookHistory() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(__dirname, "hook-history.json"), "utf8"));
+  } catch (_) {
+    // Without the list nothing is recognised as the framework's, so nothing
+    // is replaced: the safe side.
+    return { versions: [], agy: { groups: [] }, claude: { handlers: [] } };
+  }
+}
+
+function printChangeLines(lines) {
+  for (const line of lines) print(`    ${c.dim}↳ ${line}${c.reset}`);
+}
+
+function upgradeAntigravityHooks({ hooksJsonPath, scope, scriptsDir, label, dryRun }) {
+  const text = fs.readFileSync(hooksJsonPath, "utf8");
+  const current = buildAntigravityHooksJson({ scope, hooksJsonPath, scriptsDir })[hookUpgrade.AGY_GROUP];
+  const res = hookUpgrade.upgradeAgyHooksText(text, { current, history: hookHistory() });
+  const would = dryRun ? "would be " : "";
+  switch (res.status) {
+    case "current":
+      printSkip("Antigravity hooks", `${label} — the "${hookUpgrade.AGY_GROUP}" group is up to date`);
+      return false;
+    case "invalid":
+      printWarn(`${label} could not be read as JSON (${res.reason}) — left alone. The guards are not installed for Antigravity until it is fixed.`);
+      return false;
+    case "edited":
+      printWarn(`${label}: the "${hookUpgrade.AGY_GROUP}" group was edited (it is not a group any release wrote) — left alone, not changed.`);
+      if (res.changes.length > 0) {
+        print(`    ${c.dim}This version's group differs from it as follows. Apply by hand, or delete the group and re-install:${c.reset}`);
+        printChangeLines(res.changes);
+      }
+      return false;
+    case "absent":
+      printWarn(`${label} has no "${hookUpgrade.AGY_GROUP}" group — left alone. The framework's guards are not installed for Antigravity in this file.`);
+      print(`    ${c.dim}↳ To get them: move the file aside, re-install, and copy your own groups back in.${c.reset}`);
+      return false;
+    default:
+      if (!dryRun) fs.writeFileSync(hooksJsonPath, res.text);
+      printStep("Antigravity hooks", `${label} — the "${hookUpgrade.AGY_GROUP}" group ${would}upgraded` +
+        `${res.from.length ? ` from ${res.from.join(" / ")}` : ""} to ${VERSION}; other groups are untouched`);
+      printChangeLines(res.changes);
+      return true;
+  }
+}
+
+function upgradeClaudeHooks({ settingsPath, label, dryRun }) {
+  const text = fs.readFileSync(settingsPath, "utf8");
+  const current = JSON.parse(fs.readFileSync(path.join(FRAMEWORK_DIR, "settings.json"), "utf8"));
+  const res = hookUpgrade.upgradeClaudeSettingsText(text, { current, history: hookHistory(), version: VERSION });
+  const would = dryRun ? "would be " : "";
+  if (res.status === "invalid") return false; // the settings step has already said so
+  if (res.status === "newer") {
+    printSkip("Hooks", `${label} was written by version ${res.from}, newer than this one (${VERSION}) — hooks left alone`);
+    return false;
+  }
+  if (res.status === "no-hooks") {
+    printSkip("Hooks", `${label} has no hooks section — none added`);
+    return false;
+  }
+  if (res.status === "upgraded") {
+    if (!dryRun) fs.writeFileSync(settingsPath, res.text);
+    printStep("Hooks", `${label} — framework hooks ${would}upgraded to ${VERSION}; permissions and your own hooks are untouched`);
+    printChangeLines(res.changes);
+  } else if (res.edited.length + res.notAdded.length === 0) {
+    printSkip("Hooks", `${label} — framework hooks are up to date`);
+  }
+  if (res.edited.length + res.notAdded.length > 0) {
+    printWarn(`${label}: ${res.edited.length + res.notAdded.length} framework hook(s) left as they are:`);
+    printChangeLines([...res.edited, ...res.notAdded]);
+  }
+  return res.status === "upgraded";
+}
+
 // ─── Main Install Flow ──────────────────────────────────────────────────────
 
 async function main() {
@@ -1186,6 +1267,7 @@ async function main() {
     version: args.includes("--version") || args.includes("-v"),
     noHooks: args.includes("--no-hooks"),
     noCi: args.includes("--no-ci"),
+    dryRun: args.includes("--dry-run"),
   };
 
   // ── Runtime flag ── validated before anything is printed or written.
@@ -1230,6 +1312,9 @@ ${c.bold}Flags:${c.reset}
   --runtime <list>  Agent runtime(s) to install for: claude (default), agy,
                     or both. A comma list works too: --runtime claude,agy
   --no-hooks        Skip hook scripts installation
+  --dry-run         Write nothing. Print what a re-install would change in
+                    the hooks already in place (.claude/settings.json,
+                    .agents/hooks.json), then stop. Nothing else is previewed.
   --no-ci           Skip CI workflow templates
   --version, -v     Print version
   --help, -h        Show this help
@@ -1330,6 +1415,31 @@ ${c.bold}Optional:${c.reset}
     ? runtimes.customizationDir("agy", { scope, base: installBase, home: homeDir })
     : null;
   const rel = (p) => path.relative(installBase, p).split(path.sep).join("/") || p;
+
+  // ── --dry-run (M-0021 E1) ── the hook upgrade only, and no writes.
+  if (flags.dryRun) {
+    print("");
+    print(`  ${c.bold}Dry run${c.reset}: nothing is written. This previews the hook upgrade only.`);
+    if (flags.noHooks) {
+      printSkip("Hooks", "skipped (--no-hooks)");
+    } else {
+      if (forClaude) {
+        const settingsPath = path.join(claudeDir, "settings.json");
+        if (fs.existsSync(settingsPath)) upgradeClaudeHooks({ settingsPath, label: rel(settingsPath), dryRun: true });
+        else printSkip("Hooks", `${rel(settingsPath)} does not exist — an install would write it new`);
+      }
+      if (forAgy) {
+        const hooksJsonPath = path.join(agyDir, runtimes.RUNTIMES.agy.hooksFile);
+        if (fs.existsSync(hooksJsonPath)) {
+          upgradeAntigravityHooks({ hooksJsonPath, scope, scriptsDir: path.join(installBase, "scripts"), label: rel(hooksJsonPath), dryRun: true });
+        } else {
+          printSkip("Antigravity hooks", `${rel(hooksJsonPath)} does not exist — an install would write it new`);
+        }
+      }
+    }
+    print("");
+    return;
+  }
 
   // ── Project Type ──
   let projectType;
@@ -1695,8 +1805,12 @@ ${c.bold}Optional:${c.reset}
         fs.writeFileSync(settingsPath, JSON.stringify(existingSettings, null, 2));
         printStep("Settings", ".claude/settings.json — migrated to current schema");
       } else {
-        printSkip("Settings", ".claude/settings.json already exists — preserved");
+        printSkip("Settings", ".claude/settings.json already exists — permissions and your own settings preserved");
       }
+
+      // Framework hooks in the existing file are brought up to this version
+      // (M-0021 E2). Not with --no-hooks: the scripts they run are not there.
+      if (!flags.noHooks) upgradeClaudeHooks({ settingsPath, label: rel(settingsPath) });
     }
   }
 
@@ -1747,8 +1861,10 @@ ${c.bold}Optional:${c.reset}
       printSkip("GEMINI.md", "already exists — preserved");
     }
 
-    // hooks.json: the guards, through scripts/runtime-hook-adapter.js. Never
-    // overwritten; without the scripts (--no-hooks) there is nothing to run.
+    // hooks.json: the guards, through scripts/runtime-hook-adapter.js. An
+    // existing file keeps everything that is not the framework's own group;
+    // that group is upgraded when it is one a release wrote (M-0021 E1).
+    // Without the scripts (--no-hooks) there is nothing to run.
     if (!flags.noHooks) {
       const hooksJsonPath = path.join(agyDir, runtimes.RUNTIMES.agy.hooksFile);
       if (!fs.existsSync(hooksJsonPath)) {
@@ -1765,7 +1881,12 @@ ${c.bold}Optional:${c.reset}
         }
         totalFiles++;
       } else {
-        printSkip("Antigravity hooks", `${rel(hooksJsonPath)} already exists — preserved`);
+        upgradeAntigravityHooks({
+          hooksJsonPath,
+          scope,
+          scriptsDir: path.join(installBase, "scripts"),
+          label: rel(hooksJsonPath),
+        });
       }
     } else {
       printSkip("Antigravity hooks", "skipped (--no-hooks)");
@@ -2179,6 +2300,9 @@ module.exports = {
   generateBrainFile,
   emitAntigravitySkill,
   buildAntigravityHooksJson,
+  // M-0021 E
+  upgradeAntigravityHooks,
+  upgradeClaudeHooks,
   // M-0018 A5 — exported for the line-ending test
   copyDir,
   // M-0018 B
