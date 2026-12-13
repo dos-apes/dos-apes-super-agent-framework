@@ -39,6 +39,8 @@ Reads `.planning/missions/<state>/M-0001-*.md`, extracts `workspace.branch` and 
 
 The mission file may be in any state when `create` runs — typically `todo` (about to start) or `doing` (already in flight). The script does not move the mission file; that is the orchestrator's job.
 
+**Disk space.** `create` first checks free space on the project's disk against `min_free_gb` in `.dos-apes/project-config.json` (default 5). Below it, `create` refuses with exit 3 and prints the free space, the threshold and the size of each mission worktree, so you can see what to remove. `create M-0001 --force` creates the worktree anyway and says that it overrode the check. Where free space cannot be read, the check says "cannot check" and does not block. The same check on its own: `node scripts/check-disk.js` (exit 0 enough or cannot check, 3 too little, 1 bad config).
+
 ### sync
 
 ```bash
@@ -64,11 +66,15 @@ If the worktree directory is already gone (manually deleted, machine wiped, etc.
 
 **Closeout order.** `remove` comes at the end of closing a mission, and the branch outlives the worktree until the merge is on record: (1) merge the pull request into the integration branch; (2) `node scripts/mission-cli.js record-merge M-0001` (or `--none --reason "<text>"` when nothing was merged); (3) move the mission to `done`; (4) `remove` the worktree and, if you want, delete the branch. `record-merge` replays the branch tip to prove the merge, so a branch deleted before step 2 cannot be recorded as merged. See `missions.md` → Merge record.
 
+**Automatic removal at closeout.** `node scripts/mission-cli.js move <id> done` removes the mission's worktree itself, but only when the mission has a merge record, the worktree is clean and its HEAD is the recorded `branch_tip`. In every other case it leaves the worktree, prints the reason and prints the `remove` command. It never forces, and it never removes a worktree that holds uncommitted or unmerged work. So step 4 below is usually already done; when it is not, read the reason before removing by hand.
+
 ### list
 
 ```bash
 node scripts/mission-worktree.js list
 ```
+
+`node scripts/mission-worktree.js list --sizes` adds each worktree's size on disk (slower: it walks every file).
 
 Walks `git worktree list --porcelain`, filters to entries under `.worktrees/`, looks up each mission's current state, and prints a table:
 

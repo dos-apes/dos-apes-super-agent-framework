@@ -834,6 +834,7 @@ group("installer — runtimes (M-0017 D)", () => {
     ".claude/skills/evidence-packets.md",
     ".claude/skills/missions.md",
     ".claude/skills/testing.md",
+    ".claude/skills/worktrees.md", // M-0021 A: disk check, closeout removal
   ];
 
   const sourceNames = (sub) => fs.readdirSync(path.join(REAL_FRAMEWORK_DIR, sub))

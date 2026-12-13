@@ -292,6 +292,22 @@ A mission records how it left review in a `merge` frontmatter block, which has t
 
 Verification is by content, because under squash merges the branch tip is never an ancestor of the integration branch: the branch tip is replayed onto the candidate commit's first parent with `git merge-tree --write-tree` (git 2.38+) and must reproduce the candidate's tree exactly. The mission branch comes only from `workspace.branch` and the integration branch only from project config. `updateFrontmatter`, `writeMission` and `update --field merge=…` refuse to touch the block. Closeout order: merge, `record-merge`, move to `done`, then delete the branch; `record-merge` needs the branch. Details: `framework/skills/missions.md`, "Merge record".
 
+### Mission operations (4.5.0)
+
+Five things a mission needs around the build itself, each a small deterministic script:
+
+- **Disk.** `lib/disk.js` reads free space with `fs.statfsSync` and compares it with `min_free_gb` (project config, default 5). `scripts/check-disk.js` exits 0 (enough, or cannot check), 3 (too little) or 1 (bad config). `mission-worktree.js create` runs the same check and refuses below the threshold unless `--force`; `list --sizes` shows what each worktree costs. A check that cannot read the number never blocks.
+- **Closeout.** `lib/closeout.js` runs from `mission-cli.js move <id> done`, after the move. It removes the mission's worktree only with a merge record, a clean tree and HEAD at the recorded `branch_tip` (plain `git worktree remove`, never forced), and otherwise leaves it and says why. Then it runs the project's `cleanup_commands`, read from the copy of `project-config.json` committed on the integration branch (a fully qualified ref resolved to a commit), so a mission branch or an uncommitted edit cannot supply them. Failures are reported, never fatal. Known limit, unchanged from 4.4.0: the name of the integration branch is itself read from the checkout.
+- **Resume.** `lib/resume.js` computes a brief from git, the mission file, the verification log, the packet and the delivery check: state, what is committed, pushed and uncommitted, which levels have a verified pass, and the next `/apes-build` step. `mission-cli.js resume-brief <id>` prints it; it writes nothing. `/apes-build --mission <id> --resume` starts from it.
+- **Numbers.** `MissionTracker.generateNextId` takes the highest number across the checkout, every local and remote-tracking branch (`git for-each-ref`, `git ls-tree`) and every linked worktree, and reports when it could only see the checkout. Any tracker operation throws `DUPLICATE_MISSION_NUMBER`, naming both files, when two files in the checkout share a number. `mission-cli.js validate` reports the same and filename/`id` mismatches with exit 3.
+- **Resubmit.** `evidence-packet.js generate` moves a packet that a rejection carried back to `doing/<id>/evidence/` into `review/<id>/evidence/attempt-<n>/` before writing the new one, so the move back to review no longer collides, and each earlier packet stays readable.
+
+The verification runner also takes a declared retry (`"retries": 0|1|2` on a check): each attempt is its own entry and output file, and the packet names the attempt that passed.
+
+### Installer: upgrading hooks in place (4.5.0)
+
+`bin/hook-upgrade.js` holds the rules; `bin/hook-history.json` lists every hook shape a release shipped, generated from the release tags by `tools/build-hook-history.js` (repository only). A hook is replaced only when it equals a shipped shape. For Antigravity the unit is the whole `"dos-apes"` group of `.agents/hooks.json`, compared by a hash that ignores the adapter's path; only that group's bytes are rewritten. For Claude Code there is no framework-owned group, so the unit is one handler whose command runs a framework script; a missing handler is added only when it first shipped after the version the file records, and only the `hooks` value and the recorded version are rewritten. Edits, removals and everything unrecognised are reported and left alone. After each release that changes a hook, regenerate the history; `bin/hook-upgrade.test.js` fails when a released version is missing from it.
+
 ### Relationship to roadmap phases
 
 Phases (`.planning/ROADMAP.md`) are *strategic*; missions are *tactical*. A mission may claim a phase via the optional `phase` frontmatter field, but standalone missions are first-class — bug fixes and quick wins don't need a phase. The phase field is informational only; execution doesn't consult it.
@@ -349,7 +365,7 @@ abstraction is preserved as the library grows.
 wrapper that exposes every `MissionTracker` verb as a subcommand
 (`list`, `show`, `next-id`, `move`, `workpad`, `update`, `deps`,
 `active`, `set-active`, `clear-active`, `create`, `can-transition`,
-`record-merge`).
+`record-merge`, `adjudicate`, `resume-brief`, `validate`).
 Every verb prints exactly one JSON object on stdout; errors prefix
 `mission-cli:` to stderr. Exit codes: `0` ok, `1` invalid input, `2`
 not found, `3` precondition failed. Slash-command bodies and external
@@ -480,7 +496,7 @@ Claude Code's Tasks API replaces v1's manual STATE.md and PLAN.md:
 
 ---
 
-## File Inventory (93 shipped files)
+## File Inventory (114 shipped files)
 
 ```
 framework/
@@ -491,7 +507,10 @@ framework/
 │   ├── mission-parser.js            # Frontmatter / body / acceptance / workpad parsing
 │   ├── mission-tracker.js           # MissionTracker — identity, state, deps, workpad, authoring, merge record
 │   ├── project-config.js            # .dos-apes/project-config.json — integration branch (4.0.0)
-│   └── review-target.js             # Mission file + review head resolver for L8 and the verification log (4.0.0)
+│   ├── review-target.js             # Mission file + review head resolver for L8 and the verification log (4.0.0)
+│   ├── disk.js                      # Free-space check and worktree sizes (4.5.0)
+│   ├── closeout.js                  # Worktree removal and cleanup commands at move-to-done (4.5.0)
+│   └── resume.js                    # The resume brief (4.5.0)
 ├── commands/                        # 18 slash commands
 │   ├── apes-build.md                # Mission-aware build (now invokes L8 loop pre-packet)
 │   ├── apes-feature.md
@@ -611,6 +630,7 @@ Plus: `bin/cli.js`, `package.json`, `assets/banner.txt`, `README.md`, `LICENSE`
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 4.5.0 | 2026-12 | Mission operations (M-0021). `check-disk.js` and a free-space check before a worktree is created (`min_free_gb`); the move to done removes a merged, clean worktree and runs the project's committed `cleanup_commands`; `mission-cli.js resume-brief` and `/apes-build --mission <id> --resume`; mission numbers taken across every branch and worktree, duplicates stop the tracker, `mission-cli.js validate`; a rejected mission can be resubmitted and earlier packets are kept under `evidence/attempt-<n>/`; a re-install upgrades framework hooks in `.agents/hooks.json` and `.claude/settings.json` (`--dry-run` previews); a check may declare up to two retries. M-0020 closed out. |
 | 4.4.0 | 2026-12 | Review policy, escalation rules and delivery gate (M-0020). Findings stay visible and the prompt has a blocking bar; `.dos-apes/review-policy.json` (read at the merge-base) sets escalation, owner or delegate adjudication, the delivery gate and evidence caps; `escalation-check.js`, `adjudicate-delegate.js`, `check-delivery.js`, `stop-delivery-gate.js`; `language` in `project-config.json`. |
 | 4.3.0 | 2026-12 | Evidence integrity and CI templates (M-0019). `verify-run.js <check>` runs the checks named in `.dos-apes/verification.json`, keeps each run's output and writes one log entry whose outcome is the exit code; entries carry a `source`; `evidence-packet.js --strict` refuses an unverified `pass` and `/apes-build` uses it before review; `guard-evidence-files.sh` keeps the file tools off the log. L8 reviews are stored per mission and copied into the packet. Workflow templates take their Node version at install, `weekly-quality.yml` is opt-in and claude-only, existing workflow files are never overwritten. `--yes` asks nothing; a prompt at end of input exits 1. M-0018 closed out. |
 | 4.2.1 | 2026-12 | Hotfix (M-0018). Published packages 3.0.0, 3.3.0, 3.4.0 and 3.6.0 through 4.2.0 contain CRLF line endings, shell scripts included; bash on macOS and Linux cannot run them. `.gitattributes` (`* text=auto eol=lf`), a test over the exact npm pack file set, a `prepublishOnly` gate (`tools/check-pack-eol.js`, repository only) and an installer that writes `*.sh` with LF. The installer's "Next steps" text follows `--runtime`. M-0017 closed out. |

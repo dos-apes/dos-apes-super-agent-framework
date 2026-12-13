@@ -197,6 +197,7 @@ If the replay cannot be run, the merge is refused. The check is by content: a sq
 - The reviewer rejects one or more acceptance criteria or finds a verification gap.
 - The rejection is recorded as a workpad entry with the specific failure(s).
 - The file moves back to `doing/`; no other state is allowed as a rejection target.
+- **Resubmitting.** Fix, re-verify, then `node scripts/evidence-packet.js generate <id> --strict` and move to `review` as usual. The rejection carried the earlier packet to `doing/<id>/evidence/`; `generate` moves it, whole and unchanged, to `review/<id>/evidence/attempt-<n>/` and writes the new packet beside it. The new `summary.md` names its attempt and links each earlier one. Never delete or edit an `attempt-<n>/` directory.
 
 ### Any state → `canceled` (abandon)
 
@@ -204,6 +205,25 @@ If the replay cannot be run, the merge is refused. The check is by content: a sq
 - Canceled missions are never reopened — if work resumes, allocate a new mission ID and reference the canceled one in `depends_on` only if the prior work is genuinely a prerequisite.
 
 No other transitions exist. In particular: there is no `done` → anything, and no `todo` → `review`.
+
+### What the move to `done` cleans up
+
+`node scripts/mission-cli.js move <id> done` runs a closeout after the move and reports it in a `closeout` key (and in plain text on stderr):
+
+- **Worktree.** Removed only when the mission has a merge record, the worktree is clean (no uncommitted, no untracked files) and its HEAD is the recorded `branch_tip`. Otherwise it is kept, and the report gives the reason and the command (`node scripts/mission-worktree.js remove <id>`). Never remove a kept worktree without reading the reason: it holds work the merge record does not cover.
+- **`cleanup_commands`** from `.dos-apes/project-config.json`, as committed on the integration branch, run from the project root after the worktree step. A failing command is reported; nothing here fails the move.
+
+### Mission numbers
+
+A mission number belongs to one file, across every branch and worktree.
+
+- Take the number from `node scripts/mission-cli.js create --title "<title>"` (`/apes-mission new`). It reads the highest number in this checkout, every local branch, every remote-tracking branch and every linked worktree. If it could not look everywhere, its output has `"complete": false` and a `note`: fetch, or check by hand, before relying on the number.
+- `node scripts/mission-cli.js validate` exits 3 and names both files when two share a number, or when a file's frontmatter `id` differs from its filename. Run it before committing a mission file you did not get from `create`.
+- With a duplicate in the checkout every tracker operation fails, naming both files. Renumber one (filename, frontmatter `id`, and its companion directory), then run `validate`.
+
+### Resuming an interrupted mission
+
+`node scripts/mission-cli.js resume-brief <id>` prints, read-only, where a mission in `doing` or `review` stands: worktree, branch, commits ahead and unpushed, uncommitted and untracked files, the last five workpad entries, verified and lacking levels, L8 state, packet, delivery, disk, and the next `/apes-build` step with its reason. JSON on stdout, a summary on stderr; exit 2 unknown mission, 3 wrong state. `/apes-build --mission <id> --resume` starts from it. When you pick up a mission you did not start in this session, run it before anything else, and hold to four rules: never discard, stash or reset uncommitted work; never re-create a worktree that exists; re-run any check whose result predates the uncommitted changes; and when the brief and the tree disagree in a way these rules do not cover, stop and report.
 
 ## Naming conventions
 
