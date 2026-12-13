@@ -256,7 +256,11 @@ clean worktree; duplicate numbers now stop the tracker.
     after the first push noted that `evidence/attempt-<n>/` was kept but
     not protected. `guard-evidence-files.sh` now denies the file tools
     there on both runtimes (9 tests, red first: 57 passed, 6 failed; then
-    63 passed). Not done: `deny` rules in `framework/settings.json` for the
+    63 passed). A second review noted the same gap for the packet while it
+    waits in `doing/<id>/evidence/` between the rejection and the next
+    `generate`; the guard covers that directory too (3 more tests, written
+    before the change; the failing run's count was not captured; 66 passed
+    after). Not done: `deny` rules in `framework/settings.json` for the
     same paths, and a check of each attempt against the committed packet
     before it is moved. The guard does not stop a shell; the committed
     packet in git is the record.

@@ -15,6 +15,9 @@
 #     whether a person must see a mission (M-0020 B).
 #   - anything at or under a mission's evidence/attempt-<n>/ directory: an
 #     earlier packet, kept unchanged after a rejection (M-0021 D).
+#   - anything at or under doing/M-NNNN/evidence/: the packet a rejection
+#     carried back, until the next `generate` moves it to attempt-<n>/. A
+#     new packet is always written under review/, never here.
 # These files are written by scripts/verify-run.js, the check scripts,
 # scripts/evidence-packet.js, the L8 scripts and
 # scripts/adjudicate-delegate.js, never by hand. A level that was skipped is
@@ -74,6 +77,7 @@ function verdict(p) {
   if (c === "verification.jsonl" || c.endsWith("/verification.jsonl")) return "log";
   if (/(^|\/)missions\/[^\/]+\/m-[0-9]+\/(evidence\/)?verification(\/|$)/.test(c)) return "output";
   if (/(^|\/)missions\/[^\/]+\/m-[0-9]+\/evidence\/attempt-[0-9]+(\/|$)/.test(c)) return "attempt";
+  if (/(^|\/)missions\/doing\/m-[0-9]+\/evidence(\/|$)/.test(c)) return "attempt";
   if (/(^|\/)\.dos-apes\/codex-reviews(\/|$)/.test(c)) return "review";
   if (/(^|\/)\.planning\/adjudication(\/|$)/.test(c)) return "ruling";
   return "allow";
@@ -105,7 +109,7 @@ case "$VERDICT" in
     block "Files under a mission's verification/ directory are the output of scripts/verify-run.js and are never edited. Re-run the check: node scripts/verify-run.js <check>."
     ;;
   attempt)
-    block "Files under evidence/attempt-<n>/ are an earlier packet of this mission, kept unchanged after a rejection (scripts/evidence-packet.js moves it there). They are never edited. The current packet is regenerated with: node scripts/evidence-packet.js generate <id>."
+    block "Files under evidence/attempt-<n>/, and under doing/<id>/evidence/ after a rejection, are an earlier packet of this mission, kept unchanged (scripts/evidence-packet.js moves it to attempt-<n>/). They are never edited. The current packet is regenerated with: node scripts/evidence-packet.js generate <id>."
     ;;
   review)
     block "Files under .dos-apes/codex-reviews/ are review records written by scripts/codex-review-loop.js and scripts/codex-review.js and are never edited. Run the review again: node scripts/codex-review-loop.js --mission <id>."

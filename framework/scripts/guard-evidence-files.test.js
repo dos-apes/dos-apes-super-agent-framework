@@ -129,6 +129,10 @@ const EARLIER_PACKETS = [
   ".planning/missions/review/M-0001/evidence/Attempt-1/summary.md",
   ".planning/missions/review/M-0001/evidence/attempt-1",
   "_planning/missions/review/M-0021/evidence/attempt-1/new-file.md",
+  // The packet a rejection carried back, before the next generate moves it.
+  ".planning/missions/doing/M-0001/evidence/summary.md",
+  ".planning/missions/doing/M-0001/evidence/diff.patch",
+  ".planning/missions/doing/M-0001/evidence",
 ];
 for (const target of EARLIER_PACKETS) {
   test(`blocked, earlier packet: ${JSON.stringify(target)}`, () => {
