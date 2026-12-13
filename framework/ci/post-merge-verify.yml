@@ -10,6 +10,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '__DOS_APES_NODE_VERSION__' }
+      # One mission number, one mission: two branches can each add a mission
+      # with the same number and merge without a conflict.
+      - run: node scripts/mission-cli.js validate
+        if: hashFiles('scripts/mission-cli.js') != ''
       - run: npm ci
       - run: npm run build
       - run: npm run typecheck || true

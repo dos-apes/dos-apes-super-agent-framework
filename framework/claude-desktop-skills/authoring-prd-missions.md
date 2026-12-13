@@ -171,6 +171,8 @@ Keep the PRD short. A good MVP PRD fits in 2-3 pages. If yours is longer, you've
 
 After the PRD, create the mission stubs in `.planning/missions/todo/`. One file per mission, named `M-NNNN-<slug>.md`.
 
+**Mission numbers.** Take each number from the tool: `node scripts/mission-cli.js create --title "<title>"` (or `/apes-mission new "<title>"`) creates the file with the next free number, after looking at every branch and every worktree of the repository, and you then fill in the frontmatter and body below. When the stubs are written by hand instead (a new project with no missions yet, starting at `M-0001`), run `node scripts/mission-cli.js validate` before committing them: it exits 3 and names both files when two missions share a number, or when a file's frontmatter `id` is not the number in its filename. Never reuse the number of a mission that is done or canceled.
+
 Each mission stub uses the standard mission frontmatter schema (see `.claude/skills/missions.md` in the user's framework install for the canonical reference). At minimum:
 
 ```markdown

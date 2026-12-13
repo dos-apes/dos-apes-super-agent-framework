@@ -84,6 +84,8 @@ Run from the project root, in Claude Code:
 
 For users who script it, the equivalent CLI form is `node scripts/mission-cli.js create --title "<title>" --label bug`. The `--label bug` is the current-state convention for tagging bugfix missions; see the future schema note at the end of this section.
 
+**The mission number comes from the tool, not from you.** Both forms take the next number after looking at every branch and every worktree, so a number in use elsewhere is not handed out again. Do not write a mission file by hand with a number you chose. If one was written by hand anyway, run `node scripts/mission-cli.js validate` before committing it: it exits 3 and names both files when two missions share a number.
+
 After creation, edit the mission file directly to populate the body sections (Steps to reproduce, Expected behavior, Actual behavior, Error output, Reproduction frequency, Suspected location). There are no CLI update verbs for these — they're plain file edits. The one exception is `/apes-mission workpad <id> "<note>"` for appending workpad entries, which Claude Code uses during execution.
 
 Here's what good body sections look like for a bugfix mission titled "Login fails when email contains apostrophe":

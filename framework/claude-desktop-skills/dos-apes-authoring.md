@@ -94,6 +94,8 @@ The three handoffs:
 2. Edit the mission file to fill in acceptance criteria, verification, and any constraints.
 3. Run: `/apes-build --mission <id>`.
 
+**Mission numbers, in every workflow.** The number comes from the tool: `/apes-mission new` (or `node scripts/mission-cli.js create --title "<title>"`) takes the next free number after looking at every branch and every worktree. Never hand the user a mission file with a number you chose. If a mission file is written by hand anyway, the user runs `node scripts/mission-cli.js validate` before committing it; it exits 3 and names both files when two missions share a number.
+
 **Bugfix workflow.**
 1. Create the bugfix mission: `/apes-mission new "<title>" --label bug` (the `--label bug` flag tags it for routing; the bugfix workflow guide explains how to fill in the reproduction steps and acceptance criteria).
 2. Edit the mission file to record the reproduction, the expected vs. actual behavior, and the acceptance criterion that proves the bug is fixed.

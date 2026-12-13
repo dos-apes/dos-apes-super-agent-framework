@@ -11,7 +11,13 @@
 //   const t = new MissionTracker({ root: '.planning/missions' });
 //
 //   // Identity
-//   t.generateNextId()                          → 'M-NNNN'
+//   t.generateNextId()                          → 'M-NNNN'  (one more than the highest number in this
+//                                                 checkout, on every local and remote-tracking branch
+//                                                 and in every linked worktree, read through git)
+//   t.nextIdInfo()                              → { id, complete, note }  (complete is false when only
+//                                                 this checkout could be read)
+//   t.findDuplicateNumbers()                    → [{ number, files }]  ([] when every number is used once)
+//   t.validateNumbers()                         → { valid, missions, duplicates, id_mismatches }
 //   t.isValidId(id)                             → boolean
 //   t.findMissionById(id)                       → { state, path, frontmatter, body } | null
 //   t.findMissionByIdInState(id, state)         → same shape, scoped to one state
@@ -82,6 +88,11 @@
 //     index never pairs the new path with the old state.
 //   - The library mutates the working tree but never creates commits, branches,
 //     tags, or worktrees. Commit boundaries are the caller's decision.
+//   - One number, one mission (M-0021 C). When two mission files under the
+//     root share a number, in one state directory or in two, every lookup,
+//     listing, mutation and ID allocation throws an error with code
+//     "DUPLICATE_MISSION_NUMBER" that names both files. findDuplicateNumbers
+//     and validateNumbers report the same thing without throwing.
 //   - Zero npm dependencies. Pure Node built-ins.
 //
 
@@ -96,6 +107,12 @@ const reviewPolicy = require("./review-policy.js");
 
 const STATES = schema.STATES;
 const MISSION_ID_REGEX = /^M-\d{4}$/;
+// A mission file, in any shape the framework has written: M-NNNN-<slug>.md,
+// and the legacy M-NNNN.md and M-NNNN_<slug>.md.
+const MISSION_FILE_REGEX = /^M-(\d{4})(?:[-_].*)?\.md$/;
+// Any entry that claims a number: a mission file or its companion directory.
+const NUMBERED_ENTRY_REGEX = /^M-(\d{4})(?:[-_.].*)?$/;
+const GIT_TIMEOUT_MS = 30000;
 
 // ─── State machine ──────────────────────────────────────────────────────────
 //
@@ -172,22 +189,190 @@ class MissionTracker {
   // ── Identity ───────────────────────────────────────────────────────────
 
   generateNextId() {
+    const info = this.nextIdInfo();
+    this.lastIdInfo = info;
+    if (!info.complete && !this._idNoteShown) {
+      this._idNoteShown = true;
+      process.stderr.write(`mission-tracker: ${info.note}\n`);
+    }
+    return info.id;
+  }
+
+  // The next free number, and whether every place a number can be in use was
+  // read (M-0021 C2). Places: this checkout's files; every local branch and
+  // every remote-tracking branch (git ls-tree); the files on disk in every
+  // linked worktree, committed or not. Without git, or when a git call
+  // fails, only this checkout is read and `note` says so.
+  nextIdInfo() {
+    this._assertUniqueNumbers();
     let max = 0;
+    for (const number of this._scanNumbers(NUMBERED_ENTRY_REGEX).keys()) {
+      max = Math.max(max, parseInt(number.slice(2), 10));
+    }
+    const elsewhere = this._numbersElsewhere();
+    if (elsewhere.ok) max = Math.max(max, elsewhere.max);
+    return {
+      id: "M-" + String(max + 1).padStart(4, "0"),
+      complete: elsewhere.ok,
+      note: elsewhere.ok
+        ? ""
+        : `${elsewhere.why}: only this checkout was read for the next mission number. A number in use on ` +
+          "another branch or in another worktree may be handed out again; check with `mission-cli.js validate` after merging",
+    };
+  }
+
+  // The highest mission number on any branch and in any linked worktree.
+  // → { ok: true, max } | { ok: false, why }
+  _numbersElsewhere() {
+    // The nearest directory that exists: a fresh project has no missions root yet.
+    let dir = path.resolve(this.root);
+    const tail = [];
+    while (!fs.existsSync(dir)) {
+      const parent = path.dirname(dir);
+      if (parent === dir) return { ok: false, why: "the missions root has no existing parent directory" };
+      tail.unshift(path.basename(dir));
+      dir = parent;
+    }
+    const run = (cwd, args) => {
+      const r = spawnSync("git", args, {
+        cwd, encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024,
+      });
+      if (r.error) return { ok: false, spawn: true, stdout: "" };
+      return { ok: r.status === 0, spawn: false, stdout: r.stdout || "" };
+    };
+    const top = run(dir, ["rev-parse", "--show-toplevel"]);
+    if (top.spawn) return { ok: false, why: "git could not be run" };
+    if (!top.ok || !top.stdout.trim()) return { ok: false, why: "not inside a git repository" };
+
+    // Every later git call runs from the top of the checkout: ls-tree reads
+    // paths relative to its working directory.
+    let rel;
+    let topReal;
+    try {
+      topReal = fs.realpathSync(top.stdout.trim());
+      rel = path.relative(topReal, path.join(fs.realpathSync(dir), ...tail)).split(path.sep).join("/");
+    } catch (_) {
+      return { ok: false, why: "the missions root could not be placed inside the repository" };
+    }
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+      return { ok: false, why: "the missions root is not inside the repository" };
+    }
+
+    let max = 0;
+    const take = (name) => {
+      const m = NUMBERED_ENTRY_REGEX.exec(name);
+      if (m) max = Math.max(max, parseInt(m[1], 10));
+    };
+
+    // Every local and remote-tracking branch.
+    const refs = run(topReal, ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+    if (!refs.ok) return { ok: false, why: "git for-each-ref failed" };
+    for (const ref of refs.stdout.split(/\r?\n/).filter(Boolean)) {
+      const tree = run(topReal, ["ls-tree", "-r", "-z", "--name-only", "--end-of-options", ref, "--", `${rel}/`]);
+      if (!tree.ok) return { ok: false, why: `git ls-tree failed for ${ref}` };
+      for (const file of tree.stdout.split("\0")) {
+        if (!file.startsWith(`${rel}/`)) continue;
+        const [state, entry] = file.slice(rel.length + 1).split("/");
+        if (STATES.includes(state) && entry) take(entry);
+      }
+    }
+
+    // Every linked worktree's files on disk, committed or not.
+    const list = run(topReal, ["worktree", "list", "--porcelain"]);
+    if (!list.ok) return { ok: false, why: "git worktree list failed" };
+    for (const line of list.stdout.split(/\r?\n/)) {
+      if (!line.startsWith("worktree ")) continue;
+      const wt = line.slice("worktree ".length);
+      for (const state of STATES) {
+        let entries;
+        try {
+          entries = fs.readdirSync(path.join(wt, ...rel.split("/"), state));
+        } catch (_) {
+          continue; // that worktree has no such directory
+        }
+        for (const entry of entries) take(entry);
+      }
+    }
+    return { ok: true, max };
+  }
+
+  // Map<"M-NNNN", ["<state>/<entry>", ...]> for the entries under the root
+  // that match `pattern` (its first group is the four digits).
+  _scanNumbers(pattern) {
+    const found = new Map();
     for (const state of STATES) {
-      const dir = path.join(this.root, state);
-      if (!fs.existsSync(dir)) continue;
       let entries;
       try {
-        entries = fs.readdirSync(dir);
+        entries = fs.readdirSync(path.join(this.root, state));
       } catch (_) {
         continue;
       }
-      for (const f of entries) {
-        const m = f.match(/^M-(\d{4})-/);
-        if (m) max = Math.max(max, parseInt(m[1], 10));
+      for (const entry of entries.sort()) {
+        const m = pattern.exec(entry);
+        if (!m) continue;
+        const number = `M-${m[1]}`;
+        if (!found.has(number)) found.set(number, []);
+        found.get(number).push(`${state}/${entry}`);
       }
     }
-    return "M-" + String(max + 1).padStart(4, "0");
+    return found;
+  }
+
+  // Numbers carried by more than one mission file, in any state directories.
+  // → [{ number, files }] sorted by number; files are relative to the root.
+  findDuplicateNumbers() {
+    const out = [];
+    for (const [number, files] of this._scanNumbers(MISSION_FILE_REGEX)) {
+      if (files.length > 1) out.push({ number, files: files.slice().sort() });
+    }
+    return out.sort((a, b) => (a.number < b.number ? -1 : 1));
+  }
+
+  _assertUniqueNumbers() {
+    const duplicates = this.findDuplicateNumbers();
+    if (duplicates.length === 0) return;
+    const describe = (d) => {
+      const names = d.files.length === 2
+        ? `${d.files[0]} and ${d.files[1]}`
+        : `${d.files.slice(0, -1).join(", ")} and ${d.files[d.files.length - 1]}`;
+      return `mission number ${d.number} is used by ${d.files.length === 2 ? "two" : d.files.length} mission files: ${names}`;
+    };
+    const err = new Error(
+      `${duplicates.map(describe).join("; ")} (under ${this.root}). Every mission operation is refused until each ` +
+        "mission has its own number: give one of them a new number, in its filename and in its frontmatter `id`. " +
+        "Check with: node scripts/mission-cli.js validate",
+    );
+    err.code = "DUPLICATE_MISSION_NUMBER";
+    err.duplicates = duplicates;
+    throw err;
+  }
+
+  // The number checks, without throwing: shared numbers, and mission files
+  // whose frontmatter `id` is not the number in their filename (a copied
+  // file: two missions then answer to one id).
+  validateNumbers() {
+    const duplicates = this.findDuplicateNumbers();
+    const idMismatches = [];
+    let missions = 0;
+    for (const [number, files] of this._scanNumbers(MISSION_FILE_REGEX)) {
+      for (const file of files) {
+        missions++;
+        let id;
+        try {
+          id = parser.parseFrontmatter(fs.readFileSync(path.join(this.root, file), "utf8")).frontmatter.id;
+        } catch (_) {
+          continue;
+        }
+        if (typeof id === "string" && id !== number) idMismatches.push({ file, id, number });
+      }
+    }
+    idMismatches.sort((a, b) => (a.file < b.file ? -1 : 1));
+    return {
+      valid: duplicates.length === 0 && idMismatches.length === 0,
+      missions,
+      duplicates,
+      id_mismatches: idMismatches,
+    };
   }
 
   isValidId(id) {
@@ -196,6 +381,7 @@ class MissionTracker {
 
   findMissionById(id) {
     if (!this.isValidId(id)) return null;
+    this._assertUniqueNumbers();
     let hit = null;
     for (const state of STATES) {
       const found = this._locateInState(id, state);
@@ -218,6 +404,7 @@ class MissionTracker {
         `invalid state "${state}"; must be one of: ${STATES.join(", ")}`,
       );
     }
+    this._assertUniqueNumbers();
     return this._locateInState(id, state);
   }
 
@@ -254,6 +441,7 @@ class MissionTracker {
         `invalid state "${state}"; must be one of: ${STATES.join(", ")}`,
       );
     }
+    this._assertUniqueNumbers();
     const dir = path.join(this.root, state);
     if (!fs.existsSync(dir)) return [];
     let entries;

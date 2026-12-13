@@ -372,7 +372,8 @@ group("B1 — mission lookup: invoking worktree first, then the project root", (
     const found = findMission({ id: ID, invokingRoot: proj.wt, projectRoot: proj.root, warn: (m) => warnings.push(m) });
     assert.strictEqual(found.mission_source, "project-root");
     assert.strictEqual(warnings.length, 1);
-    assert.ok(/appears in both/.test(warnings[0]), warnings[0]);
+    // M-0021 C: one number in two files is refused before the per-id lookup.
+    assert.ok(/is used by two mission files/.test(warnings[0]), warnings[0]);
   });
 });
 

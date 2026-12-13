@@ -44,7 +44,15 @@
 //
 //   list [--state <state>]          list missions; --state filters to one bucket
 //   show <id>                       full mission record (frontmatter + body)
-//   next-id                         next available mission ID
+//   next-id                         next available mission ID: one more than the
+//                                   highest in this checkout, on every branch and
+//                                   in every linked worktree. `complete` is false,
+//                                   with a `note`, when only this checkout was read
+//   validate                        check mission numbers: exit 3, naming the files,
+//                                   when two mission files share a number or a
+//                                   file's frontmatter id is not its filename's
+//                                   number. Run it before committing a
+//                                   hand-written mission file, and in CI
 //   can-transition <id> <state>     0 if allowed, 3 if not, 2 if missing, 1 if bad input
 //   move <id> <state>               transition the mission's state. A move to
 //                                   done then runs closeout (lib/closeout.js):
@@ -285,9 +293,42 @@ function cmdShow(args) {
 }
 
 function cmdNextId() {
-  const id = tracker().generateNextId();
-  emit({ next_id: id });
+  const info = tracker().nextIdInfo();
+  const out = { next_id: info.id, complete: info.complete };
+  if (!info.complete) {
+    out.note = info.note;
+    process.stderr.write(`${PREFIX} next-id: ${info.note}\n`);
+  }
+  emit(out);
   return EXIT_OK;
+}
+
+// Mission numbers: one number, one mission (M-0021 C2).
+function cmdValidate(args) {
+  const { positional, flags } = parseArgs(args);
+  if (positional.length > 0 || Object.keys(flags).length > 0) {
+    die(EXIT_INVALID_INPUT, "validate: takes no argument");
+  }
+  const t = tracker();
+  const report = t.validateNumbers();
+  const rel = (file) => projectRelative(path.join(t.root, file));
+  const out = {
+    valid: report.valid,
+    missions: report.missions,
+    duplicates: report.duplicates.map((d) => ({ number: d.number, files: d.files.map(rel) })),
+    id_mismatches: report.id_mismatches.map((m) => ({ file: rel(m.file), id: m.id, number: m.number })),
+  };
+  for (const d of out.duplicates) {
+    process.stderr.write(`${PREFIX} validate: mission number ${d.number} is used by ${d.files.length} mission files: ${d.files.join(", ")}\n`);
+  }
+  for (const m of out.id_mismatches) {
+    process.stderr.write(`${PREFIX} validate: ${m.file} has frontmatter id ${m.id}, but its filename says ${m.number}\n`);
+  }
+  if (!out.valid) {
+    process.stderr.write(`${PREFIX} validate: give each mission its own number (filename and frontmatter id), then run validate again\n`);
+  }
+  emit(out);
+  return out.valid ? EXIT_OK : EXIT_PRECONDITION;
 }
 
 function cmdCanTransition(args) {
@@ -729,7 +770,10 @@ function cmdCreate(args) {
   } catch (err) {
     die(EXIT_PRECONDITION, `create: ${err.message}`);
   }
-  emit({ id: result.id, path: projectRelative(result.file) });
+  const created = { id: result.id, path: projectRelative(result.file) };
+  const info = t.lastIdInfo;
+  if (info && !info.complete) created.note = info.note;
+  emit(created);
   return EXIT_OK;
 }
 
@@ -739,6 +783,7 @@ const VERBS = {
   "list":            cmdList,
   "show":            cmdShow,
   "next-id":         cmdNextId,
+  "validate":        cmdValidate,
   "can-transition":  cmdCanTransition,
   "move":            cmdMove,
   "workpad":         cmdWorkpad,
@@ -760,7 +805,8 @@ function usage() {
     "Verbs:",
     "  list [--state <state>]          list missions",
     "  show <id>                       full mission record",
-    "  next-id                         next available mission ID",
+    "  next-id                         next available mission ID (across branches and worktrees)",
+    "  validate                        check that no two mission files share a number (exit 3 if they do)",
     "  can-transition <id> <state>     check FSM transition",
     "  move <id> <state>               transition mission state (git mv)",
     "  workpad <id> \"<note>\"           append timestamped workpad entry",
