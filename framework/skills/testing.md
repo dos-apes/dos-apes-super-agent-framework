@@ -88,6 +88,18 @@ Code's permission allowlist, and under Antigravity the PreToolUse guard sees
 only the outer command, so a runner that ran whatever followed its name would
 be a way around both.
 
+### A declared retry
+
+A check may set `"retries"` to `0`, `1` or `2` (default `0`; any other value is refused). No default check sets it.
+
+```json
+"e2e-ios": { "level": "L6", "command": "maestro test flows/", "retries": 1 }
+```
+
+After a failed run the runner runs the check again, up to that many more times, and stops at the first pass. Every attempt is a full run: its own output file, its own entry, with `attempt` and `attempts_allowed` on the entry. A pass on a later attempt is a verified pass. The failed attempts stay in the log, and the evidence packet shows the level as "passed on attempt 2 of 2", never as a bare pass.
+
+Use it for an environment that can fail to start: a simulator or emulator that did not boot, a device that did not attach. Do not use it for a test that sometimes fails. That is a flaky test; a retry hides it from nobody (the failed attempt is in the packet) and fixes nothing. Fix the test or quarantine it by name. Do not add `retries` to make a failing check pass, and do not re-run a failed check by hand until it passes either: each run is in the log.
+
 ### What a run does
 
 1. Resolves the active mission from `.planning/active-mission`: the checkout

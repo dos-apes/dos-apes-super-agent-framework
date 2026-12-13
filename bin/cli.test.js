@@ -792,6 +792,12 @@ group("installer — runtimes (M-0017 D)", () => {
   // M-0020 B: the review policy library and its two scripts, the policy
   // file and the list of installed files.
   const ADDED_FOR_CLAUDE = [
+    // M-0021 A: the disk check, its library and the closeout steps.
+    "lib/disk.js",
+    "lib/closeout.js",
+    "scripts/check-disk.js",
+    // M-0021 B: the resume brief.
+    "lib/resume.js",
     "lib/review-findings.js",
     "lib/review-policy.js",
     "scripts/escalation-check.js",
@@ -828,6 +834,7 @@ group("installer — runtimes (M-0017 D)", () => {
     ".claude/skills/evidence-packets.md",
     ".claude/skills/missions.md",
     ".claude/skills/testing.md",
+    ".claude/skills/worktrees.md", // M-0021 A: disk check, closeout removal
   ];
 
   const sourceNames = (sub) => fs.readdirSync(path.join(REAL_FRAMEWORK_DIR, sub))

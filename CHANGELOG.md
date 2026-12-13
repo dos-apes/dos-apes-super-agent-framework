@@ -6,6 +6,132 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.5.0] — 2026-12-13
+
+**Mission operations: disk, resume, numbering, resubmit, upgrades.** One
+mission ships: M-0021. It covers what running missions day to day showed was
+missing: a disk that fills with worktrees and build caches, a session that
+dies mid-mission, two missions with one number, a rejected mission that could
+not be submitted again, and hooks that stayed at the version first installed.
+
+### Upgrading from 4.4.0
+
+Re-install (`npx dos-apes-super-agent@4.5.0`, with the `--runtime` you use).
+Run it once with `--dry-run` first if you want to see the hook changes before
+anything is written.
+
+- **What a re-install now upgrades by itself: hooks.**
+  - `.agents/hooks.json`: the `"dos-apes"` group is replaced with this
+    version's when it is exactly a group that 4.2.0, 4.2.1, 4.3.0 or 4.4.0
+    wrote. A 4.2.x file gains the `guard-evidence-files.sh` guard and the
+    60 second Stop timeout; a 4.3.0 file gains the Stop timeout. The
+    installer prints each change.
+  - `.claude/settings.json`: each hook that runs a framework script is
+    replaced when it is exactly what a release wrote, and the hooks added
+    since the version the file records (`env.DOS_APES_VERSION`) are added: a
+    4.2.x file gains `guard-evidence-files.sh` and `stop-delivery-gate.js`,
+    a 4.3.0 file gains `stop-delivery-gate.js`. The recorded version becomes
+    4.5.0. The hook lines you were told to paste by hand in the 4.1.0, 4.3.0
+    and 4.4.0 notes are no longer needed if you had not pasted them; if you
+    had, they are already this version's and nothing changes.
+- **What it leaves alone.** Every other group in `.agents/hooks.json`, byte
+  for byte. `permissions`, `mcpServers` and every other key of
+  `.claude/settings.json`, byte for byte, and your own hooks. A framework
+  hook or group you edited: reported, with what this version would change,
+  and not touched. A framework hook you removed from `settings.json`: not
+  put back. A `.agents/hooks.json` with no `"dos-apes"` group, and a
+  `settings.json` that records no version: nothing added, and the output
+  says what is missing. The session banner and the Stop review prompt in
+  `settings.json` are not upgraded (they run no framework script). As
+  before, `CLAUDE.md`, `GEMINI.md`, `.planning/`, the `.dos-apes/*.json`
+  files and existing workflow files are never overwritten. With `--no-hooks`
+  no hook is upgraded.
+- **New keys in `.dos-apes/project-config.json`**, both optional; an existing
+  file needs no change:
+  - `min_free_gb` (number, default 5): the free space below which a mission
+    worktree is not created.
+  - `cleanup_commands` (list of strings, default none): shell commands run
+    from the project root when a mission moves to done. Only the list
+    committed on the integration branch is run.
+- **New key in `.dos-apes/verification.json`**, optional: `retries` (0, 1 or
+  2) on a check.
+- **Behaviour that changes without any edit.** `mission-cli.js move <id>
+  done` now removes the mission's worktree when the mission has a merge
+  record, the worktree is clean and its HEAD is the recorded branch tip. Two
+  mission files with one number now stop every tracker operation until one
+  is renumbered: run `node scripts/mission-cli.js validate` after upgrading.
+  `mission-cli.js next-id` prints `complete` (and `note`) beside `next_id`.
+  `mission-worktree.js create` refuses below the free-space threshold
+  (`--force` overrides).
+- **One permission rule to add by hand under Claude Code.** The installer
+  does not edit `permissions`. `/apes-build` now runs
+  `node scripts/check-disk.js` before it creates a worktree; without a rule
+  Claude Code asks each time. To `permissions.allow` in
+  `.claude/settings.json` add `"Bash(node scripts/check-disk.js)"` and
+  `"Bash(node scripts/check-disk.js *)"`. A new install has both.
+- **The post-merge workflow template** gained a `mission-cli.js validate`
+  step. An existing `.github/workflows/post-merge-verify.yml` is not
+  overwritten; add the step from `framework/ci/post-merge-verify.yml` if you
+  want it.
+
+### Added
+
+- **`scripts/check-disk.js`** and a free-space check before a mission
+  worktree is created (`/apes-build` Step 3 and `mission-worktree.js
+  create`). Exit 0 enough or cannot check, 3 too little, 1 bad config.
+  `mission-worktree.js create --force`; `mission-worktree.js list --sizes`.
+- **Closeout at the move to done.** The worktree is removed only with a merge
+  record, a clean tree and HEAD at the recorded tip; otherwise it is kept
+  and the output gives the reason and the command. Then the project's
+  `cleanup_commands` run; a failure is reported and is not fatal.
+- **`mission-cli.js resume-brief <id>`**: a read-only, deterministic account
+  of where a mission in `doing` or `review` stands and which `/apes-build`
+  step comes next. Exit 2 unknown mission, 3 wrong state.
+- **`/apes-build --mission <id> --resume`** (Step R): continue an interrupted
+  mission from the brief, under four rules written into the command.
+- **`mission-cli.js validate`**: exit 3, naming both files, when two mission
+  files share a number or a file's `id` is not its filename's.
+- **Earlier evidence packets are kept.** After a rejection,
+  `evidence-packet.js generate` moves the earlier packet to
+  `review/<id>/evidence/attempt-<n>/`; the new `summary.md` has an
+  **Attempt** line and links each earlier packet.
+  `guard-evidence-files.sh` denies the file tools on
+  `evidence/attempt-<n>/`.
+- **`--dry-run`** on the installer: prints the hook upgrade and writes
+  nothing. It previews the hook upgrade only.
+- **Declared retries.** A check may set `"retries": 1` or `2`. Each attempt
+  is a run with its own entry (`attempt`, `attempts_allowed`) and output
+  file; the packet shows "passed on attempt 2 of 2". For an environment that
+  can fail to start, not for a flaky test. No default check sets it.
+
+### Changed
+
+- **Mission numbers are taken across the repository.** `create` and
+  `next-id` read every local branch, every remote-tracking branch and every
+  linked worktree through git. Without git they use the checkout alone and
+  say so.
+- **A re-install upgrades framework hooks** (see "Upgrading from 4.4.0").
+- The authoring skills for Claude Desktop tell the author to take the number
+  from `mission-cli.js create`, or to run `validate` before committing a
+  hand-written file.
+- README: the Claude Desktop authoring section names the build agent rather
+  than Claude Code as what executes a PRD or mission.
+
+### Fixed
+
+- **A mission sent back from review could not be submitted again.** The move
+  back to review failed with "companion entry collides with pre-existing
+  destination" because the earlier packet and the new one both claimed
+  `evidence/` (M-0020 gate report, item 13).
+
+### Not changed
+
+- **agy's Command Allowlist.** The documentation shipped with agy 1.5.30
+  names no file that stores it, so the installer writes nothing for it and
+  the README instructions stand. The README gains a note, reported from the
+  field and not reproduced: with remote control on, a slash command given as
+  the start prompt can be dropped; start the session, then send the command.
+
 ## [4.4.0] — 2026-12-12
 
 **Review policy, escalation rules and delivery gate.** One mission ships:

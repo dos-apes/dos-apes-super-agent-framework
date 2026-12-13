@@ -197,6 +197,8 @@
       "Bash(node scripts/check-delivery.js)",
       "Bash(node scripts/check-delivery.js *)",
       "Bash(node scripts/escalation-check.js *)",
+      "Bash(node scripts/check-disk.js)",
+      "Bash(node scripts/check-disk.js *)",
       "Bash(gh pr view *)",
       "Bash(gh pr list *)",
       "Bash(gh pr checks *)",

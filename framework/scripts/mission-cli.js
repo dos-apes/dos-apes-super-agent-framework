@@ -44,9 +44,25 @@
 //
 //   list [--state <state>]          list missions; --state filters to one bucket
 //   show <id>                       full mission record (frontmatter + body)
-//   next-id                         next available mission ID
+//   next-id                         next available mission ID: one more than the
+//                                   highest in this checkout, on every branch and
+//                                   in every linked worktree. `complete` is false,
+//                                   with a `note`, when only this checkout was read
+//   validate                        check mission numbers: exit 3, naming the files,
+//                                   when two mission files share a number or a
+//                                   file's frontmatter id is not its filename's
+//                                   number. Run it before committing a
+//                                   hand-written mission file, and in CI
 //   can-transition <id> <state>     0 if allowed, 3 if not, 2 if missing, 1 if bad input
-//   move <id> <state>               transition the mission's state
+//   move <id> <state>               transition the mission's state. A move to
+//                                   done then runs closeout (lib/closeout.js):
+//                                   the mission's worktree is removed when the
+//                                   merge is recorded, it is clean and its HEAD
+//                                   is the recorded branch tip, else left with
+//                                   the reason; then the project's
+//                                   cleanup_commands run. Closeout text goes
+//                                   to stderr and its result is the `closeout`
+//                                   key of the JSON. It never fails the move.
 //   workpad <id> "<note>"           append a timestamped workpad entry
 //   update <id> --field <key>=<val> shallow-merge a single frontmatter field
 //                                   (not `merge` — see record-merge; not
@@ -76,6 +92,12 @@
 //                                   neither can be passed.
 //   record-merge <id> --none --reason "<text>"
 //                                   record that the mission closed without a merge
+//   resume-brief <id>               where an interrupted mission stands and which
+//                                   apes-build mission-mode step to continue
+//                                   from (lib/resume.js). Read-only. The JSON
+//                                   object goes to stdout and a readable summary
+//                                   to stderr. Exit 2 when the mission does not
+//                                   exist, 3 when it is not in doing/ or review/.
 //   deps <id>                       { id, unmet, cycle } — unmet deps + cycle paths
 //   active                          { active: <id> | null } from .planning/active-mission
 //   set-active <id>                 write .planning/active-mission
@@ -271,9 +293,42 @@ function cmdShow(args) {
 }
 
 function cmdNextId() {
-  const id = tracker().generateNextId();
-  emit({ next_id: id });
+  const info = tracker().nextIdInfo();
+  const out = { next_id: info.id, complete: info.complete };
+  if (!info.complete) {
+    out.note = info.note;
+    process.stderr.write(`${PREFIX} next-id: ${info.note}\n`);
+  }
+  emit(out);
   return EXIT_OK;
+}
+
+// Mission numbers: one number, one mission (M-0021 C2).
+function cmdValidate(args) {
+  const { positional, flags } = parseArgs(args);
+  if (positional.length > 0 || Object.keys(flags).length > 0) {
+    die(EXIT_INVALID_INPUT, "validate: takes no argument");
+  }
+  const t = tracker();
+  const report = t.validateNumbers();
+  const rel = (file) => projectRelative(path.join(t.root, file));
+  const out = {
+    valid: report.valid,
+    missions: report.missions,
+    duplicates: report.duplicates.map((d) => ({ number: d.number, files: d.files.map(rel) })),
+    id_mismatches: report.id_mismatches.map((m) => ({ file: rel(m.file), id: m.id, number: m.number })),
+  };
+  for (const d of out.duplicates) {
+    process.stderr.write(`${PREFIX} validate: mission number ${d.number} is used by ${d.files.length} mission files: ${d.files.join(", ")}\n`);
+  }
+  for (const m of out.id_mismatches) {
+    process.stderr.write(`${PREFIX} validate: ${m.file} has frontmatter id ${m.id}, but its filename says ${m.number}\n`);
+  }
+  if (!out.valid) {
+    process.stderr.write(`${PREFIX} validate: give each mission its own number (filename and frontmatter id), then run validate again\n`);
+  }
+  emit(out);
+  return out.valid ? EXIT_OK : EXIT_PRECONDITION;
 }
 
 function cmdCanTransition(args) {
@@ -317,13 +372,31 @@ function cmdMove(args) {
   } catch (err) {
     die(EXIT_PRECONDITION, `move: ${err.message}`);
   }
-  emit({
+  const out = {
     id,
     from: m.state,
     to: target,
     path: projectRelative(newPath),
-  });
+  };
+  if (target === "done") out.closeout = runCloseout(t, id);
+  emit(out);
   return EXIT_OK;
+}
+
+// Closeout after a move to done (M-0021 A3, A4). The move has already
+// happened; nothing here can fail it.
+function runCloseout(t, id) {
+  const log = (line) => process.stderr.write(`${line}\n`);
+  try {
+    const closeout = require("../lib/closeout.js");
+    const disk = require("../lib/disk.js");
+    const projectRoot = disk.mainCheckout(process.cwd()) || findRepoRoot(process.cwd());
+    const done = t.findMissionById(id);
+    return closeout.closeout({ projectRoot, id, frontmatter: done.frontmatter, cwd: process.cwd(), log });
+  } catch (err) {
+    log(`${PREFIX} closeout could not run: ${(err && err.message) || err}`);
+    return { error: String((err && err.message) || err) };
+  }
 }
 
 function cmdWorkpad(args) {
@@ -581,6 +654,29 @@ function cmdAdjudicate(args) {
   return EXIT_OK;
 }
 
+// Thin verb over lib/resume.js (M-0021 B1). Read-only.
+function cmdResumeBrief(args) {
+  const { positional, flags } = parseArgs(args);
+  const id = positional[0];
+  if (!id) die(EXIT_INVALID_INPUT, "resume-brief: mission ID is required");
+  requireValidIdFor("resume-brief", id);
+  if (positional.length > 1) die(EXIT_INVALID_INPUT, `resume-brief: unexpected argument "${positional[1]}"`);
+  if (Object.keys(flags).length > 0) {
+    die(EXIT_INVALID_INPUT, `resume-brief: unsupported flag --${Object.keys(flags)[0]} — the verb takes a mission ID and nothing else`);
+  }
+  if (!findRepoRoot(process.cwd())) die(EXIT_INVALID_INPUT, "not inside a git repository");
+  const resume = require("../lib/resume.js");
+  const result = resume.resumeBrief({ id, cwd: process.cwd(), env: process.env });
+  if (!result.found) die(EXIT_NOT_FOUND, `resume-brief: mission ${id} not found`);
+  if (!result.resumable) {
+    die(EXIT_PRECONDITION,
+      `resume-brief: mission ${id} is in ${result.state} — only a mission in doing/ or review/ can be resumed`);
+  }
+  process.stderr.write(resume.renderBrief(result.brief).join("\n") + "\n");
+  emit(result.brief);
+  return EXIT_OK;
+}
+
 function cmdDeps(args) {
   const { positional } = parseArgs(args);
   const id = positional[0];
@@ -674,7 +770,10 @@ function cmdCreate(args) {
   } catch (err) {
     die(EXIT_PRECONDITION, `create: ${err.message}`);
   }
-  emit({ id: result.id, path: projectRelative(result.file) });
+  const created = { id: result.id, path: projectRelative(result.file) };
+  const info = t.lastIdInfo;
+  if (info && !info.complete) created.note = info.note;
+  emit(created);
   return EXIT_OK;
 }
 
@@ -684,12 +783,14 @@ const VERBS = {
   "list":            cmdList,
   "show":            cmdShow,
   "next-id":         cmdNextId,
+  "validate":        cmdValidate,
   "can-transition":  cmdCanTransition,
   "move":            cmdMove,
   "workpad":         cmdWorkpad,
   "update":          cmdUpdate,
   "record-merge":    cmdRecordMerge,
   "adjudicate":      cmdAdjudicate,
+  "resume-brief":    cmdResumeBrief,
   "deps":            cmdDeps,
   "active":          cmdActive,
   "set-active":      cmdSetActive,
@@ -704,7 +805,8 @@ function usage() {
     "Verbs:",
     "  list [--state <state>]          list missions",
     "  show <id>                       full mission record",
-    "  next-id                         next available mission ID",
+    "  next-id                         next available mission ID (across branches and worktrees)",
+    "  validate                        check that no two mission files share a number (exit 3 if they do)",
     "  can-transition <id> <state>     check FSM transition",
     "  move <id> <state>               transition mission state (git mv)",
     "  workpad <id> \"<note>\"           append timestamped workpad entry",
@@ -719,6 +821,8 @@ function usage() {
     "                                  record a human's acceptance of a partial-success review.",
     "                                  A person's verb: do not use it to record a delegate's ruling",
     "                                  (scripts/adjudicate-delegate.js writes that record itself)",
+    "  resume-brief <id>               where an interrupted mission stands and the step to",
+    "                                  continue from (read-only; JSON on stdout, summary on stderr)",
     "  deps <id>                       dependencies, unmet deps, cycles",
     "  active                          read .planning/active-mission",
     "  set-active <id>                 write .planning/active-mission",

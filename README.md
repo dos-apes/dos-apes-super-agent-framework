@@ -161,7 +161,7 @@ Dos Apes can be used end-to-end, including the planning step in Claude Desktop. 
 ./claude-desktop-skills/authoring-bugfix-missions.md
 ```
 
-With these files loaded, Claude Desktop will guide you through structured interviews to produce well-formed PRDs, feature missions, and bug reports that Claude Code then executes against. The parent skill (`dos-apes-authoring.md`) routes each conversation to the right workflow guide; the three sub-guides handle greenfield PRDs, brownfield feature missions, and bugfix missions respectively.
+With these files loaded, Claude Desktop will guide you through structured interviews to produce well-formed PRDs, feature missions, and bug reports that the build agent (Claude Code or Antigravity's `agy`, whichever runtime the project is installed for) then executes against. The parent skill (`dos-apes-authoring.md`) routes each conversation to the right workflow guide; the three sub-guides handle greenfield PRDs, brownfield feature missions, and bugfix missions respectively.
 
 ---
 
@@ -301,6 +301,74 @@ node scripts/mission-cli.js record-merge M-0001 --none --reason "superseded by M
 ```
 
 Either command writes a `merge` block into the mission's frontmatter. Nothing else can write that block. Run any L8 review before recording the merge: a mission recorded as merged is no longer reviewable.
+
+**What the move to done cleans up.** `mission-cli.js move <id> done` (which `/apes-mission move` runs) then does two things and prints what it did:
+
+1. **The mission's worktree.** It is removed only when all three hold: the mission has a merge record, the worktree has no uncommitted or untracked files, and its HEAD is the `branch_tip` the merge record names. Otherwise it is left where it is, and the output says why and gives the command to remove it by hand (`node scripts/mission-worktree.js remove <id>`). A worktree with uncommitted or unmerged work is never deleted, and nothing is forced.
+2. **The project's cleanup commands**, if it declares any (next section).
+
+Neither step can fail the move: the mission is in `done` either way.
+
+### Disk space and cleanup commands
+
+A mission worktree is a full checkout, and platform builds (iOS, Android, containers) fill a disk fast. Three controls:
+
+```bash
+node scripts/check-disk.js                 # free space, the threshold, and the size of each mission worktree
+node scripts/mission-worktree.js list --sizes
+```
+
+- **Before a worktree is created.** `/apes-build` runs `check-disk.js` before it creates a mission worktree, and `mission-worktree.js create` makes the same check itself. Below the threshold both refuse (exit 3) with the same message: the free space, the threshold, and the worktrees that could be removed. `mission-worktree.js create <id> --force` creates it anyway and says that it did. Exit codes of `check-disk.js`: 0 enough space or cannot check, 3 too little, 1 a bad config value.
+- **The threshold** is `min_free_gb` in `.dos-apes/project-config.json` (default 5).
+- **Where free space cannot be read** (a Node without `fs.statfsSync`, a filesystem that does not answer) the check prints "cannot check" and exits 0. It never blocks on a number it does not have.
+- **`cleanup_commands`** in `.dos-apes/project-config.json`: a list of shell commands run at closeout, after the worktree step, from the project root, with their output shown. A command that fails is reported and the rest still run; none of it is fatal. The framework ships none. The typical use is clearing a platform build cache that outlives the worktree:
+
+  ```json
+  {
+    "integration_branch": "main",
+    "min_free_gb": 10,
+    "cleanup_commands": ["git clean -fdX ios/build android/app/build"]
+  }
+  ```
+
+  Only the list **committed on the integration branch** is run. A list that exists only in the working copy, or only on a mission branch, is reported and not run, so a mission cannot give itself commands to run at its own closeout. `.dos-apes/project-config.json` is also an always-escalate path under the review policy: a mission that changes it goes to a person.
+
+### Resuming an interrupted mission
+
+A session that died mid-mission (context limit, crash, a closed laptop) is picked up again with:
+
+```
+/apes-build --mission M-0001 --resume
+```
+
+The command starts from a brief that is computed, not remembered:
+
+```bash
+node scripts/mission-cli.js resume-brief M-0001
+```
+
+`resume-brief` is read-only and deterministic. It prints one JSON object on stdout and a readable summary on stderr: the mission's state, its worktree and branch (ahead, behind, unpushed commits), uncommitted and untracked files, the last five workpad entries, which required verification levels have a verified pass and which lack one, whether those passes predate uncommitted changes, the L8 review state, the evidence packet, the delivery check, free disk space, and the next step of `/apes-build` with the reason. Exit 2 when the mission does not exist, 3 when it is not in `doing` or `review`.
+
+`--resume` shows that summary, continues at the step the brief names, and holds to four rules, which are in the command text:
+
+1. Never discard, stash away or reset uncommitted work. The uncommitted and untracked files are the interrupted session's work: they are read, continued from, and committed once coherent.
+2. Never re-create a worktree that exists. It is entered as it is.
+3. Re-run a check instead of trusting a result that predates the uncommitted changes. A level passes only on a verified run of the tree as it now is.
+4. If the brief and the tree disagree in a way the rules do not cover (the worktree is on another branch, the branch is behind its upstream, files changed in a mission already in review), stop and report. The agent does not pick a side.
+
+### Mission numbers
+
+Two mission files must never share a number. Three things enforce it:
+
+- **`mission-cli.js create` (and `/apes-mission new`) looks everywhere.** The next number is one more than the highest in this checkout, in every local branch, in every remote-tracking branch and in every linked worktree, read through git. Outside a git repository it falls back to this checkout alone and says so (`"complete": false` and a `note` in the output).
+- **A duplicate stops everything.** If two files do share a number, every tracker operation (list, show, move, create, the lot) fails and names both files, until one is renumbered.
+- **`node scripts/mission-cli.js validate`** checks the checkout: exit 0 clean, exit 3 naming both files of each shared number and any file whose frontmatter `id` is not the number in its filename. Run it before committing a mission file written by hand. The post-merge CI template runs it when the script is present.
+
+Take the number from `create`. A hand-written file with a number chosen by eye is how two branches end up with the same `M-0007`.
+
+### Resubmitting after a rejection
+
+A mission sent back from review (`review → doing`) is fixed and submitted again the usual way: fix, verify, `evidence-packet.js generate <id> --strict`, move to review. The packet of the earlier submission is kept, whole and unchanged, in `review/<id>/evidence/attempt-1/` (then `attempt-2/`, and so on); the new packet is written beside it. The new `summary.md` says which attempt it is and links each earlier one. The file tools are denied on `evidence/attempt-<n>/` by `scripts/guard-evidence-files.sh` on both runtimes; like the other evidence guards this stops hand-edits, not a shell, and the committed packet in git history is the record to compare against.
 
 ### Delivering a mission
 
@@ -639,6 +707,14 @@ For each run the runner streams the output to the console and to `<mission dir>/
 
 A check script (`check-coverage.sh`, `check-secrets.sh`, `check-doc-drift.sh`) run through the runner yields one entry, not two: the script hands its summary to the runner. `log-verification.js` remains for recording a `skip` with a reason.
 
+**A declared retry.** A check may declare `"retries": 1` or `2` (default 0, which is also the only value the default file uses):
+
+```json
+"e2e-ios": { "level": "L6", "command": "maestro test flows/", "retries": 1 }
+```
+
+A failed run is then run again, up to that many more times. Every attempt is a full run with its own entry and its own output file, and records `attempt` and `attempts_allowed`. A pass on a later attempt is a verified pass; the failed attempts stay in the log, and the evidence packet shows the level as "passed on attempt 2 of 2", never as a bare pass. This is for an environment that can fail to start: a simulator or emulator that did not boot, a device farm that timed out. It is not for hiding a test that sometimes fails. A flaky test is a defect: fix it or quarantine it by name. Values other than 0, 1 or 2 are refused.
+
 **The strict packet check.** `evidence-packet.js generate <M-NNNN>` marks every entry verified or unverified. Only the runner verifies: a level's outcome comes from its latest verified entry or skip with a reason, and an unverified entry never sets or overrides it. With `--strict` it exits non-zero and names each `pass` that is unverified and each level whose latest verified result is `fail`; a `skip` with a reason is allowed. `/apes-build` runs it with `--strict` before a mission moves to review, and a failure leaves the mission in `doing/`. An unverified `pass` stops counting once the same ground is re-run through the runner (every check defined at that level).
 
 **The limit.** The file tools are denied on `verification.jsonl` and on a mission's `verification/` directory under both runtimes (`scripts/guard-evidence-files.sh`, plus `deny` rules under Claude Code). This is not tamper-proof: an agent with a shell can still write those files. The independent controls are the L8 review by a second model and re-running the checks from a clean clone.
@@ -751,11 +827,16 @@ Commit `.agents/hooks.json` and `scripts/`. A mission worktree is a checkout of 
 - *Stated in the documentation shipped with agy 1.5.25, not measured.* A PreToolUse hook that answers `"allow"` "automatically allow[s] the tool execution". The framework's adapter has given that answer for every call its guards pass since 4.2.0, so an install already does what the hook contract offers. The same documentation says an `"ask"` prompt "respects [the] Always Allow cache", and lists two settings: **Command Allowlist / Denylist** ("terminal commands that are always permitted or always blocked") and **Permission Grants**, global or per project.
 - *To allow the two commands:* choose "Always Allow" when agy first asks about each one, or add `node scripts/verify-run.js` and `node scripts/codex-review-loop.js` to the Command Allowlist in agy's settings (or as a project Permission Grant). Allow exactly these two. Do not allow `node` or `node scripts/` as a whole: other scripts there change mission records.
 - *Measured (agy 1.5.25, Windows, `agy -p`):* a headless run never asks for approval, whatever a hook answers, so the effect of any of this on prompts could not be measured. Whether an allowlist entry or an `"allow"` answer stops the prompts in an interactive session is **unmeasured**. No framework code was changed for it in 4.4.0.
+- *4.5.0, read not measured.* The documentation shipped with agy 1.5.30 (its built-in `antigravity_guide` skill) lists "Command Allowlist / Denylist" as an entry in the app's Settings sidebar and names no file or key that stores it. The installer therefore writes nothing for it, and the instructions above stand. agy's online documentation describes `permissions.allow` rules of the form `command(...)` in the user-level `~/.gemini/antigravity-cli/settings.json`, with full-line exact matching on Windows; that is a per-user file outside the project, it was not tested here, and the installer does not touch it.
 - *Measured:* a guard's deny wins. With two hooks on one call, one answering deny and one answering allow, the command did not run, in either order. Allowing a command in agy does not switch a guard off.
 
 **agy as the L8 fixer.** In `.dos-apes/codex-review-config.json`, `"fixer": "agy"` makes the review loop hand findings to `agy` instead of `claude` (an agy-only install sets this in a new config). `fixer_model` optionally names the model. The loop runs agy headless as `agy -p "<prompt>" --dangerously-skip-permissions`, so before every fix it checks that the guards are live: it runs the installed PreToolUse hook on a forbidden command and goes on only if the answer is a deny. If not, the loop stops with exit 1 and says what was missing. The check and its limits are described in `.dos-apes/codex-review-config.README.md`. It shows the guards were live at that moment; it is not a sandbox.
 
 **What the agy fixer is not.** The `claude` fixer runs under Claude Code's permission allowlist (`.claude/settings.json`). The `agy` fixer has no allowlist: with permissions skipped, the denylist guards are the only control, and there is no isolation boundary around it. Use it only on repositories whose content you trust. On Windows agy's shell is PowerShell, and the forbidden-commands guard was written for bash commands; its coverage of PowerShell-native commands is not measured.
+
+**Remote control and a slash command as the start prompt.** *Reported from the field, not reproduced here:* with agy's remote control switched on, a slash command given as the session's start prompt can be dropped, and the session starts with no task. Start the session first, then send the command (`/apes-build --mission M-0001`) as its first message.
+
+**Re-installing over an existing `.agents/hooks.json`.** The installer upgrades the framework's own group (`"dos-apes"`) when it is exactly what a release wrote, and prints what changed. Every other group keeps its bytes. A `"dos-apes"` group you edited is reported and left alone, with the differences listed; a file with no `"dos-apes"` group is left alone too. `--dry-run` prints all of this and writes nothing. See [Installer Flags](#installer-flags).
 
 **Before your first mission:**
 
@@ -957,7 +1038,7 @@ The reasoning behind the permission rules, the guard hook and the Windows notes 
 
 ### .dos-apes/project-config.json
 
-Two keys. `integration_branch` (default `"main"`): see [Integration branch](#integration-branch). `language` (default `"en-US"` on a new install): the language the project is written in. When the installer generates a new brain file (`CLAUDE.md` or `GEMINI.md`) it adds one line for it. For `en-US`: "US English only, in user-facing text, code names, comments, missions and docs." Another value names that language. `null`, or no key, adds no line. An existing brain file is never rewritten: to apply the setting to one, add the line yourself.
+Four keys. `min_free_gb` (default 5) and `cleanup_commands` (default none): see [Disk space and cleanup commands](#disk-space-and-cleanup-commands). `integration_branch` (default `"main"`): see [Integration branch](#integration-branch). `language` (default `"en-US"` on a new install): the language the project is written in. When the installer generates a new brain file (`CLAUDE.md` or `GEMINI.md`) it adds one line for it. For `en-US`: "US English only, in user-facing text, code names, comments, missions and docs." Another value names that language. `null`, or no key, adds no line. An existing brain file is never rewritten: to apply the setting to one, add the line yourself.
 
 ### .dos-apes/review-policy.json
 
@@ -1005,11 +1086,21 @@ npx dos-apes-super-agent --yes             # Accept all defaults and ask nothing
 npx dos-apes-super-agent --runtime agy     # Runtime: claude (default), agy, both, or claude,agy
 npx dos-apes-super-agent --no-hooks        # Skip hook scripts
 npx dos-apes-super-agent --no-ci           # Skip CI workflow templates
+npx dos-apes-super-agent --dry-run         # Write nothing; print what a re-install would change in existing hooks
 npx dos-apes-super-agent --version         # Print version
 npx dos-apes-super-agent --help            # Show all options
 ```
 
 `--yes` asks nothing. Without `--local` or `--global` it installs into this project. Without `--greenfield` or `--brownfield` it chooses **brownfield** when the directory already holds a project manifest (`package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `Gemfile`, `composer.json`) or a non-empty `src/` or `app/` directory, and **greenfield** otherwise. It prints what it chose. Without `--yes`, a prompt that reaches the end of its input (no terminal, a closed pipe) exits 1 and installs nothing.
+
+**Re-installing: what is upgraded and what is left alone.** Commands, skills, scripts and `lib/` are the framework's and are refreshed on every install. From 4.5.0 the hooks already in place are upgraded too, under one rule: a hook is replaced only when it is exactly what some release wrote.
+
+| File | Upgraded | Left alone |
+|---|---|---|
+| `.agents/hooks.json` | the `"dos-apes"` group, as a whole, when it is a group a release wrote | every other group, byte for byte; a `"dos-apes"` group you edited (reported, with the differences); a file without that group |
+| `.claude/settings.json` | each hook whose command runs a framework script (`scripts/*.sh`, `scripts/*.js`), when it is a hook a release wrote; hooks added since the version the file records (`env.DOS_APES_VERSION`) are added; the recorded version | `permissions`, `mcpServers` and every other key, byte for byte; your own hooks; a framework hook you edited (reported); a framework hook you removed (not put back); the session banner and the Stop review prompt |
+
+The installer prints each change (`+` added, `~` changed). `--dry-run` prints the same and writes nothing; it previews the hook upgrade only, not the rest of an install. `--no-hooks` upgrades no hooks. A `.claude/settings.json` that records no version gets nothing added, and the output says which hooks it lacks. Everything else that already exists (`CLAUDE.md`, `GEMINI.md`, `.planning/`, `.dos-apes/*.json`, workflow files) is still never overwritten.
 
 ---
 

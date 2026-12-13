@@ -2,12 +2,18 @@
 id: M-0020
 schema_version: 2
 title: Review policy, escalation, delivery gate
-state: review
+state: done
 created: 2026-12-12
-updated: 2026-12-12
+updated: 2026-12-13
 workspace:
   branch: feat/m-0020-review-policy-escalation-delivery-gate
   worktree: .worktrees/M-0020
+merge:
+  merged: true
+  commit: 307196086a62b1d51e7e47c6ee0044a81188e8b4
+  branch_tip: 19d3a148a38e3459a123bf688fdf5155f6a6c6b5
+  integration_branch: main
+  merged_at: 2026-12-13T16:13:51.553Z
 ---
 
 ## Context
@@ -103,3 +109,8 @@ builder (Claude Code session). All parts built on feat/m-0020-review-policy-esca
 
 ### 2026-12-12 21:22
 builder (Claude Code session). After the first push (PR #38): CodeQL raised one high alert and an automated security review found that a branch naming itself the integration branch got an empty diff and its own policy. Both reproduced and fixed in ebba5f3 and bbf2a81. npm test exit 0 on bbf2a81, 32 suites; tarball rebuilt and inspected there. Details: _planning/M-0020-gate-report.md, "After the first push".
+
+### 2026-12-13 16:13
+2026-12-13 Reviewer confirmation (CPO review, Claude Desktop; approved by Allen).
+Merged as 3071960, PR #38. Published as 4.4.0; registry tarball checked: 108 files, no CR
+bytes. Known limit carried forward: the integration branch name is read from the checkout.

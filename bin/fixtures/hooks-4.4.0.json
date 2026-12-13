@@ -1,0 +1,82 @@
+{
+  "dos-apes": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode pre-guard guard-main-branch.sh --deadline-ms 4000",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode pre-guard guard-evidence-files.sh --deadline-ms 4000",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode pre-guard guard-forbidden-commands.sh --deadline-ms 8000",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|write_to_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode post-advisory hook-format-and-stage.sh --deadline-ms 8000",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode post-advisory hook-typecheck.sh --deadline-ms 24000",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode post-advisory check-structure.sh --deadline-ms 12000",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode post-advisory hook-test-related.sh --deadline-ms 48000",
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode post-advisory track-modified-files.sh --deadline-ms 4000",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode post-advisory metrics-update.sh --deadline-ms 4000",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode session-start --deadline-ms 8000",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ../scripts/runtime-hook-adapter.js --runtime agy --mode stop-review --deadline-ms 48000",
+        "timeout": 60
+      }
+    ]
+  }
+}

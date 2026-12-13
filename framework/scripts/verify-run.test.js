@@ -378,6 +378,124 @@ group("entry sources (A3)", () => {
   });
 });
 
+// ─── Declared retries (M-0021 F) ────────────────────────────────────────────
+
+group("declared retries (M-0021 F)", () => {
+  // Fails until it has been run `passOn` times: a counter file beside it.
+  const flaky = (passOn) =>
+    "const fs=require('fs');const f='count.txt';const n=(fs.existsSync(f)?Number(fs.readFileSync(f,'utf8')):0)+1;" +
+    `fs.writeFileSync(f,String(n));console.log('run '+n);process.exit(n>=${passOn}?0:7);\n`;
+  function project(retries, passOn) {
+    const def = { level: "L6", command: "node flaky.js" };
+    if (retries !== undefined) def.retries = retries;
+    const proj = makeProject({ config: { checks: { ...CHECKS, sim: def } } });
+    fs.writeFileSync(path.join(proj.root, "flaky.js"), flaky(passOn));
+    return proj;
+  }
+  const runs = (proj) => Number(fs.readFileSync(path.join(proj.root, "count.txt"), "utf8"));
+
+  test("no retries declared: one failed run is one failed entry and the exit code", () => {
+    const proj = project(undefined, 2);
+    const res = run(proj, ["sim"]);
+    assert.strictEqual(res.status, 7, res.stderr);
+    assert.strictEqual(runs(proj), 1);
+    const list = entries(proj);
+    assert.strictEqual(list.length, 1);
+    assert.strictEqual(list[0].outcome, "fail");
+    assert.ok(!("attempt" in list[0]), "a check without retries records no attempt");
+  });
+
+  test("retries 0 is the same as none", () => {
+    const proj = project(0, 2);
+    assert.strictEqual(run(proj, ["sim"]).status, 7);
+    assert.strictEqual(runs(proj), 1);
+    assert.strictEqual(entries(proj).length, 1);
+    assert.ok(!("attempt" in entries(proj)[0]));
+  });
+
+  test("retries 1, passes on the second run: two entries, two output files, exit 0", () => {
+    const proj = project(1, 2);
+    const res = run(proj, ["sim"]);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.strictEqual(runs(proj), 2);
+    const list = entries(proj);
+    assert.strictEqual(list.length, 2);
+    assert.deepStrictEqual(list.map((e) => [e.outcome, e.exit_code, e.attempt, e.attempts_allowed]), [["fail", 7, 1, 2], ["pass", 0, 2, 2]]);
+    assert.strictEqual(outputFiles(proj).length, 2);
+    assert.notStrictEqual(list[0].output_path, list[1].output_path);
+    for (const e of list) {
+      const text = fs.readFileSync(path.join(proj.missionDir, e.output_path));
+      assert.strictEqual(crypto.createHash("sha256").update(text).digest("hex"), e.output_sha256);
+    }
+    assert.ok(/run 1/.test(fs.readFileSync(path.join(proj.missionDir, list[0].output_path), "utf8")));
+    assert.ok(/run 2/.test(fs.readFileSync(path.join(proj.missionDir, list[1].output_path), "utf8")));
+    assert.ok(/attempt 1 of 2/.test(list[0].summary) && /attempt 2 of 2/.test(list[1].summary), list.map((e) => e.summary).join(" | "));
+    assert.ok(/attempt 1 of 2 failed/.test(res.stderr) && /passed on attempt 2 of 2/.test(res.stderr), res.stderr);
+  });
+
+  test("retries 1, passes first time: one entry, attempt 1 of 2, no second run", () => {
+    const proj = project(1, 1);
+    assert.strictEqual(run(proj, ["sim"]).status, 0);
+    assert.strictEqual(runs(proj), 1);
+    const list = entries(proj);
+    assert.deepStrictEqual(list.map((e) => [e.outcome, e.attempt, e.attempts_allowed]), [["pass", 1, 2]]);
+  });
+
+  test("retries 1, fails twice: two failed entries, the last exit code, no third run", () => {
+    const proj = project(1, 5);
+    const res = run(proj, ["sim"]);
+    assert.strictEqual(res.status, 7);
+    assert.strictEqual(runs(proj), 2);
+    assert.deepStrictEqual(entries(proj).map((e) => [e.outcome, e.attempt, e.attempts_allowed]), [["fail", 1, 2], ["fail", 2, 2]]);
+  });
+
+  test("retries 2, passes on the third run: three entries, three output files", () => {
+    const proj = project(2, 3);
+    assert.strictEqual(run(proj, ["sim"]).status, 0);
+    assert.strictEqual(runs(proj), 3);
+    assert.deepStrictEqual(entries(proj).map((e) => [e.outcome, e.attempt, e.attempts_allowed]),
+      [["fail", 1, 3], ["fail", 2, 3], ["pass", 3, 3]]);
+    assert.strictEqual(outputFiles(proj).length, 3);
+  });
+
+  for (const bad of [3, -1, 1.5, "1", true, null]) {
+    test(`retries ${JSON.stringify(bad)} is refused: only 0, 1 or 2`, () => {
+      const proj = project(bad, 1);
+      const res = run(proj, ["sim"]);
+      assert.strictEqual(res.status, 2, res.stderr);
+      assert.ok(/retries/.test(res.stderr) && /0, 1 or 2/.test(res.stderr), res.stderr);
+      assert.ok(!fs.existsSync(path.join(proj.root, "count.txt")), "the command ran");
+    });
+  }
+
+  test("--list shows the retries of a check that declares them, and nothing for one that does not", () => {
+    const proj = project(2, 1);
+    const out = run(proj, ["--list"]).stdout.split("\n");
+    assert.ok(out.includes("sim\tL6\tnode flaky.js\tretries=2"), out.join("|"));
+    assert.ok(out.includes("ok\tL0\tnode ok.js"), out.join("|"));
+  });
+
+  test("without an active mission the retry still runs, and nothing is written", () => {
+    const def = { level: "L6", command: "node flaky.js", retries: 1 };
+    const proj = makeProject({ mission: false, config: { checks: { sim: def } } });
+    fs.writeFileSync(path.join(proj.root, "flaky.js"), flaky(2));
+    const res = run(proj, ["sim"]);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.strictEqual(runs(proj), 2);
+    assert.strictEqual(entries(proj).length, 0);
+  });
+
+  test("no check the installer writes by default declares retries", () => {
+    const cli = require("../../bin/cli.js");
+    for (const pm of ["npm", "pnpm", "yarn", "bun"]) {
+      const cfg = cli.defaultVerificationConfig(pm);
+      for (const [name, def] of Object.entries(cfg.checks)) {
+        assert.ok(!("retries" in def), `${pm}: default check ${name} declares retries`);
+      }
+    }
+  });
+});
+
 // ─── Teardown ───────────────────────────────────────────────────────────────
 
 for (const c of cleanups) {

@@ -31,8 +31,19 @@
 //   verification/        (copy of the runner's output files, if any)
 //   verification-status.json   every log entry marked verified or unverified
 //
+//   attempt-<n>/         an earlier packet, kept whole (see below)
+//
 // Refuses to generate if any verification.required_levels lacks a pass entry.
-// Idempotent: re-running wipes and rewrites the evidence/ directory.
+// Idempotent: re-running wipes and rewrites the evidence/ directory, except
+// its attempt-<n>/ directories.
+//
+// Attempts (M-0021 D). A mission sent back from review (review → doing)
+// carries its packet to doing/<id>/evidence/. The next `generate` moves that
+// earlier packet, whole and unchanged, to review/<id>/evidence/attempt-<n>/
+// and writes the new packet beside it, so the move back to review finds no
+// packet left in doing/. The first packet is attempt 1; summary.md says which
+// attempt it is and links every earlier one. Earlier attempts are never
+// rewritten, and they are never nested inside one another.
 //
 // Verified and unverified entries (M-0019 A4). Every entry in the log is
 // marked, in summary.md and in verification-status.json:
@@ -335,6 +346,8 @@ function markEntries(entries, missionDir, checksByLevel = new Map(), ctx = null)
       skipReason: entry.outcome === "skip" ? skipReason(entry) : "",
       summary: typeof entry.summary === "string" ? entry.summary : "",
       output_path: typeof entry.output_path === "string" ? entry.output_path : null,
+      // Declared retries (M-0021 F): which attempt of how many this run was.
+      ...attemptOf(entry),
     };
   });
   const ran = (r) => r.status === "verified" && (r.outcome === "pass" || r.outcome === "fail");
@@ -822,6 +835,17 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
   if (diff.base) {
     lines.push(`- **Diff range:** \`${diff.base.slice(0, 12)}...${meta.branch || ""}\` (against \`${diff.mainRef}\`)`);
   }
+  // Which submission this is, and where the earlier packets are (M-0021 D).
+  const attempt = Number.isInteger(meta.attempt) ? meta.attempt : 1;
+  const earlier = Array.isArray(meta.earlierAttempts) ? meta.earlierAttempts : [];
+  if (earlier.length === 0) {
+    lines.push(`- **Attempt:** ${attempt}`);
+  } else {
+    lines.push(
+      `- **Attempt:** ${attempt} — the mission was sent back from review ${earlier.length} time${earlier.length === 1 ? "" : "s"}. ` +
+        `Earlier packets, kept unchanged: ${earlier.map((n) => `[attempt ${n}](./attempt-${n}/summary.md)`).join(", ")}`,
+    );
+  }
   lines.push("");
 
   // Acceptance criteria
@@ -852,11 +876,20 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
     const entry = levels.get(lvl);
     const required = meta.requiredLevels.includes(lvl) ? "yes" : (meta.optionalLevels.includes(lvl) ? "optional" : "no");
     const listed = rows.some((r) => r.level === lvl);
-    const outcome = entry ? entry.outcome : (listed ? "(no verified run)" : "(no run)");
+    const outcome = entry ? outcomeWithAttempt(entry) : (listed ? "(no verified run)" : "(no run)");
     const summary = entry ? (entry.summary || "") : (listed ? "only unverified entries; see the table below" : "");
     lines.push(`| ${cell(lvl)} | ${required} | ${outcome} | ${cell(summary)} |`);
   }
   lines.push("");
+  if (rows.some((r) => r.attempt > 1)) {
+    lines.push(
+      "A check marked \"attempt k of n\" has retries declared in `.dos-apes/verification.json`. " +
+        "Each attempt is a full run with its own entry and output file below; the failed attempts stay in the log. " +
+        "Retries are for an environment that can fail to start (a simulator, an emulator), not for a test that sometimes fails: " +
+        "read the failed attempt's output before accepting the pass."
+    );
+    lines.push("");
+  }
 
   // Diff stats
   lines.push("## Diff stats");
@@ -951,7 +984,7 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
     lines.push("| # | Level | Check | Outcome | Source | Status | Note |");
     lines.push("|---|---|---|---|---|---|---|");
     for (const r of rows) {
-      const note = `${r.reason}${r.superseded ? "; superseded by a later verified entry" : ""}`;
+      const note = `${r.attempt ? `attempt ${r.attempt} of ${r.attempts_allowed}; ` : ""}${r.reason}${r.superseded ? "; superseded by a later verified entry" : ""}`;
       lines.push(
         `| ${r.index} | ${cell(r.level)} | ${cell(r.check)} | ${cell(r.outcome)} | ${cell(r.source)} | ${r.status} | ${cell(note)} |`
       );
@@ -970,6 +1003,93 @@ function renderSummary({ meta, levels, accStatus, diff, autoReviewPath, codexRev
   lines.push("");
 
   return lines.join("\n");
+}
+
+// ─── Declared retries (M-0021 F) ────────────────────────────────────────────
+
+// { attempt, attempts_allowed } of a runner entry whose check declares
+// retries in .dos-apes/verification.json; {} for every other entry.
+function attemptOf(entry) {
+  const k = entry && entry.attempt;
+  const n = entry && entry.attempts_allowed;
+  if (!Number.isInteger(k) || !Number.isInteger(n) || n < 2 || k < 1 || k > n) return {};
+  return { attempt: k, attempts_allowed: n };
+}
+
+// The outcome as the summary shows it. A pass on a later attempt is never a
+// bare "pass": the reader has to see that the first run failed.
+function outcomeWithAttempt(entry) {
+  const { attempt, attempts_allowed: allowed } = attemptOf(entry);
+  if (!attempt) return entry.outcome;
+  if (entry.outcome === "pass" && attempt > 1) return `passed on attempt ${attempt} of ${allowed}`;
+  return `${entry.outcome} (attempt ${attempt} of ${allowed})`;
+}
+
+// ─── Attempts (M-0021 D) ────────────────────────────────────────────────────
+
+const ATTEMPT_RE = /^attempt-([1-9]\d{0,3})$/;
+
+// The numbers of the attempt-<n>/ directories directly inside `dir`, ascending.
+function attemptNumbers(dir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (_) {
+    return [];
+  }
+  return entries
+    .filter((e) => e.isDirectory() && ATTEMPT_RE.test(e.name))
+    .map((e) => parseInt(ATTEMPT_RE.exec(e.name)[1], 10))
+    .sort((a, b) => a - b);
+}
+
+// What has to move before a new packet is written to `outDir`.
+//   carried  the packet a rejection carried out of review/ (the mission's
+//            companion directory in its current state), or null
+// → { moves: [{ from, to }], attempt, earlier: [n, ...] } ; throws when a
+// destination already exists.
+function planAttempts({ outDir, carried }) {
+  const kept = attemptNumbers(outDir);
+  const moves = [];
+  const numbers = new Set(kept);
+  if (carried && fs.existsSync(carried) && path.resolve(carried) !== path.resolve(outDir)) {
+    const nested = attemptNumbers(carried);
+    const own = Math.max(0, ...nested, ...kept) + 1;
+    for (const n of nested) moves.push({ from: path.join(carried, `attempt-${n}`), to: path.join(outDir, `attempt-${n}`), number: n });
+    moves.push({ from: carried, to: path.join(outDir, `attempt-${own}`), number: own, body: true });
+    for (const m of moves) {
+      if (fs.existsSync(m.to)) {
+        throw new Error(
+          `an earlier packet cannot be kept: ${m.to} already exists, and ${m.from} would be moved there. ` +
+            "Nothing was written. Two packets claim one attempt number; move one of them by hand",
+        );
+      }
+      numbers.add(m.number);
+    }
+  }
+  const earlier = [...numbers].sort((a, b) => a - b);
+  return { moves, attempt: (earlier.length ? earlier[earlier.length - 1] : 0) + 1, earlier };
+}
+
+// Carry out the plan, then clear `outDir` of everything but its attempts.
+function applyAttempts(plan, outDir) {
+  fs.mkdirSync(outDir, { recursive: true });
+  // What is in outDir now, attempts aside, is a packet this same submission
+  // wrote earlier: it is replaced.
+  for (const name of fs.readdirSync(outDir)) {
+    if (ATTEMPT_RE.test(name)) continue;
+    fs.rmSync(path.join(outDir, name), { recursive: true, force: true });
+  }
+  for (const m of plan.moves) {
+    if (!m.body) {
+      fs.renameSync(m.from, m.to);
+      continue;
+    }
+    // The carried packet's own files (its nested attempts have moved out).
+    fs.mkdirSync(m.to, { recursive: true });
+    for (const name of fs.readdirSync(m.from)) fs.renameSync(path.join(m.from, name), path.join(m.to, name));
+    fs.rmdirSync(m.from);
+  }
 }
 
 // ─── Verb: generate ─────────────────────────────────────────────────────────
@@ -1061,9 +1181,18 @@ function cmdGenerate(id, { strict = false } = {}) {
     fail(`missing required passing verification level${missing.length > 1 ? "s" : ""}: ${list}`);
   }
 
-  // Idempotent: wipe and recreate.
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(outDir, { recursive: true });
+  // Idempotent: wipe and recreate, keeping every earlier attempt. A packet
+  // that a rejection carried back to this mission's companion directory is
+  // moved in beside the new one first (M-0021 D).
+  let attempts;
+  try {
+    attempts = planAttempts({ outDir, carried: mission.state === "review" ? null : path.join(perMissionDir, "evidence") });
+  } catch (err) {
+    fail(err.message);
+  }
+  applyAttempts(attempts, outDir);
+  meta.attempt = attempts.attempt;
+  meta.earlierAttempts = attempts.earlier;
 
   // Which evidence files are copied (M-0020 E): once per sha256, inside the
   // caps of the policy at the mission's merge-base.
@@ -1179,7 +1308,8 @@ function cmdGenerate(id, { strict = false } = {}) {
     ) + "\n"
   );
 
-  info(`packet for ${id} written to ${path.relative(root, outDir).replace(/\\/g, "/")}`);
+  info(`packet for ${id} written to ${path.relative(root, outDir).replace(/\\/g, "/")}` +
+    (attempts.earlier.length ? ` (attempt ${attempts.attempt}; earlier: ${attempts.earlier.map((n) => `attempt-${n}/`).join(", ")})` : ""));
   info(`  ${log.entries.length} verification entries, ${shots} screenshot${shots === 1 ? "" : "s"}, auto-review ${autoReviewPath ? "included" : "absent"}`);
   if (codexReview.recorded) {
     if (codexReview.file) info(`  L8 review ${codexReview.rel} included as codex-review.json`);
@@ -1230,4 +1360,9 @@ if (require.main === module) {
   }
 }
 
-module.exports = { evidenceCaps, planEvidenceCopies, listEvidenceFiles };
+module.exports = {
+  evidenceCaps, planEvidenceCopies, listEvidenceFiles,
+  // The rules that decide a level's result, shared with lib/resume.js.
+  markEntries, latestByLevel, rowCounts, configuredChecks, findCodexReview,
+  planAttempts, attemptNumbers,
+};

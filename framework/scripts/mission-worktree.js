@@ -3,12 +3,18 @@
 // mission-worktree.js — manage git worktrees for missions.
 //
 // Verbs:
-//   create <M-NNNN>   create .worktrees/<id> on the mission's branch, cut from
-//                     the integration branch
+//   create <M-NNNN> [--force]
+//                     create .worktrees/<id> on the mission's branch, cut from
+//                     the integration branch. Refused when the project's
+//                     volume has less free space than min_free_gb
+//                     (lib/disk.js, the check scripts/check-disk.js runs);
+//                     --force creates it anyway and says so
 //   sync   <M-NNNN>   rebase the worktree on the integration branch; abort
 //                     cleanly on conflict
 //   remove <M-NNNN>   remove worktree (mission must be done|canceled, no dirty changes)
-//   list              list mission worktrees with state and branch
+//   list [--sizes]    list mission worktrees with state and branch; --sizes
+//                     adds each one's size on disk (walks every file: slow on
+//                     a large worktree)
 //
 // The integration branch is `integration_branch` in
 // .dos-apes/project-config.json (default "main"), resolved local branch
@@ -27,6 +33,7 @@ const path = require("path");
 const { MissionTracker, STATES } = require("../lib/mission-tracker.js");
 const parser = require("../lib/mission-parser.js");
 const { resolveIntegrationRef, getIntegrationBranch } = require("../lib/project-config.js");
+const disk = require("../lib/disk.js");
 
 const PREFIX = "mission-worktree:";
 const MIN_GIT = [2, 20, 0];
@@ -211,7 +218,35 @@ function pickBaseRef(root) {
 
 // ─── Verbs ──────────────────────────────────────────────────────────────────
 
-function cmdCreate(id) {
+// Refuse to create a worktree on a volume with less free space than the
+// project asks for (M-0021 A2). The text is lib/disk.js's, the same
+// scripts/check-disk.js prints.
+function assertDiskSpace(root, force) {
+  let check;
+  try {
+    check = disk.checkDisk({ projectRoot: disk.mainCheckout(root) || root });
+  } catch (err) {
+    fail(err.message);
+  }
+  const lines = disk.describe(check);
+  if (check.result === "cannot-check") {
+    info(lines[0]);
+    return;
+  }
+  if (check.result !== "low") return;
+  if (force) {
+    info(`--force: the disk space check is overridden. ${lines[0]}`);
+    return;
+  }
+  fail(
+    lines.join("\n") +
+      "\nno worktree was created. Free some space, or pass --force to create it anyway: " +
+      "node scripts/mission-worktree.js create <id> --force",
+    3,
+  );
+}
+
+function cmdCreate(id, { force = false } = {}) {
   parseMissionId(id);
   const { path: missionPath, root } = findMissionFile(id);
   const meta = readMissionMeta(missionPath);
@@ -226,6 +261,8 @@ function cmdCreate(id) {
   if (fs.existsSync(worktreeAbs)) {
     fail(`worktree path already exists: ${worktreeRel}`);
   }
+
+  assertDiskSpace(root, force);
 
   const branchExists = gitTry([
     "show-ref", "--verify", "--quiet", `refs/heads/${branch}`,
@@ -315,7 +352,7 @@ function cmdRemove(id) {
   info(`removed ${worktreeRel}`);
 }
 
-function cmdList() {
+function cmdList({ sizes = false } = {}) {
   const root = repoRoot();
   const out = gitTry(["worktree", "list", "--porcelain"]);
   if (!out.ok) fail(`git worktree list failed: ${out.stderr}`);
@@ -339,7 +376,9 @@ function cmdList() {
       const m = findMissionFile(id, { quiet: true });
       if (m) state = m.state;
     }
-    rows.push({ id, state, branch, path: rel.replace(/\\/g, "/") });
+    const row = { id, state, branch, path: rel.replace(/\\/g, "/") };
+    if (sizes) row.size = disk.formatBytes(disk.dirSize(wt));
+    rows.push(row);
   }
 
   if (rows.length === 0) {
@@ -349,9 +388,11 @@ function cmdList() {
   const idW = Math.max(2, ...rows.map((r) => r.id.length));
   const stW = Math.max(5, ...rows.map((r) => r.state.length));
   const brW = Math.max(6, ...rows.map((r) => r.branch.length));
-  process.stdout.write(`${"ID".padEnd(idW)}  ${"STATE".padEnd(stW)}  ${"BRANCH".padEnd(brW)}  PATH\n`);
+  const szW = sizes ? Math.max(4, ...rows.map((r) => r.size.length)) : 0;
+  const size = (text) => (sizes ? `${text.padStart(szW)}  ` : "");
+  process.stdout.write(`${"ID".padEnd(idW)}  ${"STATE".padEnd(stW)}  ${"BRANCH".padEnd(brW)}  ${size("SIZE")}PATH\n`);
   for (const r of rows) {
-    process.stdout.write(`${r.id.padEnd(idW)}  ${r.state.padEnd(stW)}  ${r.branch.padEnd(brW)}  ${r.path}\n`);
+    process.stdout.write(`${r.id.padEnd(idW)}  ${r.state.padEnd(stW)}  ${r.branch.padEnd(brW)}  ${size(r.size || "")}${r.path}\n`);
   }
 }
 
@@ -360,24 +401,28 @@ function cmdList() {
 function usage() {
   process.stderr.write(
     "Usage:\n" +
-    "  node mission-worktree.js create <M-NNNN>\n" +
+    "  node mission-worktree.js create <M-NNNN> [--force]\n" +
     "  node mission-worktree.js sync   <M-NNNN>\n" +
     "  node mission-worktree.js remove <M-NNNN>\n" +
-    "  node mission-worktree.js list\n"
+    "  node mission-worktree.js list [--sizes]\n"
   );
   process.exit(2);
 }
 
 function main() {
-  const [, , verb, id] = process.argv;
-  if (!verb) usage();
+  const argv = process.argv.slice(2);
+  const flags = argv.filter((a) => a.startsWith("--"));
+  const [verb, id, ...extra] = argv.filter((a) => !a.startsWith("--"));
+  if (!verb || extra.length > 0) usage();
+  const allowed = { create: ["--force"], list: ["--sizes"] }[verb] || [];
+  if (flags.some((f) => !allowed.includes(f))) usage();
 
   assertGitVersion();
 
   switch (verb) {
     case "create":
       if (!id) usage();
-      cmdCreate(id);
+      cmdCreate(id, { force: flags.includes("--force") });
       break;
     case "sync":
       if (!id) usage();
@@ -388,7 +433,8 @@ function main() {
       cmdRemove(id);
       break;
     case "list":
-      cmdList();
+      if (id) usage();
+      cmdList({ sizes: flags.includes("--sizes") });
       break;
     default:
       usage();

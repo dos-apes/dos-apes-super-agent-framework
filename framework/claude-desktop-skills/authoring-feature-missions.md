@@ -79,6 +79,8 @@ Run from the project root, in Claude Code:
 
 This allocates the next mission ID, generates the slug, writes the file to `.planning/missions/todo/`, and sets default workspace fields. If the user prefers the underlying CLI (e.g., for scripting), the equivalent is `node scripts/mission-cli.js create --title "<title>" [flags]`.
 
+**The mission number comes from the tool, not from you.** `/apes-mission new` and `node scripts/mission-cli.js create` take the next number after looking at every branch and every worktree of the repository, so a number already in use elsewhere is not handed out again. Do not pick a number by reading the `todo/` folder, and do not write a mission file by hand with a number you chose. If a mission file was written by hand anyway (pasted from a chat, copied from another mission), run `node scripts/mission-cli.js validate` before committing it: it exits 3 and names both files when two missions share a number.
+
 Then populate the body sections by editing the file directly. The four standard sections are Context, Implementation notes, Out of scope, and Workpad. Only the Workpad section has a CLI helper (`/apes-mission workpad <id> "<note>"`); the others are plain file edits.
 
 Here's what good body sections look like for a feature mission titled "Add Stripe checkout for monthly subscription tier":
