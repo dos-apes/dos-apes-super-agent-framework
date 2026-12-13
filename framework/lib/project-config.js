@@ -1,11 +1,13 @@
 "use strict";
 //
 // project-config.js — project-level settings shared by the mission scripts
-// (M-0014 Part A). Today that is one setting: the integration branch, the
-// branch mission branches are cut from and merged back into.
+// (M-0014 Part A): the integration branch (the branch mission branches are
+// cut from and merged back into), the free disk space a mission start needs,
+// and the project's own cleanup commands for mission closeout (M-0021 A).
 //
 //   .dos-apes/project-config.json
-//   { "integration_branch": "main" }
+//   { "integration_branch": "main", "min_free_gb": 5,
+//     "cleanup_commands": ["npx expo prebuild --clean"] }
 //
 // Exports:
 //   PROJECT_CONFIG_REL_PATH        ".dos-apes/project-config.json"
@@ -17,6 +19,14 @@
 //                                  → { branch, ref, source } | null
 //   resolveReviewBase({ flag, roots, diffBase })
 //                                  → { base, base_source }
+//   DEFAULT_MIN_FREE_GB            5
+//   getMinFreeGb(root)             → number of GB (default 5). A key that is
+//                                  present must be a finite number >= 0;
+//                                  anything else throws INVALID_MIN_FREE_GB.
+//   getCleanupCommands(root)       → [string] (default []). A key that is
+//                                  present must be an array of non-empty
+//                                  strings; anything else throws
+//                                  INVALID_CLEANUP_COMMANDS.
 //
 // Rules:
 //   - The file or the key being absent, or the file being unreadable or not a
@@ -172,8 +182,57 @@ function resolveReviewBase({ flag, roots = [], diffBase, cwd } = {}) {
   return { base: DEFAULT_INTEGRATION_BRANCH, base_source: "default" };
 }
 
+// The parsed config object, or {} when the file is absent, unreadable or not
+// a JSON object.
+function readProjectConfig(root) {
+  const file = path.join(root, ".dos-apes", "project-config.json");
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  } catch (_) {
+    return {};
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  return parsed;
+}
+
+const DEFAULT_MIN_FREE_GB = 5;
+
+function getMinFreeGb(root) {
+  const config = readProjectConfig(root);
+  if (!Object.prototype.hasOwnProperty.call(config, "min_free_gb")) return DEFAULT_MIN_FREE_GB;
+  const value = config.min_free_gb;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    const err = new Error(
+      `min_free_gb in ${PROJECT_CONFIG_REL_PATH} must be a number of gigabytes, 0 or more — got ${JSON.stringify(value)}`,
+    );
+    err.code = "INVALID_MIN_FREE_GB";
+    throw err;
+  }
+  return value;
+}
+
+function getCleanupCommands(root) {
+  const config = readProjectConfig(root);
+  if (!Object.prototype.hasOwnProperty.call(config, "cleanup_commands")) return [];
+  const value = config.cleanup_commands;
+  const ok = Array.isArray(value) && value.every((c) => typeof c === "string" && c.trim() !== "");
+  if (!ok) {
+    const err = new Error(
+      `cleanup_commands in ${PROJECT_CONFIG_REL_PATH} must be an array of non-empty strings — got ${JSON.stringify(value)}`,
+    );
+    err.code = "INVALID_CLEANUP_COMMANDS";
+    throw err;
+  }
+  return value.slice();
+}
+
 module.exports = {
   PROJECT_CONFIG_REL_PATH,
+  DEFAULT_MIN_FREE_GB,
+  readProjectConfig,
+  getMinFreeGb,
+  getCleanupCommands,
   DEFAULT_INTEGRATION_BRANCH,
   INTEGRATION_BRANCH_RE,
   readIntegrationBranch,

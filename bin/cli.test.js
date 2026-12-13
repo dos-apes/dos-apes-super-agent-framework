@@ -792,6 +792,10 @@ group("installer — runtimes (M-0017 D)", () => {
   // M-0020 B: the review policy library and its two scripts, the policy
   // file and the list of installed files.
   const ADDED_FOR_CLAUDE = [
+    // M-0021 A: the disk check, its library and the closeout steps.
+    "lib/disk.js",
+    "lib/closeout.js",
+    "scripts/check-disk.js",
     "lib/review-findings.js",
     "lib/review-policy.js",
     "scripts/escalation-check.js",

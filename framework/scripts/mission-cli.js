@@ -46,7 +46,15 @@
 //   show <id>                       full mission record (frontmatter + body)
 //   next-id                         next available mission ID
 //   can-transition <id> <state>     0 if allowed, 3 if not, 2 if missing, 1 if bad input
-//   move <id> <state>               transition the mission's state
+//   move <id> <state>               transition the mission's state. A move to
+//                                   done then runs closeout (lib/closeout.js):
+//                                   the mission's worktree is removed when the
+//                                   merge is recorded, it is clean and its HEAD
+//                                   is the recorded branch tip, else left with
+//                                   the reason; then the project's
+//                                   cleanup_commands run. Closeout text goes
+//                                   to stderr and its result is the `closeout`
+//                                   key of the JSON. It never fails the move.
 //   workpad <id> "<note>"           append a timestamped workpad entry
 //   update <id> --field <key>=<val> shallow-merge a single frontmatter field
 //                                   (not `merge` — see record-merge; not
@@ -317,13 +325,31 @@ function cmdMove(args) {
   } catch (err) {
     die(EXIT_PRECONDITION, `move: ${err.message}`);
   }
-  emit({
+  const out = {
     id,
     from: m.state,
     to: target,
     path: projectRelative(newPath),
-  });
+  };
+  if (target === "done") out.closeout = runCloseout(t, id);
+  emit(out);
   return EXIT_OK;
+}
+
+// Closeout after a move to done (M-0021 A3, A4). The move has already
+// happened; nothing here can fail it.
+function runCloseout(t, id) {
+  const log = (line) => process.stderr.write(`${line}\n`);
+  try {
+    const closeout = require("../lib/closeout.js");
+    const disk = require("../lib/disk.js");
+    const projectRoot = disk.mainCheckout(process.cwd()) || findRepoRoot(process.cwd());
+    const done = t.findMissionById(id);
+    return closeout.closeout({ projectRoot, id, frontmatter: done.frontmatter, cwd: process.cwd(), log });
+  } catch (err) {
+    log(`${PREFIX} closeout could not run: ${(err && err.message) || err}`);
+    return { error: String((err && err.message) || err) };
+  }
 }
 
 function cmdWorkpad(args) {

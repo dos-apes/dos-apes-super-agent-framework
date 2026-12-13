@@ -1,6 +1,6 @@
 ---
 description: Full autonomous build from PRD to shipped product
-allowed-tools: Read, Edit, Write, Grep, Glob, EnterWorktree, TaskCreate, TaskUpdate, TaskList, Bash(git checkout -b:*), Bash(git merge:*), Bash(node scripts/verify-run.js:*), Bash(git push -u origin HEAD), Bash(gh pr view:*), Bash(gh pr create:*), Bash(node scripts/check-delivery.js:*)
+allowed-tools: Read, Edit, Write, Grep, Glob, EnterWorktree, TaskCreate, TaskUpdate, TaskList, Bash(git checkout -b:*), Bash(git merge:*), Bash(node scripts/verify-run.js:*), Bash(git push -u origin HEAD), Bash(gh pr view:*), Bash(gh pr create:*), Bash(node scripts/check-delivery.js:*), Bash(node scripts/check-disk.js:*)
 ---
 
 # Build Product
@@ -150,9 +150,28 @@ git commit -m "mission(${TARGET}): todo → doing"
 
 ### Step 3 — Create the worktree
 
+Check free disk space first. A mission worktree is a full checkout plus
+everything the project builds in it, and a disk that fills mid-build loses
+work:
+
+```bash
+node scripts/check-disk.js
+```
+
+Exit 0 means enough space (or that this Node cannot measure it, which the
+script says). Exit 3 means the volume has less than `min_free_gb`
+(`.dos-apes/project-config.json`, default 5): the script prints the free
+space, the required space and the size of every mission worktree on disk.
+Stop there and report it; do not delete anything to make room. The worktree
+of a mission that is `done` or `canceled` is removed with
+`node scripts/mission-worktree.js remove <id>`, and that is the owner's call.
+
 ```bash
 node scripts/mission-worktree.js create "$TARGET"
 ```
+
+`create` runs the same check and refuses with the same message. Its
+`--force` flag overrides the check; use it only when the owner says so.
 
 Errors from this script (path collision, invalid path, missing main, git
 version too old) are non-recoverable for this run — see [Error paths](#error-paths-and-cleanup).
@@ -433,6 +452,7 @@ Specific failure messages, all exit non-zero:
 | Mission already in `doing/` or `review/`               | `apes-build: mission <id> is already in <state>`               | unchanged                                |
 | Mission in `done/` or `canceled/`                      | `apes-build: mission <id> is in <state>; immutable`            | unchanged                                |
 | Unmet dependencies                                     | `apes-build: mission <id> blocked by: M-XXXX, M-YYYY`          | unchanged                                |
+| Not enough free disk space (`check-disk.js` exit 3)     | `apes-build: not enough free disk space for mission <id>`, followed by what `check-disk.js` printed | mission stays in `doing/`, no worktree created; active-mission untouched (was never set) |
 | Worktree path collision                                | `apes-build: worktree .worktrees/<id> already exists — run \`node scripts/mission-worktree.js remove <id>\` after confirming no work is in flight` | mission stays in `todo/`; active-mission cleared |
 | Required verification level fails after retries       | `apes-build: mission <id> stuck in doing — required level(s) <levels> failing`  | active-mission cleared; mission stays in `doing/` |
 | `--mission` combined with `--prd` or `--idea`         | `apes-build: --mission is mutually exclusive with --prd and --idea`             | nothing was done                          |
