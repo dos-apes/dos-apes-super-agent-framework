@@ -143,7 +143,18 @@ function committedCleanupCommands(projectRoot) {
       note: `the integration branch "${projectConfig.getIntegrationBranch(projectRoot)}" does not resolve, so no committed cleanup_commands could be read`,
     };
   }
-  const shown = git(projectRoot, ["show", `${integration.ref}:${projectConfig.PROJECT_CONFIG_REL_PATH}`]);
+  // A fully qualified ref, resolved to a commit id first: the short name is
+  // never handed to git, so a tag or another ref of the same name cannot
+  // stand in for the branch.
+  const full = integration.source === "local"
+    ? `refs/heads/${integration.branch}`
+    : `refs/remotes/origin/${integration.branch}`;
+  const resolved = git(projectRoot, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${full}^{commit}`]);
+  const sha = resolved.ok ? resolved.stdout.trim() : "";
+  if (!/^[0-9a-f]{40,64}$/.test(sha)) {
+    return { commands: [], note: `${full} does not resolve to a commit, so no committed cleanup_commands could be read` };
+  }
+  const shown = git(projectRoot, ["show", `${sha}:${projectConfig.PROJECT_CONFIG_REL_PATH}`]);
   let committed = {};
   if (shown.ok) {
     try {
