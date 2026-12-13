@@ -2,7 +2,7 @@
 id: M-0021
 schema_version: 2
 title: "Mission operations: disk, resume, numbering, resubmit, upgrades"
-state: doing
+state: review
 created: 2026-12-13
 updated: 2026-12-13
 workspace:
@@ -38,40 +38,40 @@ Facts verified by the CPO on main (3071960, v4.4.0):
 
 ## Acceptance
 
-- [ ] K: M-0020 closeout. recordMerge("M-0020", { commit: "3071960" }) on
+- [x] K: M-0020 closeout. recordMerge("M-0020", { commit: "3071960" }) on
       root _planning/missions; on success the reviewer confirmation is
       appended verbatim and M-0020 moves review -> done; a refusal is recorded
       verbatim and M-0020 stays in review/.
-- [ ] A1: scripts/check-disk.js (shipped), fs.statfsSync, min_free_gb default
+- [x] A1: scripts/check-disk.js (shipped), fs.statfsSync, min_free_gb default
       5, exit 0/3/1, "cannot check" exits 0.
-- [ ] A2: apes-build runs check-disk.js before creating a worktree;
+- [x] A2: apes-build runs check-disk.js before creating a worktree;
       mission-worktree.js create refuses below the threshold; --force
       overrides and says so.
-- [ ] A3: closeout removes the worktree only when the merge record exists,
+- [x] A3: closeout removes the worktree only when the merge record exists,
       the worktree is clean and its HEAD is the recorded branch_tip;
       mission-worktree.js list --sizes.
-- [ ] A4: project-config.json cleanup_commands run at closeout, not fatal.
-- [ ] A5: tests for A1 to A4.
-- [ ] B1: mission-cli.js resume-brief <id>, read-only, exit 2 and 3.
-- [ ] B2: /apes-build --mission <id> --resume, both runtimes.
-- [ ] B3: tests for resume-brief; documented in the missions skill and README.
-- [ ] C1: every way two mission files can share a number, established and
+- [x] A4: project-config.json cleanup_commands run at closeout, not fatal.
+- [x] A5: tests for A1 to A4.
+- [x] B1: mission-cli.js resume-brief <id>, read-only, exit 2 and 3.
+- [x] B2: /apes-build --mission <id> --resume, both runtimes.
+- [x] B3: tests for resume-brief; documented in the missions skill and README.
+- [x] C1: every way two mission files can share a number, established and
       reported.
-- [ ] C2: tracker operations fail on a shared number; mission-cli.js validate
+- [x] C2: tracker operations fail on a shared number; mission-cli.js validate
       (exit 3); generateNextId reads every branch and worktree through git;
       authoring skills; the post-merge CI template runs validate.
-- [ ] C3: tests for each C1 path.
-- [ ] D: resubmit after rejection works; the earlier packet is kept and
+- [x] C3: tests for each C1 path.
+- [x] D: resubmit after rejection works; the earlier packet is kept and
       linked from the new summary.
-- [ ] E1: re-install upgrades framework-owned hook groups in an existing
+- [x] E1: re-install upgrades framework-owned hook groups in an existing
       .agents/hooks.json; --dry-run; edited groups reported and left alone.
-- [ ] E2: the same for .claude/settings.json hook entries, or the reason not.
-- [ ] E3: tests for E1 and E2.
-- [ ] F: verification.json "retries" 0, 1 or 2; one runner entry per attempt;
+- [x] E2: the same for .claude/settings.json hook entries, or the reason not.
+- [x] E3: tests for E1 and E2.
+- [x] F: verification.json "retries" 0, 1 or 2; one runner entry per attempt;
       the packet summary says "passed on attempt k of n".
-- [ ] G: agy Command Allowlist written by the installer only if its storage
+- [x] G: agy Command Allowlist written by the installer only if its storage
       is documented; otherwise documentation only. README runbook note.
-- [ ] P: docs, CHANGELOG [4.5.0], version bump, tests wired, tarball
+- [x] P: docs, CHANGELOG [4.5.0], version bump, tests wired, tarball
       inspected, gate report, branch pushed, pull request opened, CI watched.
 
 ## Implementation notes
@@ -92,3 +92,14 @@ in package.json files; nothing under tools/ ships.
 ## Workpad
 
 <!-- Append timestamped entries; do not delete prior entries. -->
+
+### 2026-12-13 18:18
+builder: Parts K and A to G built, P documented; version 4.5.0. Commits
+edcd780 (file), a200307 (K), 20e3400 + f1c36fe + dfdd4d5 (A), 29d554d (B),
+e7bf927 (C), 9eb89b0 (D), 863a643 (E), 8d0b2f5 (F), 82b31d5 (P; G is
+documentation only). npm test on 82b31d5: exit 0, 1528 passed, 0 failed
+(Windows, Node 24). npm pack inspected from the archive: 114 files, the six
+new shipped files present, no test files, no fixtures, no _planning/ or
+tools/, no CR byte; tarball deleted. All acceptance items claimed met;
+evidence and flagged items are in _planning/M-0021-gate-report.md. Moved to
+review. Not merged, not tagged, not published.
