@@ -49,7 +49,7 @@ npx dos-apes-super-agent
 ### Prerequisites
 
 - An agent runtime, installed and signed in: the [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/getting-started) (the default) or the Antigravity CLI (`agy`). See [Antigravity (agy) runtime](#antigravity-agy-runtime)
-- Node.js 18+
+- Node.js 22+
 - Git. Mission worktrees need 2.20 or newer; recording a merge (`record-merge`) needs 2.38 or newer
 - On Windows: [Git for Windows](https://git-scm.com/download/win). The hooks are bash scripts and run under Git Bash; see [Windows](#windows)
 - On macOS and Linux: nothing extra, bash is already there. Under `agy`, enforcement is measured on Windows and macOS only
