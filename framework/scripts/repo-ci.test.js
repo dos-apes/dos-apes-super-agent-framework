@@ -107,9 +107,13 @@ test("package.json `files` names nothing under .github/", () => {
   assert.deepStrictEqual(hit, []);
 });
 
-test("the engines field is unchanged (>=18.0.0)", () => {
+test("the engines floor is the oldest Node the matrix tests (>=22.0.0)", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
-  assert.deepStrictEqual(pkg.engines, { node: ">=18.0.0" });
+  assert.deepStrictEqual(pkg.engines, { node: ">=22.0.0" });
+  const matrix = /^\s+node: \[([\d, ]+)\]$/m.exec(code);
+  assert.ok(matrix, "node matrix not found");
+  const oldest = Math.min(...matrix[1].split(",").map((n) => Number(n.trim())));
+  assert.strictEqual(pkg.engines.node, `>=${oldest}.0.0`, "engines.node and the CI matrix disagree");
 });
 
 if (failed > 0) {

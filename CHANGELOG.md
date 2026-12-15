@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — supported Node
+
+- **The minimum Node is 22.** `package.json` `engines.node` goes from
+  `>=18.0.0` to `>=22.0.0`. Node 18 and 20 are end-of-life and were never
+  tested in CI; 22 is the oldest release line still maintained and the
+  oldest one the CI matrix runs (22 and 24). A test now fails when
+  `engines.node` and the oldest matrix entry disagree. npm warns on an older
+  Node (and refuses under `engine-strict`); the README prerequisite says
+  Node.js 22+.
+
 ## [4.5.0] — 2026-12-13
 
 **Mission operations: disk, resume, numbering, resubmit, upgrades.** One
